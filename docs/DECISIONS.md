@@ -2123,6 +2123,29 @@ a click. Do not infer success from a receipt, a frame change or the
 independent fixture state. No permission or destination changes. Restore
 the 150 ms post-click read budget to roll back.
 
+## D169 — 2026-12-23 — Suppress constant audio before local Whisper inference
+
+**Evidence.** A seven-second, 16 kHz PCM16 clip of digital silence
+produced nonempty Chinese text with faster-whisper base on CPU int8
+in a local file test. A second prompt also produced words. The test
+opened no application and submitted no command. The existing segment
+probability filter alone cannot rule out such output.
+
+**Decision.** For the local file recognizer only, inspect the decoded
+16 kHz mono signal before loading or running the policy-independent
+Whisper model. Return the existing successful empty transcript on a
+constant signal, including DC, silence and cancelled stereo channels.
+Missing samples and invalid decodes are failures. Retain full-clip VAD
+on the codec fallback. Preserve even very quiet changing signals at
+this check. Never synthesize text on failure.
+
+**Alternatives and rollback.** A new volume threshold could remove
+quiet speech. An exact constant check cannot identify other noise or
+rule out hallucinations. Other recognizers, external destinations,
+streaming and approval rules are unchanged. Reverting this check
+restores the prior inference behavior. Keep automatic voice submission
+off while investigating any regression.
+
 ## Decision template
 
 ```text

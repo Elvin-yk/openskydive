@@ -12,14 +12,13 @@ Backends (selected automatically):
 
 from __future__ import annotations
 
-import array
 import asyncio
 import importlib.util
 import io
 import logging
+import math
 import threading
 import time
-import wave
 from typing import Any
 
 from ..providers.openai_compat import transcribe_openai_compat
@@ -162,18 +161,42 @@ class GatewaySTT:
 
     def _transcribe_local_sync(self, audio_bytes: bytes, language: str = "") -> dict[str, Any]:
         t0 = time.monotonic()
+        lang = (language or "").strip() or None
+
+        def result(text: str, detected: str) -> dict[str, Any]:
+            return {
+                "ok": True, "status": 200, "latency_ms": round((time.monotonic() - t0) * 1000),
+                "text": text, "language": detected, "backend": self.backend_name,
+            }
+
+        try:
+            audio_input = _wav_bytes_to_float32_16k(audio_bytes)
+            codec = audio_input is None
+            if codec:
+                # Decode once using the same path as WhisperModel.transcribe.
+                from faster_whisper.audio import decode_audio
+
+                audio_input = decode_audio(io.BytesIO(audio_bytes), sampling_rate=16000)
+            if not audio_input.size:
+                raise ValueError("No samples")
+            low, high = float(audio_input.min()), float(audio_input.max())
+            if not math.isfinite(low) or not math.isfinite(high):
+                raise ValueError("Invalid samples")
+        except Exception:  # Invalid files and optional codec failures must not return a draft.
+            return {
+                "ok": False, "status": 400, "latency_ms": round((time.monotonic() - t0) * 1000),
+                "text": "", "error": "Cannot decode audio.", "backend": self.backend_name,
+            }
+        # A prompt can produce words even on digital silence. Do not mistake a
+        # constant microphone offset for speech or gate quiet speech by level.
+        if low == high:
+            return result("", lang or "")
         try:
             model = self._ensure_local_model()
-            lang = (language or "").strip() or None
-            audio_input: Any = _wav_bytes_to_float32_16k(audio_bytes)
-            duration_s = 0.0
-            if audio_input is None:
-                audio_input = io.BytesIO(audio_bytes)
-            else:
-                duration_s = len(audio_input) / 16000.0
+            duration_s = len(audio_input) / 16000.0
             # Client HUD already applies energy VAD with pre-roll on short utterances;
             # double-VAD on short clips often clips the first syllable of Chinese commands.
-            use_vad = duration_s == 0.0 or duration_s > 15.0
+            use_vad = codec or duration_s > 15.0
             initial_prompt = (
                 "以下是中文电脑桌面操作语音指令，如打开软件、点击链接、向下滚动、输入文字、停止。"
                 if (lang and lang.lower().startswith("zh"))
@@ -206,15 +229,7 @@ class GatewaySTT:
                         continue
                     kept.append(seg_text)
                 text = " ".join(kept).strip()
-            ms = int(round((time.monotonic() - t0) * 1000))
-            return {
-                "ok": True,
-                "status": 200,
-                "latency_ms": ms,
-                "text": text,
-                "language": getattr(info, "language", lang or ""),
-                "backend": self.backend_name,
-            }
+            return result(text, getattr(info, "language", lang or ""))
         except Exception as exc:  # noqa: BLE001
             ms = int(round((time.monotonic() - t0) * 1000))
             logger.warning("Local faster-whisper transcription failed: %s", exc)

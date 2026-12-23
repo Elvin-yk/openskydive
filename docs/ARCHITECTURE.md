@@ -74,6 +74,11 @@ an explicit plain-text transcript. The client keeps any failure separate
 from empty speech. Gemini generation uses the same API key header as its
 model list. HTTP error bodies stay out of desktop diagnostics.
 
+The local faster-whisper adapter [checks the decoded signal](DECISIONS.md#d169--2026-12-23--suppress-constant-audio-before-local-whisper-inference)
+before inference. Constant 16 kHz mono samples yield an empty
+transcript. A failed decode yields an error. This check leaves changing
+signals to the recognizer and cannot distinguish noise from speech.
+
 The [shared WebSocket client policy](../openskydive/websocket.py)
 applies to gateway, speech, provider and replay connections. Reject
 redirects before sending a second request and close interrupted
