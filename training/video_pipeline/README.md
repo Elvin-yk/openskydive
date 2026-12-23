@@ -96,13 +96,34 @@ rejected. Native timestamp alignment is independent of `--fps`.
 For multiple screenshots, pass `--input labels.jsonl`. Image paths are relative
 to the manifest directory. Omit the action for an instruction-only screenshot.
 Use `episode_id` or `task_id` plus `step` for ordered observations. Contiguous
-steps retain up to eight earlier actions. A task change, gap or exclusion breaks
-history. Explicit pending, rejected, non-corpus and failed labels stay excluded.
+steps retain up to eight earlier actions. A task change, terminal action, gap
+or exclusion breaks history. Explicit pending, rejected, non-corpus and failed
+labels stay excluded.
 
 ```jsonl
 {"image":"files.png","category":"os","instruction":"Open Downloads","coord_space":"norm1000","action":{"type":"double_click","x":120,"y":340}}
 {"image_path":"sheet.png","category":"office","instruction":"Select the total","box_coordinates":[400,180,101,41]}
+{"image":"orders.png","task_id":"orders","step":1,"platform":"Firefox","task":"Find an order","target_kind":"single","target":{"action":{"type":"click","x":220,"y":80},"coord_space":"pixel"}}
 ```
+
+The importer also reads a single action nested under `target.action`.
+Supply just one action representation. Encoded targets must round-trip.
+For these rows, only the five desktop scenes have category priority.
+Other source categories leave routing to the application, platform and
+available scene cues. For a manifest with known, uniform units, pass
+`--label-space pixel` or `--label-space norm1000`. A conflicting declaration
+rejects that row. A positioned action without declared units appears under
+`missing_coord_space`. Never infer units from the range of the coordinates.
+
+```shell
+python -m training.video_pipeline --input training/data/videocua_sample/train.jsonl --label-space pixel --device cpu --ocr off --out ../videocua-draft
+```
+
+The example manifest includes overlapping targets. The importer counts
+`target_kind: chunk` rows under `counts.skipped_prebuilt_chunks` and reads
+the individual steps once. For ordered labels, the [batch coordinator](../dataflow/README.md#desktop-drafts)
+can rebuild non-overlapping triples with `--domain auto --kind auto`.
+Use the specialist import for a source consisting only of validated chunks.
 
 Positioned actions require `pixel` or `norm1000` units. Coordinates are relative
 to the full image. The box form uses pixel `[left, top, width, height]` and a

@@ -88,6 +88,8 @@ from training.check_eval_isolation import (  # noqa: E402
     audit_isolation,
     base_task_id,
     build_manifest,
+    image_identity,
+    intermediate_refs,
     load_dataset,
     normalize_task_text,
     pixel_identity,
@@ -95,6 +97,7 @@ from training.check_eval_isolation import (  # noqa: E402
     resolve_row_images,
     row_dependency_ids,
     row_image_refs,
+    source_task_hashes,
     task_hashes,
 )
 
@@ -549,15 +552,16 @@ def validate_roundtrips(row: Mapping[str, Any]) -> bool:
 class ImageInspector:
     """Cached PIL validity/size inspection + SHA-256 digest per resolved path."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, pixel_cache: dict[str, str | None] | None = None) -> None:
         self._cache: dict[str, tuple[tuple[int, int] | None, str | None, str | None]] = {}
         self._pixels: dict[str, str | None] = {}
+        self._by_digest = pixel_cache if pixel_cache is not None else {}
 
     def pixels(self, path: Path) -> str | None:
         """Cache only digests for the current mix, never the decoded screens."""
         key = os.path.normcase(os.path.abspath(str(path)))
         if key not in self._pixels:
-            self._pixels[key] = pixel_identity(path)
+            self._pixels[key] = image_identity(path, self._by_digest)[1]
         return self._pixels[key]
 
     def inspect(self, path: Path) -> tuple[tuple[int, int] | None, str | None, str | None]:
@@ -1302,7 +1306,20 @@ def _build_canonical_row(
     row["target_structured"] = structured
     source_meta = record.get("meta") if isinstance(record.get("meta"), Mapping) else {}
     meta: dict[str, Any] = copy.deepcopy(dict(source_meta))
-    if meta.get("obs_images") is not None:
+    if "intermediate_sha256" in meta:
+        refs = intermediate_refs(record)
+        if not refs or not is_chunk or len(canonical_actions) != 3 or "obs_images" in meta:
+            raise DropRow("invalid_chunk_observations")
+        meta["obs_images"] = [image_path]
+        for ref in refs:
+            path, _, digest = _resolve_existing_image(
+                ref, roots=roots, source_file=source_file, inspector=inspector
+            )
+            if digest != Path(ref).name:
+                raise DropRow("chunk_observation_hash_mismatch")
+            meta["obs_images"].append(path)
+        del meta["intermediate_sha256"]
+    elif meta.get("obs_images") is not None:
         refs = meta["obs_images"]
         if not isinstance(refs, list) or not all(isinstance(ref, str) and ref for ref in refs):
             raise DropRow("invalid_chunk_observations")
@@ -1929,10 +1946,13 @@ def _can_chain(
         return False
     prev = run[-1]
     prev_meta, cur_meta = prev.get("meta") or {}, cur.get("meta") or {}
+    if (_row_actions(prev) or [{}])[0].get("type") in TERMINAL_ACTION_TYPES:
+        return False
     if any(m.get("source_type") == "video_dataset" or m.get("source_video") for m in (prev_meta, cur_meta)):
         if prev_meta.get("source_video") != cur_meta.get("source_video"):
             return False
-        if not can_chain_video(PipelineConfig, prev, cur):
+        logged = any(m.get("media_kind") == "video" for m in (prev_meta, cur_meta))
+        if not can_chain_video(PipelineConfig, prev, cur, logged_events=logged):
             return False
     prev_sha = _row_image_sha(prev, inspector)
     cur_sha = _row_image_sha(cur, inspector)
@@ -2097,6 +2117,9 @@ def generate_mtp_chunks(
                         "obs_images": [item.get("image") for item in group],
                     }
                 )
+                task_keys = {key for item in group for key in source_task_hashes(item)}
+                if task_keys:
+                    first_meta["source_task_hashes"] = sorted(task_keys)
                 timestamps = [_row_timestamp(item) for item in group]
                 if all(ts is not None for ts in timestamps):
                     first_meta["timestamps_s"] = timestamps
@@ -2924,7 +2947,9 @@ def collect_eval_sets(options: MixOptions, legacy_roots: Sequence[Path]) -> list
     return [item for item in eval_sets if item.raw_rows or item.load_error or item.kind == "frozen_eval"]
 
 
-def build_eval_filter_index(eval_sets: Sequence[EvalSet]) -> EvalIndex:
+def build_eval_filter_index(
+    eval_sets: Sequence[EvalSet], *, _pixel_cache: dict[str, str | None] | None = None,
+) -> EvalIndex:
     """Build the strict four-dimension index (image/prev sha, id, base id, task text)."""
     index = EvalIndex()
     for eval_set in eval_sets:
@@ -2941,7 +2966,7 @@ def build_eval_filter_index(eval_sets: Sequence[EvalSet]) -> EvalIndex:
             continue
         resolver = _make_eval_resolver(eval_set)
         try:
-            manifest = build_manifest(eval_set.raw_rows, resolve_images=resolver)
+            manifest = build_manifest(eval_set.raw_rows, resolve_images=resolver, _pixel_cache=_pixel_cache)
         except Exception as exc:  # noqa: BLE001 - fail closed
             entry["error"] = f"manifest error: {exc}"
             index.errors.append(f"{eval_set.path_text}: manifest error: {exc}")
@@ -3075,6 +3100,7 @@ def _record_filter_gap(
 def build_isolation_report(
     train_audit_rows: Sequence[Mapping[str, Any]],
     eval_sets: Sequence[EvalSet],
+    *, _pixel_cache: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Run the mandatory fail-closed four-dimension audit per eval set."""
     train_view = [_audit_identity_view(row) for row in train_audit_rows]
@@ -3082,8 +3108,8 @@ def build_isolation_report(
     blocking_overlap_total = 0
     blocking_missing_total = 0
     overlap_dims = ("image", "id", "base_task_id", "task_text")
-    # Recheck file bytes for each set, but decode each train digest only once.
-    pixel_cache: dict[str, str | None] = {}
+    # Recheck file bytes for each set. Reuse only the pixel identity of a known digest.
+    pixel_cache = _pixel_cache if _pixel_cache is not None else {}
     for eval_set in eval_sets:
         base_entry: dict[str, Any] = {
             "path": eval_set.path_text,
@@ -3195,7 +3221,18 @@ def _source_paths_for_legacy_dir(folder: Path) -> list[tuple[str, Path]]:
     return out
 
 
-def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, Any]]:
+def _desktop_episode(row: Mapping[str, Any]) -> tuple[str, str] | None:
+    """Identify ordered desktop imports even across several input files."""
+    meta = row.get("meta")
+    if not isinstance(meta, Mapping) or meta.get("media_kind") not in ("sequence", "video", "trajectory"):
+        return None
+    source, episode = meta.get("source_sha256"), row.get("episode_id")
+    return (str(source), str(episode)) if source and episode else None
+
+
+def build_mixture(
+    options: MixOptions, *, _pixel_cache: dict[str, str | None] | None = None,
+) -> tuple[int, dict[str, Any], dict[str, Any]]:
     """Run the full build, write output files, and return ``(exit_code, mix_report, isolation_report)``."""
     t0 = time.time()
     if options.mixture_size < 0:
@@ -3218,7 +3255,8 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
     eval_image_roots = [Path(root) for root in options.eval_image_roots]
     legacy_roots = [*image_roots, *data_roots]
     eval_sets = collect_eval_sets(options, legacy_roots)
-    eval_index = build_eval_filter_index(eval_sets)
+    pixel_cache = _pixel_cache if _pixel_cache is not None else {}
+    eval_index = build_eval_filter_index(eval_sets, _pixel_cache=pixel_cache)
     filtered_gaps: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     filter_by_dimension: Counter[str] = Counter()
     filter_source: dict[str, dict[str, Any]] = {}
@@ -3226,36 +3264,41 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
 
     used_ids: set[str] = set()
     used_labels: set[str] = set()
-    inspector = ImageInspector()
+    inspector = ImageInspector(pixel_cache=pixel_cache)
     dropped: Counter[str] = Counter()
     warning_counts: Counter[str] = Counter()
     source_stats: dict[str, Any] = {}
     all_valid_train: list[dict[str, Any]] = []
+    pending: list[tuple[dict[str, Any], dict[str, Any], str]] = []
+    held_episodes: set[tuple[str, str]] = set()
+    incomplete: set[tuple[str, str]] = set()
     eval_output_rows: list[dict[str, Any]] = []
     input_raw_counts: Counter[str] = Counter()
 
-    def record_drop(stats: dict[str, Any], reason: str, detail: str = "") -> None:
+    def record_drop(stats: dict[str, Any], reason: str, detail: str = "",
+                    record: Mapping[str, Any] | None = None) -> None:
+        if record and (episode := _desktop_episode(record)):
+            incomplete.add(episode)
         dropped[reason] += 1
         stats["dropped"][reason] = int(stats["dropped"].get(reason, 0)) + 1
         if detail:
             warning_counts[f"drop:{reason}"] += 1
 
-    def apply_eval_filter(
-        row: dict[str, Any], stats: dict[str, Any], source_key: str
-    ) -> bool:
-        if row.get("split") == "eval":
-            return True
+    def record_filter(
+        row: dict[str, Any], stats: dict[str, Any], source_key: str, reasons: list[str],
+    ) -> None:
         stats["train_before_filter"] = int(stats.get("train_before_filter", 0)) + 1
         source_entry = filter_source.setdefault(
             source_key,
             {"before": 0, "after": 0, "removed": 0, "by_dimension": Counter()},
         )
         source_entry["before"] += 1
-        reasons = match_eval_filter(row, eval_index, inspector)
         if not reasons:
             stats["train_after_filter"] = int(stats.get("train_after_filter", 0)) + 1
             source_entry["after"] += 1
-            return True
+            all_valid_train.append(row)
+            stats["kept_train"] += 1
+            return
         stats["filtered_eval_overlap"] = int(stats.get("filtered_eval_overlap", 0)) + 1
         stats["train_after_filter"] = int(stats.get("train_after_filter", 0))
         by_dim = stats.setdefault("filtered_eval_by_dimension", {})
@@ -3279,15 +3322,20 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
             "eval_overlap",
             f"{row.get('source_id') or row.get('id')}: {','.join(reasons)}",
         )
-        return False
 
-    def route_row(row: dict[str, Any], stats: dict[str, Any]) -> None:
+    def route_row(row: dict[str, Any], stats: dict[str, Any], source_key: str) -> None:
         if row.get("split") == "eval":
             eval_output_rows.append(row)
             stats["kept_eval"] = int(stats.get("kept_eval", 0)) + 1
+            return
+        reasons = match_eval_filter(row, eval_index, inspector)
+        if reasons:
+            if episode := _desktop_episode(row):
+                held_episodes.add(episode)
+            record_filter(row, stats, source_key, reasons)
         else:
-            all_valid_train.append(row)
-            stats["kept_train"] = int(stats.get("kept_train", 0)) + 1
+            # A later match can invalidate an earlier response. Preserve input order.
+            pending.append((row, stats, source_key))
 
     # --- video datasets -----------------------------------------------------
     for source_index, dir_arg in enumerate(options.video_datasets):
@@ -3341,11 +3389,9 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
                         source_overrides=source_overrides,
                     )
                 except DropRow as exc:
-                    record_drop(stats, exc.reason, exc.detail)
+                    record_drop(stats, exc.reason, exc.detail, record)
                     continue
-                if not apply_eval_filter(row, stats, str(folder)):
-                    continue
-                route_row(row, stats)
+                route_row(row, stats, str(folder))
         source_stats[str(folder)] = stats
 
     # --- legacy datasets ----------------------------------------------------
@@ -3403,11 +3449,9 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
                             source_overrides=source_overrides,
                         )
                     except DropRow as exc:
-                        record_drop(stats, exc.reason, exc.detail)
+                        record_drop(stats, exc.reason, exc.detail, record)
                         continue
-                    if not apply_eval_filter(row, stats, str(legacy_path)):
-                        continue
-                    route_row(row, stats)
+                    route_row(row, stats, str(legacy_path))
         else:
             label = _unique_source_label(f"legacy_{legacy_path.stem}", used_labels)
             stats = {
@@ -3452,12 +3496,20 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
                         source_overrides=source_overrides,
                     )
                 except DropRow as exc:
-                    record_drop(stats, exc.reason, exc.detail)
+                    record_drop(stats, exc.reason, exc.detail, record)
                     continue
-                if not apply_eval_filter(row, stats, str(legacy_path)):
-                    continue
-                route_row(row, stats)
+                route_row(row, stats, str(legacy_path))
         source_stats[str(legacy_path)] = stats
+
+    for row, stats, source_key in pending:
+        episode = _desktop_episode(row)
+        if episode in held_episodes:
+            record_filter(row, stats, source_key, ["related_episode"])
+        elif episode in incomplete:
+            record_drop(stats, "incomplete_desktop_episode")
+        else:
+            record_filter(row, stats, source_key, [])
+    pending.clear()
 
     # --- dedup / conflicts --------------------------------------------------
     dedup_raw = len(all_valid_train)
@@ -3551,7 +3603,7 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
     # --- leak gate ----------------------------------------------------------
     # Strict four-dimension audit runs after filtering, dedup, chunking,
     # sampling and RLCD generation, on the final emitted train rows.
-    isolation_report = build_isolation_report(train_out_rows, eval_sets)
+    isolation_report = build_isolation_report(train_out_rows, eval_sets, _pixel_cache=pixel_cache)
 
     # --- reports and output files ------------------------------------------
     chunk_stats = _chunk_stats(train_out_rows)
@@ -3577,12 +3629,13 @@ def build_mixture(options: MixOptions) -> tuple[int, dict[str, Any], dict[str, A
             "original_id",
             "base_task_id",
             "task_text",
+            "related_episode",
         ],
         "before": int(filter_before),
         "after": int(filter_after),
         "removed": int(filter_before - filter_after),
         "by_dimension": {key: int(filter_by_dimension.get(key, 0)) for key in (
-            "image", "prev_image", "original_id", "base_task_id", "task_text"
+            "image", "prev_image", "original_id", "base_task_id", "task_text", "related_episode"
         )},
         "by_source": filter_sources_report,
         "samples": filter_samples,

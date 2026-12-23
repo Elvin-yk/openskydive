@@ -4,7 +4,7 @@ Checks exact sample-level overlap on four dimensions:
 
 1. image SHA-256 (actual bytes or identical decoded RGB and size) across
    all image fields (``image``, ``image_path``, ``prev_image``,
-   ``prev_image_path``, ``meta.obs_images`` and multi-frame
+   ``prev_image_path``, ``meta.obs_images``, ``meta.intermediate_sha256`` and multi-frame
    ``images`` lists of strings or dicts with ``path`` / ``image`` /
    ``image_path`` / ``file``)
 2. record ``id``
@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -73,7 +74,7 @@ def file_sha256(path: Path) -> str | None:
         return None
 
 
-def pixel_identity(path: Path) -> str | None:
+def pixel_identity(path: Path | io.BytesIO) -> str | None:
     """Match the importer's display orientation and RGB conversion, including geometry."""
     try:
         with Image.open(path) as image:
@@ -84,6 +85,15 @@ def pixel_identity(path: Path) -> str | None:
         # The byte-level checker also supports opaque assets. Keep their
         # original digests distinct and do not assign a shared pixel identity.
         return None
+
+
+def image_identity(path: Path, cache: dict[str, str | None]) -> tuple[str, str | None]:
+    """Bind the pixel hash to the same bytes we checked, across paths and stages."""
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest not in cache:
+        cache[digest] = pixel_identity(io.BytesIO(data))
+    return digest, cache[digest]
 
 
 def _row_task_text(row: Mapping[str, Any]) -> str:
@@ -136,16 +146,31 @@ def _base_ids(row: Mapping[str, Any]) -> set[str]:
     return {base_task_id(value) for value in ids if value}
 
 
+def source_task_hashes(row: Mapping[str, Any]) -> set[str]:
+    """Read the source keys retained by importers when a sample ID changes."""
+    meta = row.get("meta")
+    values = meta.get("source_task_hashes") if isinstance(meta, Mapping) else None
+    if not isinstance(values, list):
+        return set()
+    return {v for v in values if isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v)}
+
+
 def task_hashes(row: Mapping[str, Any], *, base_ids: set[str] | None = None) -> set[str]:
     """Compare source task identities even after an importer replaces the IDs."""
     if base_ids is None:
         base_ids = _base_ids(row)
     values = {hashlib.sha256(value.encode()).hexdigest() for value in base_ids if value}
+    return values | source_task_hashes(row)
+
+
+def intermediate_refs(row: Mapping[str, Any]) -> list[str]:
+    """Locate coordinator-only observations using the ordered digests of a triple."""
     meta = row.get("meta")
-    if isinstance(meta, Mapping) and isinstance(meta.get("source_task_hashes"), list):
-        values.update(v for v in meta["source_task_hashes"]
-                      if isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v))
-    return values
+    hashes = meta.get("intermediate_sha256") if isinstance(meta, Mapping) else None
+    if not (isinstance(hashes, list) and len(hashes) == 2
+            and all(isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v) for v in hashes)):
+        return []
+    return [f"chunk-evidence/{v}" for v in hashes]
 
 
 def row_image_refs(row: Mapping[str, Any]) -> list[str]:
@@ -156,6 +181,7 @@ def row_image_refs(row: Mapping[str, Any]) -> list[str]:
     meta = row.get("meta")
     if isinstance(meta, Mapping):
         refs.extend(_image_refs_from_value(meta.get("obs_images")))
+        refs.extend(intermediate_refs(row))
     deduped: list[str] = []
     seen: set[str] = set()
     for ref in refs:
@@ -315,6 +341,7 @@ def _iter_row_features(
         text = _row_task_text(row)
 
         raw_refs = row_image_refs(row)
+        intermediate = set(intermediate_refs(row))
         if resolve_images is not None:
             result = resolve_images(row)
         elif resolve_image is not None:
@@ -355,20 +382,25 @@ def _iter_row_features(
                     missing.append("<invalid image path>")
                     continue
                 if key not in cache:
-                    digest = file_sha256(entry)
                     try:
-                        if digest and digest not in decoded:
-                            decoded[digest] = pixel_identity(entry)
-                        cache[key] = digest, decoded.get(digest) if digest else None
+                        cache[key] = image_identity(entry, decoded)
                     except (OSError, ValueError, Image.DecompressionBombError):
                         cache[key] = None, None
                 digest, pixel_key = cache[key]
                 if digest is None:
                     missing.append(key)
                 else:
+                    if entry_index < len(raw_refs) and raw_refs[entry_index] in intermediate:
+                        if digest == Path(raw_refs[entry_index]).name:
+                            intermediate.remove(raw_refs[entry_index])
                     digests.append(digest)
                     if pixel_key:
                         pixels.append(pixel_key)
+
+        meta = row.get("meta")
+        if isinstance(meta, Mapping) and "intermediate_sha256" in meta:
+            if intermediate or not intermediate_refs(row):
+                missing.append(f"invalid chunk evidence for {rid or index}")
 
         yield {
             "index": index,
@@ -389,6 +421,7 @@ def build_manifest(
     resolve_image: Callable[[Mapping[str, Any]], Any] | None = None,
     resolve_images: Callable[[Mapping[str, Any]], Any] | None = None,
     _digest_cache: dict[str, tuple[str | None, str | None]] | None = None,
+    _pixel_cache: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     images: set[str] = set()
     pixels: set[str] = set()
@@ -406,6 +439,7 @@ def build_manifest(
         resolve_image=resolve_image,
         resolve_images=resolve_images,
         digest_cache=_digest_cache,
+        pixel_cache=_pixel_cache,
     ):
         n_rows += 1
         if row_features["id"]:
@@ -463,6 +497,7 @@ def audit_isolation(
     train_list = list(train_rows)
     eval_list = list(eval_rows)
     digest_cache: dict[str, tuple[str | None, str | None]] = {}
+    pixel_cache = _pixel_cache if _pixel_cache is not None else {}
 
     eval_image_resolver = (
         resolve_eval_image if resolve_eval_image is not None else resolve_image
@@ -472,6 +507,7 @@ def audit_isolation(
         resolve_image=eval_image_resolver,
         resolve_images=resolve_eval_images,
         _digest_cache=digest_cache,
+        _pixel_cache=pixel_cache,
     )
 
     counts = {"image": 0, "id": 0, "base_task_id": 0, "task_text": 0}
@@ -491,7 +527,7 @@ def audit_isolation(
         resolve_image=resolve_image,
         resolve_images=resolve_images,
         digest_cache=digest_cache,
-        pixel_cache=_pixel_cache,
+        pixel_cache=pixel_cache,
     ):
         rid = row_features["id"]
         row_label = rid or f"row {row_features['index']}"

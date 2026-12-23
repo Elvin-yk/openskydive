@@ -146,6 +146,7 @@ from openskydive.compact_v2 import parse_compact_plans_v2
 from training.v2_labels import DEFAULT_ALLOWED_LABEL_SOURCES, EXTRACTION_SCORE_KEYS, SOURCE_KEYS, has_review_blocker
 from training.check_eval_isolation import (
     audit_isolation,
+    intermediate_refs,
     load_dataset,
     normalize_task_text,
     resolve_image_path,
@@ -1792,7 +1793,15 @@ class ReleaseVerifier:
                                     example=rid,
                                 )
 
+            target_kind = row.get("target_kind")
+            chunk_len = row.get("chunk_len")
             obs_images = _get_dotted(row, "meta.obs_images")
+            private = _get_dotted(row, "meta.intermediate_sha256") is not _MISSING
+            if private:
+                refs = intermediate_refs(row)
+                if not refs or obs_images is not _MISSING or target_kind != "chunk" or chunk_len != 3:
+                    self.log.add("invalid_chunk_observations", "expected two digests for a triple", example=rid)
+                obs_images = refs
             if obs_images is not _MISSING:
                 if not isinstance(obs_images, list):
                     self.log.add("invalid_chunk_observations", "meta.obs_images must be a list", example=rid)
@@ -1805,9 +1814,10 @@ class ReleaseVerifier:
                             label="chunk observation",
                         )
                         if path is not None:
-                            self.record_image(path, "train:chunk")
-            target_kind = row.get("target_kind")
-            chunk_len = row.get("chunk_len")
+                            digest = self.record_image(path, "train:chunk")
+                            if private and digest != Path(ref).name:
+                                self.log.add("chunk_observation_hash_mismatch",
+                                             "intermediate observation bytes changed", example=rid)
             actions, err = self.extract_target_actions(row.get("target"), target_kind, chunk_len)
             if err:
                 self.log.add("invalid_target_action", err, example=rid)

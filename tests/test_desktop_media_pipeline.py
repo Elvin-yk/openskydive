@@ -14,6 +14,7 @@ cv2 = pytest.importorskip("cv2")
 np = pytest.importorskip("numpy")
 
 from training import v2_data_mixer as mixer
+from training.dataflow import sequences
 from training.v2_labels import has_review_blocker
 from training.video_pipeline.config import PipelineConfig
 from training.video_pipeline.dataset import validate_dataset
@@ -40,8 +41,8 @@ def _screen():
     return np.full((360, 640, 3), 240, dtype=np.uint8)
 
 
-def _movie(path: Path, frames: list) -> Path:
-    video = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 5, (640, 360))
+def _movie(path: Path, frames: list, fps=5) -> Path:
+    video = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), fps, (640, 360))
     assert video.isOpened()
     try:
         for rgb in frames:
@@ -112,6 +113,51 @@ def test_desktop_task_id_stays_isolated_after_review_and_export(tmp_path):
             mixer.EvalSet("test", "frozen_eval", held, [tmp_path], tmp_path / "held.jsonl")
         ])
         assert mixer.match_eval_filter(row, index) == ["base_task_id"]
+
+
+def test_native_targets_use_explicit_units_and_count_each_step_once(tmp_path, capsys):
+    for name, color in [("first", "green"), ("second", "blue")]:
+        Image.new("RGB", (201, 101), color).save(tmp_path / f"{name}.png")
+    base = dict(id="sheet-s1", task_id="sheet", step=1, platform="Excel", category="dataset",
+                image="first.png", task="Enter a value", target_kind="single")
+    click = dict(type="click", x=100, y=50)
+    key = dict(type="key", keys="Tab")
+    source = _jsonl(tmp_path / "train.jsonl", dict(base, target=dict(action=click)),
+                    dict(base, target_kind="chunk", target=dict(actions=[click, key])),
+                    dict(base, id="sheet-s2", step=2, image="second.png", target=dict(action=key)))
+    assert _run(source, tmp_path / "without")["rejections"]["missing_coord_space"] == 1
+    out = tmp_path / "draft"
+    assert main(["--input", str(source), "--out", str(out), "--label-space", "pixel",
+                 "--device", "cpu", "--ocr", "off"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["counts"]["skipped_prebuilt_chunks"] == 1 and not report["rejections"]
+    a, b = _rows(out)
+    assert a["category"] == b["category"] == "office"
+    assert a["target"]["action"] == {"type": "click", "x": 500, "y": 500}
+    assert b["prev_image"] == a["image"] and b["history"] == [a["compact_v2"]]
+    assert b["meta"]["history_ids"] == [a["id"]]
+    assert all(mixer.validate_roundtrips(r) for r in (a, b))
+
+
+def test_nested_labels_cannot_override_units_failures_or_encoded_actions(tmp_path):
+    Image.new("RGB", (101, 101), "green").save(tmp_path / "frame.png")
+    action = dict(type="click", x=80, y=15)
+    row = dict(image="frame.png", instruction="Click", target=dict(action=action, coord_space="norm1000"))
+    manifest = _jsonl(tmp_path / "test.jsonl", dict(row, coord_space="pixel"), dict(row, action=action),
+                      dict(row, target=dict(action=action, success=False)), dict(row, action_tokens=[]),
+                      dict(row, formal_corpus=False), dict(row, split="eval"), row)
+    out = tmp_path / "draft"
+    report = _run(manifest, out)
+    assert report["rejections"] == {"source_excluded": 6, "reserved_split": 1}
+    assert not _rows(out)
+    # Exercise the field checks separately from the shared-frame exclusion.
+    manifest = _jsonl(manifest, dict(row, coord_space="pixel"), dict(row, action=action),
+                      dict(row, target=dict(action=action, success=False)), dict(row, action_tokens=[]), row)
+    report = _run(manifest, tmp_path / "clean")
+    assert report["rejections"] == {"invalid_label": 3, "negative_outcome": 1}
+    assert _rows(tmp_path / "clean")[0]["target"]["action"] == action
+    assert _run(_jsonl(manifest, row), tmp_path / "units", label_space="pixel")["rejections"] == {
+        "invalid_label": 1}
 
 
 def test_failed_trajectory_header_blocks_all_steps(tmp_path):
@@ -454,6 +500,77 @@ def test_logged_video_can_form_only_contiguous_task_chunks(tmp_path):
     assert mixer.main(["--video-dataset", str(out), "--frozen-eval", str(frozen), "--out", str(mixed)]) == 0
     chunks = [r for r in _rows(mixed) if r["target_kind"] == "chunk"]
     assert [r["target"]["actions"] for r in chunks] == [[r["target"]["action"] for r in rows[:3]]]
+
+
+def test_task_boundaries_apply_even_with_the_same_episode_and_instruction(tmp_path):
+    labels = []
+    for i in range(6):
+        image = f"step{i}.png"
+        Image.new("RGB", (101, 101), (60, 40, 10 * i)).save(tmp_path / image)
+        labels.append(dict(image=image, task="Edit document", episode_id="one", step=i,
+                           task_id="a" if i < 2 else "b", platform="Windows",
+                           application="Word" if i < 5 else "Excel",
+                           action={"type": "done"} if i == 2 else {"type": "click", "x": i, "y": 50}))
+    out = tmp_path / "draft"
+    _run(_jsonl(tmp_path / "steps.jsonl", *labels), out, label_space="pixel")
+    rows = _rows(out)
+    assert len(rows) == 6 and len({r["episode_id"] for r in rows}) == 1
+    assert rows[1]["task_id"] != rows[2]["task_id"]
+    assert all(not rows[i]["history"] and not rows[i]["prev_image"] for i in (0, 2, 3))
+    assert [len(g) for g in sequences.groups(rows)] == [1] * 6
+
+
+def test_logged_video_groups_by_event_time_across_native_frame_rates(tmp_path):
+    frames = []
+    for i in range(36):
+        frame = _screen()
+        frame[20:100, 50:130 + i] = [60, 10, 50]
+        frames.append(frame)
+    video = _movie(tmp_path / "browser.avi", frames, fps=30)
+    events = _jsonl(tmp_path / "events.jsonl", *[
+        dict(id=f"event-{i}", timestamp_s=t, task="Review orders", application="Firefox",
+             action=dict(type="click", x=80 + i, y=55)) for i, t in enumerate((.18, .48, .78))
+    ])
+    out = tmp_path / "draft"
+    _run(video, out, events=events, label_space="pixel")
+    rows = _rows(out)
+    a, b, c = rows
+    assert b["meta"]["obs_frame_index"] - a["meta"]["obs_frame_index"] > 2
+    assert list(sequences.groups(rows)) == [rows]
+    for fields in (
+        dict(obs_timestamp_s=.17), dict(timestamp_s=1.35), dict(obs_frame_index=1),
+        dict(operator="unverified"), dict(action_source="manual_review"),
+    ):
+        changed = [a, dict(b, meta={**b["meta"], **fields}), c]
+        assert all(len(g) == 1 for g in sequences.groups(changed))
+    assert all(len(g) == 1 for g in sequences.groups([a, dict(b, target=dict(
+        action=dict(type="click", x=1000, y=1000))), c]))
+    Image.new("RGB", (120, 80), "red").save(tmp_path / "held.png")
+    frozen = _jsonl(tmp_path / "frozen.jsonl", dict(id="held", task="Another task", image="held.png"))
+    mixed = tmp_path / "mixed"
+    assert mixer.main(["--video-dataset", str(out), "--frozen-eval", str(frozen), "--out", str(mixed)]) == 0
+    chunks = [r for r in _rows(mixed) if r["target_kind"] == "chunk"]
+    assert [r["target"]["actions"] for r in chunks] == [[r["target"]["action"] for r in rows]]
+    assert chunks[0]["meta"]["source_task_hashes"] == sequences.provenance(rows)["source_task_hashes"]
+
+
+def test_one_video_keeps_a_common_split_but_separates_logged_episodes_and_gaps(tmp_path):
+    source = _movie(tmp_path / "browser.avi", [np.full_like(_screen(), 16 * i) for i in range(14)])
+    events = _jsonl(tmp_path / "events.jsonl", *[
+        dict(step=step, episode_id=episode, task_id="same", timestamp_s=(i + .5) / 5,
+             instruction="Open a tab", action=dict(type="click", x=45, y=80))
+        for i, (step, episode) in enumerate(((1, "a"), (2, "b"), (3, "b"), (5, "b"),
+                                             (6, "b"), (True, "b"), (7, "b"), (8, [])))
+    ])
+    out = tmp_path / "draft"
+    report = _run(source, out, events=events, label_space="pixel")
+    rows = _rows(out)
+    assert report["rejections"] == {"invalid_episode": 2}
+    assert [r["step"] for r in rows] == [1, 2, 3, 5, 6, 7]
+    assert len({r["episode_id"] for r in rows}) == 1
+    assert rows[0]["task_id"] != rows[1]["task_id"]
+    assert [len(r["history"]) for r in rows] == [0, 0, 1, 0, 1, 0]
+    assert all(len(group) == 1 for group in sequences.groups(rows))
 
 
 def test_video_header_invalidates_cache_for_small_app_title_changes(tmp_path):

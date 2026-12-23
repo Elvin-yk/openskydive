@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 
 from PIL import Image, ImageOps
 
+from training import check_eval_isolation as isolation
 from training import v2_data_mixer as mixer
 from training.check_eval_isolation import (
     audit_isolation,
@@ -86,6 +88,53 @@ def test_pixel_cache_preserves_shape_and_rechecks_bytes_across_eval_sets(tmp_pat
     Image.new("RGB", (4, 3), "orange").save(train, compress_level=0)
     assert train.read_bytes() != held.read_bytes()
     assert not audit_isolation(*args, _pixel_cache=cache)["ok"]
+
+
+def test_identity_reuse_across_stages_is_keyed_by_content(tmp_path, monkeypatch):
+    first, copy = tmp_path / "a.png", tmp_path / "b.png"
+    Image.new("RGB", (12, 8), "green").save(first)
+    copy.write_bytes(first.read_bytes())
+    calls = []
+    original = isolation.pixel_identity
+
+    def measured(path):
+        calls.append(1)
+        return original(path)
+
+    monkeypatch.setattr(isolation, "pixel_identity", measured)
+    cache = {}
+    held = [{"id": "reserved", "image": str(first)}]
+    index = mixer.build_eval_filter_index([
+        mixer.EvalSet("held", "frozen_eval", held, [tmp_path], tmp_path / "eval.jsonl")
+    ], _pixel_cache=cache)
+    assert mixer.ImageInspector(pixel_cache=cache).pixels(copy) in index.pixels
+    assert not audit_isolation([{"image": copy}], held, _pixel_cache=cache)["ok"]
+    assert len(calls) == 1
+    Image.new("RGB", (12, 8), "blue").save(copy)
+    assert audit_isolation([{"image": copy}], held, _pixel_cache=cache)["ok"]
+    assert len(calls) == 2
+
+
+def test_intermediate_digests_require_the_right_file_at_each_position(tmp_path):
+    folder = tmp_path / "chunk-evidence"
+    folder.mkdir()
+    keys = [hashlib.sha256(data).hexdigest() for data in (b"second", b"third")]
+    for key, data in zip(keys, (b"second", b"third")):
+        (folder / key).write_bytes(data)
+    (tmp_path / "first").write_bytes(b"current")
+    (tmp_path / "held").write_bytes(b"other")
+    row = dict(id="triple", image="first", meta=dict(intermediate_sha256=keys))
+
+    def check():
+        return audit_isolation([row], [dict(id="other", image=tmp_path / "held")],
+                               resolve_images=lambda r: resolve_row_images(r, roots=[tmp_path]))
+
+    assert check()["ok"]
+    (folder / keys[0]).write_bytes(b"third")
+    (folder / keys[1]).write_bytes(b"second")
+    assert not check()["ok"]
+    row["meta"]["intermediate_sha256"] = ["../held", keys[0]]
+    assert row_image_refs(row) == ["first"] and not check()["ok"]
 
 
 def test_audit_isolation_detects_all_four_leak_dimensions(tmp_path: Path):

@@ -17,11 +17,12 @@ import tempfile
 import cv2
 from PIL import Image
 
+from openskydive.protocol.actions_v3 import TERMINAL_ACTION_TYPES
 from training.check_eval_isolation import task_hashes
 from training.v2_labels import has_negative_outcome, has_review_blocker
 from . import CATEGORIES
 from .config import PipelineConfig
-from .desktop_labels import build_sample, normalize_label
+from .desktop_labels import MissingCoordinateSpace, build_sample, normalize_label
 from .desktop_media import Frame, Item, digest, local_image, read, records, sources
 from .desktop_vision import (
     ChangeMask, TextReader, classify, ground, hint, propose_change,
@@ -39,6 +40,7 @@ class Options:
     device: str = "auto"
     ocr: str = "auto"
     fps: float = 5.
+    label_space: str | None = None
 
 
 def _json(value: object) -> str:
@@ -138,7 +140,7 @@ class Pipeline:
             words = self.ocr_cache[key]
         if requested != "auto":
             return requested, "explicit", words
-        app = label.get("application", "")
+        app = label.get("application") or label.get("platform", "")
         if category := hint(app):
             return category, "application", words
         if item.kind == "video":
@@ -159,12 +161,25 @@ class Pipeline:
 
     def process(self, item: Item, cfg: PipelineConfig, name: str) -> None:
         label = item.label or {}
+        if item.error == "prebuilt_chunk":
+            self.stats["counts"]["skipped_prebuilt_chunks"] += 1
+            return
         if item.error:
             return self.reject(item, item.error)
         if has_review_blocker(label) or label.get("split", "train") != "train":
             return self.reject(item, "source_excluded")
         if has_negative_outcome(label):
             return self.reject(item, "negative_outcome")
+        if item.kind == "video" and not item.unlabelled:
+            step = label.get("step", item.step)
+            if type(step) is not int or step < 0:
+                return self.reject(item, "invalid_episode")
+            item.step = step
+        if item.kind in ("video", "sequence") and any(
+            type(label[k]) not in (str, int) or not str(label[k]).strip()
+            for k in ("task_id", "episode_id") if k in label
+        ):
+            return self.reject(item, "invalid_episode")
         task = label.get("instruction", label.get("task", self.options.instruction))
         if not all(isinstance(v, str) for v in (task, label.get("application", ""), label.get("platform", ""))):
             return self.reject(item, "invalid_metadata")
@@ -177,8 +192,16 @@ class Pipeline:
         self.stats["categories"][category] += 1
         self.stats["category_source"][route] += 1
         meta = {"source_sha256": item.source, "media_kind": item.kind, "category_source": route}
+        if label.get("application") and label["application"] != label.get("platform"):
+            meta["application_id"] = _identifier({"app": label["application"].strip().casefold()})
         if keys := task_hashes(label):
             meta["source_task_hashes"] = sorted(keys)
+        if item.kind == "video" and ("episode_id" in label or "task_id" in label):
+            # Keep one recording in one split, even when it contains several independent tasks.
+            meta["source_task"] = _identifier({"source": item.source, "episode_id": label.get("episode_id"),
+                                               "task_id": label.get("task_id")})
+        elif "task_id" in label and "episode_id" in label:
+            meta["source_task"] = _identifier({"source": item.source, "task_id": label["task_id"]})
         if item.kind == "sequence":
             group = label.get("episode_id", label.get("task_id"))
             meta["source_episode"] = _identifier({"source": item.source, "group": group})
@@ -186,7 +209,9 @@ class Pipeline:
             meta.update(source_video=item.source, obs_timestamp_s=obs.seconds, obs_frame_index=obs.index)
         if not item.unlabelled:
             try:
-                action = normalize_label(label, w, h)
+                action = normalize_label(label, w, h, label_space=self.options.label_space)
+            except MissingCoordinateSpace:
+                return self.reject(item, "missing_coord_space")
             except (ValueError, TypeError, KeyError, IndexError, OverflowError):
                 return self.reject(item, "invalid_label")
             operator = "box_label" if "box_coordinates" in label else "input_label"
@@ -293,11 +318,16 @@ class Pipeline:
             image = "images/" + Path(image).name
         meta["action_source"] = "manual_review" if review else "supplied_label"
         meta["history_ids"] = []
+        task_id = meta.get("source_task", episode)
+        if item.kind == "video":
+            task_id = _identifier({"episode": task_id, "task": task})
         prev, history = None, []
         if item.kind == "image":
-            episode = rid
+            episode = task_id = rid
         elif (self.last and self.last["episode_id"] == episode and self.last["step"] + 1 == item.step
-              and self.last["task"] == task and self.last["screen_size"] == [w, h]):
+              and self.last["target"]["action"]["type"] not in TERMINAL_ACTION_TYPES
+              and self.last["task_id"] == task_id and self.last["task"] == task
+              and self.last["screen_size"] == [w, h]):
             prev = self.last["image"] if self.last["image"] != image else None
             history = [*self.last["history"], self.last["compact_v2"]][-8:]
             meta["history_ids"] = [*self.last["meta"]["history_ids"], self.last["id"]][-8:]
@@ -312,8 +342,7 @@ class Pipeline:
             )
         except (ValueError, TypeError):
             return self.reject(item, "serialization_failed")
-        if item.kind == "video":
-            row["task_id"] = _identifier({"episode": episode, "task": task})
+        row["task_id"] = task_id
         self.seen.add(identity)
         self.save(item.frame, self.directory / image)
         self.emit("train", row)
@@ -385,6 +414,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="New local dataset directory")
     parser.add_argument("--category", choices=("auto", *CATEGORIES), default="auto")
     parser.add_argument("--events", type=Path, help="JSONL labels for a single input file")
+    parser.add_argument("--label-space", choices=("pixel", "norm1000"),
+                        help="Declare units for supplied actions. Conflicting row units are rejected.")
     parser.add_argument("--instruction", default="", help="Task when the source supplies none")
     parser.add_argument("--decisions", type=Path, help="Review decisions bound to generated candidate IDs")
     parser.add_argument("--device", default="auto", help="Change masks and optional OCR: auto, cpu, cuda or cuda:N")

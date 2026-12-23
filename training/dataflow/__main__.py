@@ -4,10 +4,11 @@ import json
 import math
 from pathlib import Path
 
+from training.check_eval_isolation import source_task_hashes
 from training.v2_labels import has_negative_outcome, has_review_blocker
 from training.video_pipeline import CATEGORIES
-from . import build, jobs
-from .worker import digest, require
+from . import build, jobs, sequences
+from .worker import digest, packed, require, sha
 
 
 def entry(path):
@@ -33,7 +34,9 @@ def run_pipeline(manifest, run, dest, approvals=None, review_mode="line_by_line"
         jobs.prepare(manifest, run)
     plan = jobs.read(run / "plan.json")
     require(plan["manifest"] == digest(manifest), "use a new run for changed inputs")
-    stats = jobs.local(run)
+    # Reconciliation still checks all input bytes and returned statistics.
+    metrics = {}
+    stats = jobs.local(run, _metrics=metrics)
     outstanding = [j["backend"] for j in plan["jobs"]
                    if not (run / "results" / (jobs.sha(jobs.packed(j)) + ".zip")).exists()]
     if outstanding:
@@ -46,6 +49,7 @@ def run_pipeline(manifest, run, dest, approvals=None, review_mode="line_by_line"
         review_mode=review_mode,
         sample_review=sample_review,
         sample_pass_rate_threshold=sample_pass_rate_threshold,
+        _metrics=metrics,
     ))
 
 
@@ -61,6 +65,11 @@ def _desktop_meta(row):
             "expected a labelled or individually reviewed desktop draft")
     require(row.get("task") == row.get("instruction") and row.get("episode_id") and row.get("task_id"),
             "missing desktop task or episode")
+    require(type(row.get("step")) is int and row["step"] >= 0 and isinstance(row.get("history", []), list)
+            and isinstance(meta.get("history_ids", []), list), "invalid desktop step or history")
+    if "source_task_hashes" in meta:
+        require(isinstance(meta["source_task_hashes"], list)
+                and len(source_task_hashes(row)) == len(meta["source_task_hashes"]), "invalid task digests")
     if meta.get("media_kind") == "video":
         before, event = meta.get("obs_timestamp_s"), meta.get("timestamp_s")
         require(all(type(t) in (int, float) and math.isfinite(t) for t in (before, event))
@@ -71,13 +80,26 @@ def _desktop_meta(row):
     return fields
 
 
+def _source_rows(folder, desktop, kind):
+    for row in build.lines(folder / "train.jsonl"):
+        require(row.get("split", "train") == "train" and not has_review_blocker(row) and not has_negative_outcome(row),
+                "blocked operator row in train split")
+        if desktop:
+            require(row["target_kind"] == "single", "desktop drafts require individual actions")
+            row["desktop"] = _desktop_meta(row)
+        elif row["target_kind"] != kind:
+            continue
+        require(row["coord_space"] == "norm1000", "unexpected operator coordinate space")
+        yield row
+
+
 def import_video(folder, config, manifest, domain, source, kind, local_pool=None):
     """Import specialist exports or preserve mixed desktop domains with --domain auto."""
     data = jobs.read(config)
     require(not manifest.exists(), "refusing to replace a manifest")
     require(config.resolve().parent == manifest.resolve().parent, "keep relative paths stable")
     desktop = domain == "auto"
-    require(not desktop or kind == "single", "desktop drafts contain single actions")
+    require(kind == "single" or kind == ("auto" if desktop else "chunk"), "invalid grouping mode for this source")
     require(all(p in jobs.LOCAL and p in data["pools"] for p in local_pool or []), "unknown local pool")
     heldout = folder / "eval.jsonl"
     require(heldout.is_file(), "no held-out split")
@@ -92,35 +114,57 @@ def import_video(folder, config, manifest, domain, source, kind, local_pool=None
             require(build.mixer.load_dataset(path), "empty frozen evaluation")
     items = data.setdefault("items", [])
     before = len(items)
-    for row in build.lines(folder / "train.jsonl"):
-        require(row.get("split", "train") == "train" and not has_review_blocker(row) and not has_negative_outcome(row),
-                "blocked operator row in train split")
-        if row["target_kind"] != kind:
-            continue
-        require(row["coord_space"] == "norm1000", "unexpected operator coordinate space")
-        target = row["target"]
-        actions = target["actions"] if kind == "chunk" else [target["action"]]
+    root = folder.resolve()
+    pinned = {}
+
+    def observation(ref):
+        path = (folder / ref).resolve()
+        require(path.is_relative_to(root), "observation outside dataset")
+        if desktop:
+            require(path.parent == root / "images", "expected a desktop observation")
+        if path not in pinned:
+            pinned[path] = entry(path)
+        return pinned[path]
+
+    rows = _source_rows(folder, desktop, kind)
+    batches = sequences.groups(rows) if kind == "auto" else ([row] for row in rows)
+    triples = 0
+    for group in batches:
+        row = group[0]
+        actions = row["target"]["actions"] if kind == "chunk" else [r["target"]["action"] for r in group]
         spec = dict(id=row["id"], task=row["instruction"], domain=domain, source=source,
                     size=row["screen_size"], episode=row["task_id"], space="norm1000",
                     actions=actions, history=row.get("history", []), platform=row.get("platform") or source)
         if desktop:
-            spec.update(desktop=_desktop_meta(row), domain=row["domain"], episode=row["episode_id"])
-        files = {}
-        for key in ("image", "prev_image"):
-            if row.get(key):
-                path = (folder / row[key]).resolve()
-                require(path.is_relative_to(folder.resolve()), "observation outside dataset")
-                if desktop:
-                    require(path.parent == folder.resolve() / "images", "expected a desktop observation")
-                files[key] = entry(path)
+            spec.update(desktop=row["desktop"], domain=row["domain"], episode=row["episode_id"])
+        files = {k: observation(row[k]) for k in ("image", "prev_image") if row.get(k)}
         require("image" in files, "missing observation")
         item = dict(spec=spec, files=files)
+        if len(group) == 3:
+            meta = sequences.provenance(group)
+            spec["id"] = "desktop-triple-" + sha(packed(meta["member_single_ids"]))[:32]
+            item["sequence"] = dict(meta=meta, observations=[observation(r["image"]) for r in group[1:]])
+            triples += 1
+        elif kind == "chunk":
+            original = row.get("meta") or {}
+            meta = {k: original[k] for k in sequences.FIELDS if k in original}
+            meta["chunk_kind"] = row.get("chunk_kind") or meta.get("chunk_kind", "next_actions")
+            refs = original.get("obs_images")
+            count = 1 if meta["chunk_kind"] == "low_level_ink" else 3
+            require(len(actions) == 3 and isinstance(refs, list) and len(refs) == count
+                    and refs[0] == row["image"], "invalid chunk observations")
+            item["sequence"] = dict(meta=meta, observations=[observation(ref) for ref in refs[1:]])
+        if "sequence" in item:
+            sequences.validate(item)
         if local_pool:
             item["allow"] = local_pool
         items.append(item)
     require(len(items) > before, "no matching observations")
     jobs.save(manifest, data)
-    return {"imported": len(items) - before}
+    result = {"imported": len(items) - before}
+    if kind == "auto":
+        result.update(triples=triples, singles=result["imported"] - triples, actions=result["imported"] + 2 * triples)
+    return result
 
 
 def main():
@@ -160,7 +204,8 @@ def main():
             cmd.add_argument("--local-pool", action="append", choices=jobs.LOCAL,
                              help="Repeat to allow multiple local pools (default: local)")
             cmd.add_argument("--source", required=True)
-            cmd.add_argument("--kind", choices=["single", "chunk"], required=True)
+            cmd.add_argument("--kind", choices=["single", "chunk", "auto"], required=True,
+                             help="With --domain auto, use auto for causal triples and remaining singles")
         cmd.set_defaults(func=func)
     params = vars(parser.parse_args())
     func = params.pop("func")

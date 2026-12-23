@@ -596,6 +596,13 @@ can preserve the per-row scene, domain and episode from a desktop draft.
 The [image isolation check](DECISIONS.md#d173--2026-12-23--compare-decoded-observations-across-training-and-evaluation)
 compares both file bytes and exact decoded RGB observations across splits.
 Desktop imports carry digests of source task IDs through review and mixing.
+The [optional desktop grouping pass](DECISIONS.md#d174--2026-12-23--import-recorded-desktop-steps-and-review-causal-triples)
+uses recorded step boundaries. It submits non-overlapping triples and remaining
+singles for review. Only the initial observation and its prior context go to the
+model. Intermediate frames remain local for isolation checks. The
+[direct mixer](DECISIONS.md#d175--2026-12-23--keep-desktop-episodes-together-during-direct-mixing)
+also excludes the whole source episode if any recorded desktop step
+overlaps a holdout or loses its required evidence.
 The runtime has no dependency on this importer.
 
 [D076](DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) defines how to label individual desktop actions for Windows. Pair each instruction and pre-action observation with the demonstrated action. For first-party models, construct the required three-action prediction windows from consecutive steps in the same trajectory, respecting the [model output protocol](protocols/model-output-v1.md). A short or terminal sequence can end early. The controller checks each proposal against the current observation, task revision and permissions, then observes again after input.

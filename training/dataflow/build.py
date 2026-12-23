@@ -8,7 +8,9 @@ import hashlib
 
 from training import v2_data_mixer as mixer
 from training import verify_v2_release as gate
-from .jobs import checked, read, save, unpack
+from training.check_eval_isolation import intermediate_refs
+from . import sequences
+from .jobs import checked, cpu_metrics, read, save, unpack
 from .worker import digest, packed, require, sha, videocua
 
 
@@ -38,7 +40,31 @@ def canonical(spec, actions):
     return mixer.build_compact_and_tokens(actions)["actions"]
 
 
-def collect(manifest, run):
+def _collect_sequence(item, home, entry, images):
+    """Recheck the original intermediate frames on every build, including resume."""
+    sequences.validate(item)
+    sequence = item["sequence"]
+    keys = []
+    for i, ref in enumerate(sequence["observations"], start=2):
+        data = checked(home, ref).read_bytes()
+        images[f"step_{i}"] = data
+        keys.append(ref["sha256"])
+    entry["sequence"] = dict(meta=sequence["meta"], intermediate_sha256=keys)
+    entry["binding"] = sha(packed([entry["result"], entry["sequence"]]))
+
+
+def _check_intermediates(spec, entry, images, cache):
+    seen = {entry["result"]["stats"]["image"]["rgb_sha256"]}
+    for i, digest in enumerate(entry["sequence"]["intermediate_sha256"], start=2):
+        info = cpu_metrics(images[f"step_{i}"], digest, cache)
+        require(info["size"] == spec["size"], "intermediate geometry mismatch")
+        if "desktop" in spec:
+            require(info["rgb_sha256"] not in seen, "repeated intermediate observation")
+        seen.add(info["rgb_sha256"])
+
+
+def collect(manifest, run, *, _metrics=None):
+    cache = _metrics if _metrics is not None else {}
     plan = read(run / "plan.json")
     require(digest(manifest) == plan["manifest"], "changed manifest")
     cfg = read(manifest)
@@ -53,12 +79,16 @@ def collect(manifest, run):
         require(job["backend"] in item.get("allow", ["local"])
                 and job["device"] == cfg["pools"][job["backend"]]["device"],
                 "unauthorized result pool")
-        result, images = unpack(run, job)
+        result, images = unpack(run, job, _metrics=cache)
         entry = dict(id=spec["id"], episode=spec["episode"], source=spec["source"],
                      job=result["job"], binding=sha(packed(result)), status="pending",
                      result=result)
         if "desktop" in spec:
             entry["desktop"] = spec["desktop"]
+        if "sequence" in item:
+            _collect_sequence(item, manifest.parent, entry, images)
+        elif "desktop" in spec:
+            require(len(spec["actions"]) == 1, "missing desktop sequence")
         review.append(entry)
         if "rejected" in result:
             entry.update(status="rejected", reason=result["rejected"])
@@ -76,7 +106,9 @@ def collect(manifest, run):
             require(result["actions"] == spec["actions"], "changed labels")
         try:
             actions = canonical(spec, result["actions"])
-        except (mixer.DropRow, ValueError, TypeError, KeyError) as exc:
+            if "step_2" in images:
+                _check_intermediates(spec, entry, images, cache)
+        except (mixer.DropRow, ValueError, TypeError, KeyError, OSError) as exc:
             entry.update(status="rejected", reason=str(exc))
             continue
         files = {}
@@ -100,6 +132,13 @@ def collect(manifest, run):
             # Do not auto-generate a different triple from individually reviewed actions.
             meta["chunk_policy_applied"] = True
             candidates[-1].update(task_id=meta.pop("task_id"), lang=meta.pop("lang"), meta=meta)
+        if "sequence" in entry:
+            meta = candidates[-1].setdefault("meta", {})
+            meta.update(entry["sequence"]["meta"])
+            meta["chunk_policy_applied"] = True
+            candidates[-1]["chunk_kind"] = meta["chunk_kind"]
+            if "step_2" in files:
+                meta["obs_images"] = [files[k] for k in ("image", "step_2", "step_3")]
     write_rows(run / "review.jsonl", review)
     write_rows(run / "candidates.jsonl", candidates)
     return review, candidates
@@ -183,8 +222,25 @@ def portable(folder, row, fields):
             row[k] = target.relative_to(folder).as_posix()
 
 
+def _stage_intermediates(folder, row, entry):
+    keys = entry.get("sequence", {}).get("intermediate_sha256")
+    if not keys:
+        return
+    meta = row["meta"]
+    images = meta.pop("obs_images", None)
+    require(images == [entry["observations"][k] for k in ("image", "step_2", "step_3")],
+            "unreviewed sequence observations")
+    meta["intermediate_sha256"] = keys
+    for source, ref in zip(images[1:], intermediate_refs(row)):
+        target = folder / ref
+        target.parent.mkdir(exist_ok=True)
+        if not target.exists():
+            shutil.copyfile(source, target)
+        require(digest(target) == target.name, "changed chunk evidence")
+
+
 def build(manifest, run, dest, approvals=None, review_mode="line_by_line",
-          sample_review=None, sample_pass_rate_threshold=None):
+          sample_review=None, sample_pass_rate_threshold=None, *, _metrics=None):
     """Without approvals/sample-signoff, exercise the mixer as a non-releasable preview."""
     mode = _normalise_review_mode(review_mode)
     is_batch = mode == "batch_sampled"
@@ -196,7 +252,7 @@ def build(manifest, run, dest, approvals=None, review_mode="line_by_line",
         if approvals is not None:
             approvals = Path(approvals)
     require(not dest.exists(), "use a fresh build path")
-    review, rows = collect(manifest, run)
+    review, rows = collect(manifest, run, _metrics=_metrics)
     cfg = read(manifest)
     index = {e["id"]: e for e in review}
     decisions = {}
@@ -245,10 +301,11 @@ def build(manifest, run, dest, approvals=None, review_mode="line_by_line",
     eval_sets = mixer.collect_eval_sets(options, [])
     require(len(eval_sets) == len(frozen) and all(s.raw_rows for s in eval_sets),
             "unreadable frozen evaluation")
-    eval_index = mixer.build_eval_filter_index(eval_sets)
+    pixel_cache = {}
+    eval_index = mixer.build_eval_filter_index(eval_sets, _pixel_cache=pixel_cache)
     require(not eval_index.errors, "frozen evaluation has unresolved observations")
     blocked = defaultdict(set)
-    inspector = mixer.ImageInspector()
+    inspector = mixer.ImageInspector(pixel_cache=pixel_cache)
     signatures = defaultdict(set)
     members = defaultdict(set)
     unique = {}
@@ -315,7 +372,7 @@ def build(manifest, run, dest, approvals=None, review_mode="line_by_line",
     source = dest / "input.jsonl"
     write_rows(source, rows)
     options.legacy_datasets = [str(source.resolve())]
-    code, report, isolation = mixer.build_mixture(options)
+    code, report, isolation = mixer.build_mixture(options, _pixel_cache=pixel_cache)
     require(code == 0 and isolation["ok"] and len(isolation["eval_sets"]) == len(frozen)
             and all(e["ok"] and e["eval_rows"] and not e["eval_missing_image_count"]
                     and not e["train_missing_image_count"] and not e["ignore_task_text"]
@@ -342,6 +399,7 @@ def build(manifest, run, dest, approvals=None, review_mode="line_by_line",
             row["quality"] = None
             row["reward"] = None
             row["is_positive"] = None
+        _stage_intermediates(dest, row, index[row["source_id"]])
         portable(dest, row, ("image", "prev_image"))
         for k in ("source_file", "source_path", "source_root"):
             row["meta"].pop(k, None)

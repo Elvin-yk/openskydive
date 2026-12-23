@@ -6,7 +6,7 @@ import re
 import shutil
 import zipfile
 
-from . import worker
+from . import sequences, worker
 from .worker import digest, packed, require, sha
 
 LOCAL = ("local", "local_cuda")
@@ -65,6 +65,12 @@ def prepare(manifest, out):
                 and (spec.get("format") != "videocua" or spec["space"] == "pixel"),
                 "ambiguous video labels")
         paths = {k: checked(home, v) for k, v in files.items()}
+        if "sequence" in item:
+            sequences.validate(item)
+            for ref in item["sequence"]["observations"]:
+                checked(home, ref)
+        elif "desktop" in spec:
+            require(len(spec.get("actions", [])) == 1, "missing desktop sequence")
         options = []
         for name in item.get("allow", ["local"]):
             require(name in BACKENDS and name in pools, "unknown execution pool")
@@ -106,7 +112,17 @@ def prepare(manifest, out):
             for name, n in loads.items()}
 
 
-def local(out):
+def cpu_metrics(data, expected, cache):
+    """Only reuse locally computed metrics after verifying the incoming bytes."""
+    require(sha(data) == expected, "media changed")
+    if cache is None:
+        return worker.metrics(data, "cpu")
+    if expected not in cache:
+        cache[expected] = worker.metrics(data, "cpu")
+    return cache[expected]
+
+
+def local(out, *, _metrics=None):
     plan = read(out / "plan.json")
     todo = [j for j in plan["jobs"] if j["backend"] in LOCAL]
     if not todo:
@@ -116,7 +132,7 @@ def local(out):
         key = sha(packed(job))
         target = out / "results" / (key + ".zip")
         if target.exists():
-            unpack(out, job)
+            unpack(out, job, _metrics=_metrics)
             return 0
         worker.run(out / "jobs" / job["backend"] / target.name, target, job["device"])
         return 1
@@ -130,7 +146,7 @@ def local(out):
     return {"processed": count, "resumed": len(todo) - count}
 
 
-def unpack(out, job, *, incoming=None):
+def unpack(out, job, *, incoming=None, _metrics=None):
     key = sha(packed(job))
     directory = incoming if incoming is not None else out / "results"
     with zipfile.ZipFile(directory / (key + ".zip")) as z:
@@ -145,8 +161,8 @@ def unpack(out, job, *, incoming=None):
             require(set(result["images"]) == expected, "missing observation")
             for k, value in result["images"].items():
                 data = z.read(k)
-                require(sha(data) == value and job["inputs"].get(k, value) == value, "media changed")
-                info = worker.metrics(data, "cpu")
+                require(job["inputs"].get(k, value) == value, "media changed")
+                info = cpu_metrics(data, value, _metrics)
                 require(info["size"] == job["spec"]["size"] and
                         info["rgb_sha256"] == result["stats"][k]["rgb_sha256"], "wrong observation")
                 images[k] = data

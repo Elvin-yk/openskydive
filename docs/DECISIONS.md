@@ -2270,6 +2270,61 @@ last independently verified package for rollback. If the code is reverted,
 exclude recoded sources until an equivalent check has run. No desktop
 runtime, permission or action protocol changes are required.
 
+## D174 — 2026-12-23 — Import recorded desktop steps and review causal triples
+
+**Evidence.** At 6628f82 the desktop importer rejected all 340 records in the
+two example training manifests. The source category was interpreted as a scene
+and the action was nested under `target`. Of these rows, 206 describe individual
+steps. The rest are alternative windows over those steps. The batch coordinator
+only imported desktop singles. The release policy requires three-action rows too.
+
+**Decision.** Accept structured single targets and explicit source units. Keep
+source categories distinct from the five scenes. Report supplied windows
+separately and rebuild only from individual steps. Retain the single-action
+mode. Allow an explicit automatic mode to group three consecutive, linked
+steps of one task, emitting remaining steps as singles. Every group gets its
+own review binding. Stop at a gap, a terminal action, an application or task
+change, uncertain timing or an unverified sequence. Keep the first observation
+and its past as the only model input. Bind intermediate observations locally
+for review, frozen-set checks and independent release verification under
+[D093](#d093--2026-12-22--carry-video-review-and-isolation-checks-through-v2-training)
+and [D173](#d173--2026-12-23--compare-decoded-observations-across-training-and-evaluation).
+
+For logged desktop video, count adjacency in recorded events. Two native
+frames represent different durations at 5 and 60 fps. Require increasing
+native frame indices, an observation strictly between events, and the
+existing time and spatial bounds. Keep the sampled-frame limit for specialist
+visual extraction. Never form a sequence from unlabelled video proposals.
+
+**Trade-offs and rollback.** Non-overlapping groups reduce the number of
+responses and avoid competing targets for the same input. Keep the original
+labels and per-step drafts. Pin a new manifest and review the actual grouped
+responses. To revert, use the single-action mode and the last verified
+package. Never infer coordinate units from their magnitude, issue approvals
+from grouping, or relax the release policy to admit an incomplete mixture.
+No runtime, data destination or action protocol changes.
+
+## D175 — 2026-12-23 — Keep desktop episodes together during direct mixing
+
+**Evidence.** In a four-step synthetic browser session, the second observation
+matched an independent holdout after PNG re-encoding. The coordinator removed
+both responses. A direct remix of the staged rows removed the triple but kept
+the last action, whose history still described all three earlier steps.
+
+**Decision.** Apply the coordinator's episode boundary to direct imports of
+ordered desktop drafts and their staged mixtures. A holdout hit anywhere
+excludes earlier and later responses with the same source and episode. Count
+the extra exclusions under `related_episode` so the number of direct matches
+stays visible. Missing or invalid input evidence blocks the other members of
+that episode as `incomplete_desktop_episode`. Keep independent screenshots
+and unrelated sources separate. This extends the checks in
+[D174](#d174--2026-12-23--import-recorded-desktop-steps-and-review-causal-triples).
+
+**Trade-offs and rollback.** Dropping only a matching row would preserve
+more labels while retaining its dependent history. Rebuild affected drafts
+from the original recordings and keep the last verified package for rollback.
+If direct filtering is reverted, use the coordinator for these sources.
+
 ## Decision template
 
 ```text
