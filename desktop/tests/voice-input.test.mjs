@@ -981,7 +981,7 @@ test("flush waits for a final, close suppresses stale transcripts, and backpress
     assert.deepEqual(finals, ["one"]);
     const overrun = client.openStreamingAudio({ onClose: () => finals.push("closed") });
     send("ready");
-    socket.bufferedAmount = 32000;
+    socket.bufferedAmount = 512 * 1024;
     overrun.sendPcm(new ArrayBuffer(20));
     assert.deepEqual(finals, ["one", "closed"]);
     assert.equal(overrun.isOpen(), false);

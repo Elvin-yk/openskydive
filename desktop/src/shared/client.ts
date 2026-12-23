@@ -353,7 +353,9 @@ export class DaemonClient {
     return {
       sendPcm: (pcm16: ArrayBuffer) => {
         if (ready && ws.readyState === WebSocket.OPEN) {
-          if (ws.bufferedAmount + pcm16.byteLength > 32000) {
+          // Allow a healthy buffer (16s of PCM16) so a transient ASR/CPU
+          // stall never closes the continuous audio stream and aborts the task.
+          if (ws.bufferedAmount + pcm16.byteLength > 512 * 1024) {
             ws.close();
             ready = false;
             handlers.onClose?.();
