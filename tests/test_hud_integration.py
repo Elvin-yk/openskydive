@@ -334,7 +334,7 @@ def test_hud_closes_capture_on_transcription_failure_or_route_change(reason):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("case", ["stop", "silence", "none", "split", "empty", "noise", "redirect", "busy"])
+@pytest.mark.parametrize("case", ["stop", "language", "silence", "none", "split", "empty", "noise", "redirect", "busy"])
 def test_whole_file_hud_preflight_checks_uploaded_signal_and_sends_no_task(tmp_path, monkeypatch, case):
     import hashlib
     import io
@@ -361,7 +361,8 @@ def test_whole_file_hud_preflight_checks_uploaded_signal_and_sends_no_task(tmp_p
         async def transcribe(request):
             assert request.headers["Authorization"] == "Bearer draft-test-only"
             data = await request.post()
-            assert set(data) == {"model", "file"} and data["model"] == "whisper-1"
+            assert set(data) == ({"model", "file", "language"} if case == "language" else {"model", "file"})
+            assert data["model"] == "whisper-1" and data.get("language") == ("zh" if case == "language" else None)
             with data["file"].file as upload, wave.open(io.BytesIO(upload.read()), "rb") as audio:
                 received.append(audio.readframes(audio.getnframes()))
             if case == "redirect":
@@ -376,6 +377,7 @@ def test_whole_file_hud_preflight_checks_uploaded_signal_and_sends_no_task(tmp_p
         async with TestServer(app) as server:
             args, cases, clips = cli.options([
                 "--check-speech", "--hud", "--asr-mode", "whisper", "--case", task.id,
+                *(["--asr-language", "zh"] if case == "language" else []),
                 "--speech-dir", str(tmp_path), "--asr", str(server.make_url("/gateway/v1")),
             ])
             report, passed = await cli.evaluate(args, cases, clips)
@@ -385,6 +387,7 @@ def test_whole_file_hud_preflight_checks_uploaded_signal_and_sends_no_task(tmp_p
         assert row["failure"] == expected, row
         assert passed is (expected is None)
         assert report["asr_mode"] == "whisper" and report["mode"] == "check-hud-speech"
+        assert report.get("asr_language") == ("zh" if case == "language" else None)
         assert report["summary"]["accepted_drafts"] == int(passed)
         assert len(received) == row["uploads"] == {"none": 0, "split": 2}.get(case, 1)
         if len(received) == 1:

@@ -126,7 +126,8 @@ async def service(actions, route="direct", *, speech=False):
     model.router.add_post("/v1/chat/completions", reply)
     async with TestServer(model) as http:
         url = str(http.make_url("/v1"))
-        args = SimpleNamespace(direct=url, model="synthetic", gateway=None, asr="127.0.0.1:17881", asr_mode="stream",
+        args = SimpleNamespace(direct=url, model="synthetic", gateway=None, asr="127.0.0.1:17881",
+                               asr_mode="stream", asr_language="",
                                local_controls=False, local_shortcuts=False, hud=False, browser_form_checks=False)
         if route == "direct":
             yield cli.connection(args, speech), calls
@@ -966,7 +967,7 @@ def test_speech_preflight_does_not_open_apps_send_prompts_or_expose_private_data
     monkeypatch.setattr(speech_audit, "recognize", recognize)
     for name in ("run_case", "fixture", "connection"):
         monkeypatch.setattr(cli, name, lambda *_: pytest.fail("Unexpected application or model"))
-    args = SimpleNamespace(live=False, isolated=False, check_speech=True, hud=False, asr_mode="stream",
+    args = SimpleNamespace(live=False, isolated=False, check_speech=True, hud=False, asr_mode="stream", asr_language="",
                            check_fixtures=False, asr="localhost:3")
     report, success = asyncio.run(cli.evaluate(args, cases, inputs))
     assert not success and report["mode"] == "check-speech" and report["planned"] == len(cases)
@@ -1559,7 +1560,8 @@ def test_whole_clip_recognizer_rejects_nonlocal_or_ambiguous_urls(url):
 
 
 @pytest.mark.parametrize("fault", ["", "empty", "malformed", "redirect", "refused", "busy"])
-def test_whole_clip_preflight_is_explicit_redacted_and_uses_one_unmodified_upload(tmp_path, monkeypatch, fault):
+@pytest.mark.parametrize("language", ["", "zh"])
+def test_whole_clip_preflight_is_explicit_redacted_and_uses_one_unmodified_upload(tmp_path, monkeypatch, fault, language):
     pcm = b"\xff\x7f\x00\x80" * 8000
     with wave.open(str(tmp_path / f"{CHECK.id}.wav"), "wb") as out:
         out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
@@ -1573,6 +1575,7 @@ def test_whole_clip_preflight_is_explicit_redacted_and_uses_one_unmodified_uploa
     async def clip(request):
         data = await request.post()
         with data["file"].file as upload:
+            assert data.get("language", "") == language
             received.append((request.path, request.headers.get("Authorization"), set(data), upload.read()))
         text = CHECK.prompt if fault != "empty" else " "
         if fault == "malformed":
@@ -1586,9 +1589,13 @@ def test_whole_clip_preflight_is_explicit_redacted_and_uses_one_unmodified_uploa
         app.router.add_post("/{path:.*}", clip)
         async with TestServer(app) as server:
             endpoint = str(server.make_url("/gateway/v1"))
-            argv = ["--check-speech", "--case", CHECK.id, "--asr-mode", "whisper",
+            hint = ["--asr-language", language] if language else []
+            argv = ["--check-speech", "--case", CHECK.id, "--asr-mode", "whisper", *hint,
                     "--speech-dir", str(tmp_path), "--asr", endpoint]
             args, cases, clips = cli.options(argv)
+            with pytest.raises(SystemExit):
+                cli.options(["--check-speech", "--asr-language", "zh", "--case", CHECK.id,
+                             "--speech-dir", str(tmp_path), "--asr", endpoint])
             for bad in (argv[1:], argv[:-1] + ["localhost:22"], argv[:-1] + ["https://example.org"]):
                 with pytest.raises(SystemExit):
                     cli.options(bad)
@@ -1596,12 +1603,13 @@ def test_whole_clip_preflight_is_explicit_redacted_and_uses_one_unmodified_uploa
         assert passed is (not fault) and len(received) == 1
         path, token, keys, raw = received[0]
         assert path == "/gateway/v1/audio/transcriptions" and token == "Bearer asr-only"
-        assert keys == {"model", "file"}
+        assert keys == ({"model", "file", "language"} if language else {"model", "file"})
         with wave.open(io.BytesIO(raw)) as wav:
             assert (wav.getframerate(), wav.getsampwidth(), wav.getnchannels()) == (16000, 2, 1)
             assert wav.readframes(wav.getnframes()) == pcm
         row, = report["trials"]
         assert report["asr_mode"] == "whisper" and report["mode"] == "check-speech"
+        assert report.get("asr_language", "") == language
         assert row["pcm_sha256"] == hashlib.sha256(pcm).hexdigest()
         assert row["recognition_ms"] >= 0 and "replay_ms" not in row
         assert row["failure"] == (None if not fault else "final_count" if fault == "empty" else "recognizer")
@@ -1757,6 +1765,9 @@ def test_private_cli_keeps_file_asr_failure_in_the_paired_denominator(tmp_path, 
 
     async def transcribe(request):
         uploads.append(request.headers.get("Authorization"))
+        data = await request.post()
+        with data["file"].file:
+            assert data.get("language") == "en"
         text = cases[0].prompt if len(uploads) == 1 else "Select missing dot text without opening it."
         return web.json_response({"text": text})
 
@@ -1765,7 +1776,7 @@ def test_private_cli_keeps_file_asr_failure_in_the_paired_denominator(tmp_path, 
         app.router.add_post("/v1/audio/transcriptions", transcribe)
         path = tmp_path / "isolated.json"
         async with TestServer(app) as server, service([DONE], "step") as (settings, calls):
-            args = ["--case", cases[0].id, "--case", cases[1].id, "--asr-mode", "whisper",
+            args = ["--case", cases[0].id, "--case", cases[1].id, "--asr-mode", "whisper", "--asr-language", "en",
                     "--speech-dir", str(tmp_path), "--asr", str(server.make_url("/")),
                     "--gateway", settings.gateway_url, "--out", str(path)]
             with pytest.raises(SystemExit):
@@ -1785,6 +1796,11 @@ def test_private_cli_keeps_file_asr_failure_in_the_paired_denominator(tmp_path, 
         # for this in-memory comparison without changing the saved report.
         run = {**data, "dirty": False, "revision": "a" * 40}
         assert compare(run, run)["paired"] == 4
+        assert run["asr_language"] == "en"
+        with pytest.raises(ValueError, match="Different file language"):
+            compare(run, {**run, "asr_language": "zh"})
+        with pytest.raises(ValueError, match="Invalid file language"):
+            compare(run, {**run, "asr_language": "arbitrary"})
 
     asyncio.run(scenario())
 
@@ -1863,6 +1879,7 @@ def test_private_hud_checks_unedited_drafts_and_keeps_voice_confirmations(tmp_pa
         requests.append(request.headers.get("Authorization"))
         data = await request.post()
         with data["file"].file as upload, wave.open(upload, "rb") as wav:
+            assert data.get("language") == "en"
             assert wav.readframes(wav.getnframes()).rstrip(b"\0") == pcm
         return web.json_response({"text": transcripts[len(requests) - 1]}, status=429 if len(requests) == 3 else 200)
 
@@ -1894,6 +1911,8 @@ def test_private_hud_checks_unedited_drafts_and_keeps_voice_confirmations(tmp_pa
             argv = ["--isolated", "--hud", "--local-controls", "--local-shortcuts", *planner,
                     "--asr-mode", mode, "--asr", str(server.make_url("/")),
                     "--speech-dir", str(tmp_path), "--out", str(path)]
+            if mode == "whisper":
+                argv.extend(["--asr-language", "en"])
             for case in cases:
                 argv += ["--case", case.id]
             code = await asyncio.to_thread(cli.main, argv)
@@ -1902,6 +1921,7 @@ def test_private_hud_checks_unedited_drafts_and_keeps_voice_confirmations(tmp_pa
         assert not any(s in raw for s in (*transcripts, "local-asr-only", "127.0.0.1", "another private task"))
         data = json.loads(raw)
         assert data["hud"] and not data["physical_microphone"] and not data["voice_auto_send"]
+        assert data.get("asr_language") == ("en" if mode == "whisper" else None)
         assert data["effect_origin"] == "submit" and data["planned"] == len(data["trials"]) == 6
         typed, review, exact, select, again, invalid = data["trials"]
         assert requests == ["Bearer local-asr-only"] * 3, data["trials"]

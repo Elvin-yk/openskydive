@@ -58,6 +58,8 @@ def options(argv=None):
     parser.add_argument("--asr", type=endpoint, help="Independent loopback ASR")
     parser.add_argument("--asr-mode", choices=("stream", "whisper"), default="stream",
                         help="Streaming ASR or one complete WAV to a local Whisper-compatible endpoint")
+    parser.add_argument("--asr-language", choices=("zh", "en"), default="",
+                        help="One explicit file language hint for the whole run. Omit for automatic detection.")
     parser.add_argument("--local-controls", action="store_true",
                         help="Compare local UIA checks on native cases only. No control sharing.")
     parser.add_argument("--browser-form-checks", action="store_true",
@@ -68,6 +70,8 @@ def options(argv=None):
     args = parser.parse_args(argv)
     if args.hud and not (args.check_speech or args.isolated):
         parser.error("--hud requires --check-speech or --isolated")
+    if args.asr_language and args.asr_mode != "whisper":
+        parser.error("--asr-language requires --asr-mode whisper")
     if args.asr_mode == "whisper":
         if not (args.check_speech or args.isolated) or not args.asr:
             parser.error("--asr-mode whisper requires --check-speech or --isolated and an explicit HTTP --asr endpoint")
@@ -131,6 +135,7 @@ def connection(args, speech: bool) -> Settings:
         gateway_token=os.getenv("OPENSKYDIVE_GATEWAY_TOKEN", "") if args.gateway else "",
         openai_tool_calling=False, openai_json_format="norm1000",
         voice_input=args.asr_mode if speech else "off", stt_base_url=args.asr if speech else "",
+        voice_lang=args.asr_language if speech else "",
         voice_auto_send=not args.hud, stt_api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", "") if speech and args.hud else "",
         policy="balanced", local_fast_commands=args.local_shortcuts, local_macros=args.local_shortcuts,
         auto_overlay=False, vision_only=not (args.local_controls or args.browser_form_checks),
@@ -154,6 +159,8 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
         "cases_sha256": cases_sha256(cases),
         "planned": len(cases) + len(recordings), "trials": rows,
     }
+    if args.asr_language:
+        report["asr_language"] = args.asr_language
     if args.check_speech:
         report.update(mode="check-speech", planned=len(cases), asr_mode=args.asr_mode)
         inspect = inspect_audio
@@ -165,7 +172,7 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
         for case in cases:
             if checkpoint:
                 checkpoint({**report, "in_progress": {"case": case.id, "input": "asr"}})
-            kwargs = {"mode": args.asr_mode} if args.asr_mode == "whisper" else {}
+            kwargs = {"mode": "whisper", "language": args.asr_language} if args.asr_mode == "whisper" else {}
             rows.append(await inspect(case, recordings[case.id], args.asr, **kwargs))
         report["summary"] = summarize_speech(rows)
         return report, all(row["agreement"] == "exact" for row in rows)

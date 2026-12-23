@@ -244,6 +244,10 @@ python -m benchmarks.windows_apps --isolated --hud --local-controls --local-shor
 ~~~
 
 For whole files use `--asr-mode whisper` and the HTTP transcription base.
+Optionally set `--asr-language zh` or `--asr-language en` once for the
+entire run. Omission uses automatic detection. The same setting applies
+to direct file replay and the built HUD. It never depends on the case,
+and the paired comparator rejects mismatched language hints.
 For keyboard alone omit both speech options. Use the same isolated form
 cases without the native control options. The separate
 `--check-speech --hud` command never submits a task. Neither combination enables a live

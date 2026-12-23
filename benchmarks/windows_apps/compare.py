@@ -110,6 +110,8 @@ def _index(report: dict) -> dict:
     audio = report.get("asr_mode", "stream")
     _require(audio in ("stream", "whisper") and ("asr" in sources or "asr_mode" not in report),
              "Invalid speech mode")
+    _require("asr_language" not in report or (audio == "whisper" and report["asr_language"] in ("zh", "en")),
+             "Invalid file language hint")
     hud = report.get("hud", False)
     _require(type(hud) is bool and (not hud or (
         report.get("physical_microphone") is False and report.get("voice_auto_send") is False
@@ -186,6 +188,7 @@ def compare(left: dict, right: dict) -> dict:
     baseline, candidate = _index(left), _index(right)
     _require(left.get("hud", False) == right.get("hud", False), "Different HUD paths")
     _require(left.get("asr_mode", "stream") == right.get("asr_mode", "stream"), "Different speech modes")
+    _require(left.get("asr_language") == right.get("asr_language"), "Different file language hints")
     for key in ("os", "python", "route", "max_steps"):
         _require(left[key] == right[key], "Inconsistent environment or route")
     if left["route"] == "direct":

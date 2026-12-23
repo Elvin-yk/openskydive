@@ -41,7 +41,8 @@ def check_connection(settings: Settings, speech: bool, *, local_controls: bool =
             or settings.memory_enabled or settings.monitor != "off" or settings.policy != "balanced"
             or not settings.focus_guard or not settings.takeover_guard or settings.gateway_profile != "step"
             or settings.provider != "openai" or settings.l2_base_url or settings.grounder_base_url
-            or settings.voice_input not in (voices if speech else {"off"})):
+            or settings.voice_input not in (voices if speech else {"off"})
+            or (settings.voice_lang and settings.voice_input != "whisper")):
         raise ValueError("Use the isolated A trial configuration")
     loopback(settings.gateway_url or settings.effective_base_url)
     if speech:
@@ -245,8 +246,10 @@ async def drive(surface, trial: Trial, settings: Settings, pcm: bytes | None, sp
             trial.origin = perf_counter()
         else:
             try:
-                transcribe = recognize_wav if settings.voice_input == "whisper" else recognize
-                instruction = await transcribe(settings.stt_base_url, pcm, speech)
+                if settings.voice_input == "whisper":
+                    instruction = await recognize_wav(settings.stt_base_url, pcm, speech, language=settings.voice_lang)
+                else:
+                    instruction = await recognize(settings.stt_base_url, pcm, speech)
                 speech["finals"] = 1
             except InvalidTranscript as exc:
                 speech["finals"] = exc.count

@@ -103,7 +103,7 @@ def wav_bytes(pcm: bytes) -> bytes:
     return buffer.getvalue()
 
 
-async def recognize_wav(address: str, pcm: bytes, timings: dict) -> str:
+async def recognize_wav(address: str, pcm: bytes, timings: dict, *, language: str = "") -> str:
     """Submit the complete, unmodified input once. Start timing just before upload."""
     from openskydive.providers.openai_compat import transcribe_openai_compat
 
@@ -113,7 +113,7 @@ async def recognize_wav(address: str, pcm: bytes, timings: dict) -> str:
     timings["endpoint"] = time.perf_counter()
     try:
         result = await transcribe_openai_compat(
-            audio_bytes=audio, base_url=address, api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", ""),
+            audio_bytes=audio, base_url=address, api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", ""), language=language,
         )
     finally:
         timings["recognition_ms"] = round(1000 * (time.perf_counter() - timings["endpoint"]))

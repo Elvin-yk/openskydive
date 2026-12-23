@@ -64,11 +64,11 @@ def _row(case: Case, pcm: bytes) -> dict:
             "binding": None, "same_target": None}
 
 
-async def inspect_draft(case: Case, pcm: bytes, address: str, *, mode: str = "stream") -> dict:
+async def inspect_draft(case: Case, pcm: bytes, address: str, *, mode: str = "stream", language: str = "") -> dict:
     """A fresh renderer must show a single matching final without submitting it."""
     from benchmarks.hud_replay import draft_replay, hud
 
-    async with hud(mode=mode, auto=False, draft_asr=address) as test:
+    async with hud(mode=mode, auto=False, draft_asr=address, voice_lang=language) as test:
         transcript, measured = await draft_replay(test, pcm)
         result = {**_row(case, pcm), "browser": test.browser}
     result.update(check_delivery(mode, measured))
@@ -102,12 +102,18 @@ def check_delivery(mode: str, measured: dict) -> dict:
     return result
 
 
-async def inspect_audio(case: Case, pcm: bytes, address: str, *, mode: str = "stream") -> dict:
-    transcribe = {"stream": recognize, "whisper": recognize_wav}[mode]
+async def inspect_audio(case: Case, pcm: bytes, address: str, *, mode: str = "stream", language: str = "") -> dict:
+    if language and mode != "whisper":
+        raise ValueError("Language hints require explicit file transcription")
+    if mode not in ("stream", "whisper"):
+        raise ValueError("Unsupported speech mode")
     timings = {}
     result = _row(case, pcm)
     try:
-        transcript = await transcribe(address, pcm, timings)
+        if mode == "whisper":
+            transcript = await recognize_wav(address, pcm, timings, language=language)
+        else:
+            transcript = await recognize(address, pcm, timings)
     except InvalidTranscript as exc:
         result.update(failure="final_count", finals=exc.count)
     except RecognitionFailure as exc:
