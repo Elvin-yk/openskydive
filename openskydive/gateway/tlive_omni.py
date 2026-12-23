@@ -165,6 +165,7 @@ class _TLiveRuntime:
         screen_size: tuple[int, int],
         frame_bytes: bytes,
         history_lines: list[str],
+        os_platform: str | None = None,
         max_new_tokens: int | None = None,
     ) -> dict[str, Any]:
         self.ensure_loaded()
@@ -188,6 +189,8 @@ class _TLiveRuntime:
                 "target_kind": "single",
                 "chunk_len": 1,
             }
+            if os_platform:
+                record["os"] = str(os_platform)
             with self._lock:
                 res = self.bundle.generate(
                     record,
@@ -222,12 +225,18 @@ class _TLiveOmniSession(AdapterSession):
 
         def _worker() -> None:
             try:
+                client_os = (
+                    (req.metadata or {}).get("client_platform")
+                    or (self.cfg.metadata or {}).get("client_platform")
+                    or sys.platform
+                )
                 res = self.runtime.generate(
                     task=self.cfg.task,
                     instructions=self.cfg.instructions,
                     screen_size=(screen_w, screen_h),
                     frame_bytes=frame.data,
                     history_lines=history_lines,
+                    os_platform=str(client_os) if client_os else None,
                 )
                 loop.call_soon_threadsafe(queue.put_nowait, ("done", res))
             except Exception as exc:  # noqa: BLE001

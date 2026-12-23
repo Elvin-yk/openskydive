@@ -1261,6 +1261,22 @@ def _record_image_paths(
     return paths
 
 
+def normalize_os_label(raw: Any) -> str | None:
+    """Normalize an OS / platform hint into a canonical prompt label."""
+    if not raw or not isinstance(raw, str):
+        return None
+    val = raw.strip().lower()
+    if not val:
+        return None
+    if val.startswith("win") or "windows" in val:
+        return "Windows"
+    if val in {"darwin", "mac", "macos", "osx", "os x"} or "macos" in val or "darwin" in val:
+        return "macOS"
+    if val in {"linux", "ubuntu", "debian", "fedora", "arch", "posix"} or "linux" in val or "ubuntu" in val:
+        return "Linux"
+    return None
+
+
 def build_prompt_text(
     record: Mapping[str, Any],
     *,
@@ -1282,6 +1298,12 @@ def build_prompt_text(
             "You see two screenshots in order: the previous observation, then the current observation."
         )
     lines.append(f"Task: {task}")
+    meta = record.get("meta") if isinstance(record.get("meta"), Mapping) else {}
+    os_label = normalize_os_label(
+        record.get("os") or record.get("os_platform") or meta.get("os")
+    )
+    if os_label:
+        lines.append(f"OS: {os_label}.")
     lines.append(f"Screen size: {width}x{height} pixels.")
     history = record.get("history") or []
     if history:

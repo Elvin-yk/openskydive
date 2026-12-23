@@ -331,6 +331,7 @@ class GatewayServer:
 
         conn_id = f"c_{uuid.uuid4().hex[:10]}"
         welcomed = False
+        client_platform: str | None = None
         attached_sessions: dict[str, GatewaySessionState] = {}
         active_audio_session_id: str | None = None
 
@@ -379,6 +380,9 @@ class GatewayServer:
                         await self._send_raw(ws, ProtocolError(BAD_MESSAGE, "First message must be 'hello'").to_payload())
                         continue
                     try:
+                        client_info = data.get("client")
+                        if isinstance(client_info, dict) and client_info.get("platform"):
+                            client_platform = str(client_info["platform"]).strip().lower() or None
                         welcomed, resumed = await self._handle_hello(ws, conn_id, principal, data)
                         if resumed is not None:
                             attached_sessions[resumed.session_id] = resumed
@@ -388,7 +392,9 @@ class GatewayServer:
 
                 try:
                     if mtype == "session.create":
-                        sess = await self._handle_session_create(ws, principal, data)
+                        sess = await self._handle_session_create(
+                            ws, principal, data, client_platform=client_platform
+                        )
                         attached_sessions[sess.session_id] = sess
                     elif mtype == "frame":
                         sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
@@ -618,6 +624,8 @@ class GatewayServer:
         ws: web.WebSocketResponse,
         principal: str,
         data: dict[str, Any],
+        *,
+        client_platform: str | None = None,
     ) -> GatewaySessionState:
         request_id = str(data.get("request_id") or f"r_{uuid.uuid4().hex[:8]}")
         mode = str(data.get("mode") or "step").strip().lower()
@@ -628,6 +636,8 @@ class GatewayServer:
         profile = str(data.get("profile") or "auto")
         requirements = data.get("requirements") if isinstance(data.get("requirements"), dict) else {}
         metadata = observation_metadata(data.get("metadata"))
+        if client_platform and "client_platform" not in metadata:
+            metadata["client_platform"] = client_platform
         live = profile == "continuous"
         if live:
             if (requirements.get("continuous") != CONTINUOUS_EXTENSION or mode != "realtime"
