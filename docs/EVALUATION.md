@@ -1287,6 +1287,15 @@ Every pending scripted provider returns a late proposal. Require no
 execution. These E0 measurements cannot establish recognition, physical
 microphone latency or rejection of arbitrary background noise.
 
+For the quiet stress run append `--stress` and use a new output file.
+Replay every phrase at one tenth amplitude with 0, 171, 341 and 512
+leading samples at 16 kHz. A fifth variant adds uniform noise up to
+22 PCM16 units, with the same reference onset. Include 24 controls
+at the four offsets using hum, a steady tone, a modulated tone,
+noise, taps and a DC offset. Report any interruption before the
+reference separately and count the speech attempt as missed.
+Confirm identical audio and reference samples before comparing builds.
+
 In the [local onset baseline](../benchmarks/2026-12-23-onset-base.json)
 at `4b571a3`, both A routes detected 16/16 at original level, 13/16 at
 quarter amplitude and 0/16 at one tenth. Each missed 19/48 and triggered

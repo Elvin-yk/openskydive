@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import platform
+import random
 import struct
 import wave
 from pathlib import Path
@@ -26,6 +27,7 @@ PHRASES = {
 GAINS = (1.0, .25, .1)
 RATE = 16000
 BLOCK = 2048
+OFFSETS = (0, 171, 341, 512)  # Nearest 16 kHz samples to quarters of one 48 kHz callback.
 
 
 def load_phrase(path: Path) -> bytes:
@@ -63,6 +65,47 @@ def controls() -> dict[str, bytes]:
         "burst": struct.pack("<h", 9000) * (RATE // 25) + quiet,
         "quiet-tone": struct.pack(f"<{len(values)}h", *values),
     }
+
+
+def _pack(samples) -> bytes:
+    return struct.pack(f"<{len(samples)}h", *samples)
+
+
+def background_controls() -> dict[str, bytes]:
+    """Sub-threshold non-speech, with levels high enough to challenge the local detector."""
+    rng = random.Random(17)
+    indices = range(RATE // 2)
+    return {
+        "hum": _pack([round(360 * math.sin(i * math.tau * 50 / RATE)) for i in indices]),
+        "tone": _pack([round(240 * math.sin(i * math.tau * 440 / RATE)) for i in indices]),
+        "warble": _pack([round((235 + 115 * math.sin(i * math.tau * 5 / RATE))
+                               * math.sin(i * math.tau * 380 / RATE)) for i in indices]),
+        "noise": _pack([rng.randint(-320, 320) for _ in indices]),
+        "taps": _pack([round(1700 * math.exp(-(i % 1400) / 64) * math.sin(i * .55)) for i in indices]),
+        "offset": _pack([270] * len(indices)),
+    }
+
+
+def replays(phrases: dict[str, bytes], *, stress: bool = False):
+    """Keep reference samples independent of gain, callback alignment and added noise."""
+    if not stress:
+        for key, pcm in phrases.items():
+            for gain in GAINS:
+                audio, start = stimulus(pcm, gain)
+                yield key, gain, audio, start
+        for key, pcm in controls().items():
+            yield key, None, pcm, None
+        return
+    for key, pcm in phrases.items():
+        audio, start = stimulus(pcm, .1)
+        for offset in OFFSETS:
+            yield f"{key}-{offset}", .1, bytes(2 * offset) + audio, start + offset
+        rng = random.Random(42)
+        noisy = _pack([sample + rng.randint(-22, 22) for sample, in struct.iter_unpack("<h", audio)])
+        yield f"{key}-room", .1, noisy, start
+    for key, pcm in background_controls().items():
+        for offset in OFFSETS:
+            yield f"{key}-{offset}", None, bytes(2 * offset) + pcm, None
 
 
 async def trial(test, pcm: bytes, reference: int | None, index: int) -> dict:
@@ -117,9 +160,11 @@ async def trial(test, pcm: bytes, reference: int | None, index: int) -> dict:
 
 def summarize(rows: list[dict]) -> dict:
     voices = [r for r in rows if r["gain"] is not None]
-    detected = [r for r in voices if r["detected"]]
+    early = [r for r in voices if r["detected"] and r["signal_to_callback_ms"] < 0]
+    detected = [r for r in voices if r["detected"] and r["signal_to_callback_ms"] >= 0]
     return {
         "speech": len(voices), "detected": len(detected), "missed": len(voices) - len(detected),
+        **({"before_reference": len(early)} if early else {}),
         "controls": len(rows) - len(voices),
         "false_interruptions": sum(r["detected"] for r in rows if r["gain"] is None),
         "late_proposals": sum(r["late_proposals"] for r in rows),
@@ -130,22 +175,20 @@ def summarize(rows: list[dict]) -> dict:
     }
 
 
-async def measure(transport: str, phrases: dict[str, bytes]) -> dict:
+async def measure(transport: str, phrases: dict[str, bytes], *, stress: bool = False) -> dict:
     async with hud(transport, "stream") as test:
         await start_speech(test)
         await asyncio.wait_for(test.speech.media.wait(), 3)
         rows = []
-        for key, pcm in {**phrases, **controls()}.items():
-            for gain in GAINS if key in phrases else (None,):
-                audio, reference = (pcm, None) if gain is None else stimulus(pcm, gain)
-                rows.append({
-                    "case": key, "gain": gain, "pcm_sha256": hashlib.sha256(audio).hexdigest(),
-                    **await trial(test, audio, reference, len(rows)),
-                })
+        for key, gain, audio, reference in replays(phrases, stress=stress):
+            rows.append({
+                "case": key, "gain": gain, "pcm_sha256": hashlib.sha256(audio).hexdigest(),
+                **await trial(test, audio, reference, len(rows)),
+            })
         return {"browser": test.browser, "transport": transport, "summary": summarize(rows), "trials": rows}
 
 
-async def evaluate(directory: Path) -> dict:
+async def evaluate(directory: Path, *, stress: bool = False) -> dict:
     phrases = {key: load_phrase(directory / (key + ".wav")) for key in PHRASES}
     report = {
         **revision(), "level": "E0", "python": platform.python_version(),
@@ -154,7 +197,7 @@ async def evaluate(directory: Path) -> dict:
         "recognizer": "no speech events", "model": "scripted", "groups": [],
     }
     for route in ("direct", "gateway"):
-        group = await measure(route, phrases)
+        group = await measure(route, phrases, stress=stress)
         report["groups"].append(group)
         print(route, group["summary"], flush=True)
     return report
@@ -164,10 +207,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--speech-dir", required=True, type=Path, help="Synthetic -Interruptions WAV files")
     parser.add_argument("--out", required=True, type=Path, help="New JSON report")
+    parser.add_argument("--stress", action="store_true",
+                        help="Test quiet speech across callback offsets and nonspeech at similar levels")
     args = parser.parse_args()
     if not __debug__ or args.out.exists():
         parser.error("Use a fresh output and run without -O")
-    report = asyncio.run(evaluate(args.speech_dir))
+    report = asyncio.run(evaluate(args.speech_dir, stress=args.stress))
+    report["stress"] = args.stress
     with args.out.open("x", encoding="utf-8") as output:
         json.dump(report, output, indent=2)
         output.write("\n")

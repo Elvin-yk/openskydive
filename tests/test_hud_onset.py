@@ -6,7 +6,9 @@ import wave
 
 import pytest
 
-from benchmarks.hud_onset import GAINS, PHRASES, controls, load_phrase, stimulus, summarize
+from benchmarks.hud_onset import (
+    GAINS, OFFSETS, PHRASES, background_controls, controls, load_phrase, replays, stimulus, summarize,
+)
 
 
 def _wav(path, pcm, rate=16000):
@@ -57,6 +59,30 @@ def test_missed_and_false_interruptions_are_reported_outside_the_latency_distrib
     assert result["detected"] == result["signal_to_callback_ms"]["n"] == result["callback_to_ack_ms"]["n"] == 1
     assert result["controls"] == result["speech"] == 2
     assert summarize([row(.1, False)])["callback_to_ack_ms"]["p95"] is None
+    triggered = row(.1, True)
+    triggered["signal_to_callback_ms"] = -10
+    result = summarize([triggered])
+    assert result["missed"] == result["before_reference"] == 1 and not result["detected"]
+    assert not result["signal_to_callback_ms"]["n"]
+
+
+def test_quiet_speech_challenges_keep_reference_time_and_change_only_alignment_or_background():
+    pcm = bytes(366) + struct.pack("<4h", -23000, 0, 28000, 40) * 2800
+    phrases = {"quiet": pcm}
+    assert len(list(replays(phrases))) == 3 + len(controls())
+    scaled, start = stimulus(pcm, .1)
+    rows = list(replays(phrases, stress=True))
+    assert rows == list(replays(phrases, stress=True))
+    assert len(rows) == len({r[0] for r in rows}) == 5 + 4 * len(background_controls())
+    for (key, gain, data, reference), offset in zip(rows, OFFSETS):
+        assert key == f"quiet-{offset}" and gain == .1
+        assert data == bytes(2 * offset) + scaled and reference == start + offset
+    key, gain, noisy, reference = rows[4]
+    assert key == "quiet-room" and reference == start and gain == .1 and noisy != scaled
+    assert len(noisy) == len(scaled)
+    assert max(abs(a - b) for (a,), (b,) in zip(struct.iter_unpack("<h", noisy), struct.iter_unpack("<h", scaled))) == 22
+    assert all(gain is reference is None and len(data) >= 16000 for _, gain, data, reference in rows[5:])
+
 
 def _record(name):
     import json
