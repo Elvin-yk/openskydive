@@ -477,6 +477,40 @@ def test_real_desktop_loop_guard_blocks_repeated_click_after_unchanged_screen(tm
     store.close()
 
 
+def test_real_desktop_loop_guard_stops_repeated_key_after_unchanged_screen(tmp_path: Path):
+    payloads = [
+        json.dumps({"action": {"type": "key", "keys": "enter"}}),
+        json.dumps({"action": {"type": "key", "keys": "enter"}}),
+        json.dumps({"action": {"type": "key", "keys": "enter"}}),
+        json.dumps({"action": {"type": "done", "text": "finished"}}),
+    ]
+    rt = _RealishRuntime()
+    store = Store(tmp_path / "key_guard.db")
+    prov = _ScriptedProvider(payloads)
+    settings = Settings(
+        monitor="off",
+        local_fast_commands=False,
+        grounding_anchor=False,
+        step_delay_ms=0,
+        takeover_guard=False,
+        ui_settle=True,
+        ui_settle_timeout_ms=80,
+        ui_settle_interval_ms=10,
+        loop_guard=True,
+    )
+    engine = AgentEngine(settings, rt, store, provider=prov)
+    res = asyncio.run(engine.run_task("Submit"))
+    assert res["status"] == "error"
+    assert any(e["data"].get("code") == "loop_guard" for e in res["events"])
+    keys = [a for a in rt.executed if a.type == "key"]
+    assert len(keys) == 1, "loop guard must block the repeated no-op key and stop the task"
+    assert any(e["type"] == "loop_guard" for e in res["events"])
+    assert any(e["type"] == "action" and e["data"].get("loop_guard") is True for e in res["events"])
+    assert any(e["type"] == "ui_settle" and e["data"].get("screen_changed") is False for e in res["events"])
+    assert prov.calls == 2, "must not keep re-querying the model after a blocked loop"
+    store.close()
+
+
 # ------------------------------------------------------- gateway sender queue
 def test_gateway_emit_event_does_not_block_on_slow_socket():
     async def scenario():
