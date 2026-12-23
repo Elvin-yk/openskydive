@@ -944,14 +944,16 @@ export class DaemonClient {
         "speech_fragment", "speech_target", "edit_needs_phrase"].includes(code) && data.spoken_draft === true;
       const editable = (beforeInput || earlySpeech) && typeof event.session_id === "string" && event.session_id;
       const span = data.edit_range;
+      const namedTarget = beforeInput || code === "dictation_destination" || code === "dictation_ambiguous";
+      const canSelect = editable && namedTarget && Array.isArray(span) && span.length === 2 &&
+        span.every(Number.isSafeInteger) && span[0] >= 0 && span[0] < span[1];
       this.handlers.onTimeline({
         id: `e-${now}-${Math.random()}`,
         kind: "error",
         code,
         ...(editable && { retrySession: editable }),
-        ...(editable && (beforeInput || code === "dictation_destination" || code === "dictation_ambiguous")
-          && Array.isArray(span) && span.length === 2 && span.every(Number.isSafeInteger)
-          && span[0] >= 0 && span[0] < span[1] && { retryRange: [span[0], span[1]] as [number, number] }),
+        ...(canSelect && { retryRange: [span[0], span[1]] as [number, number] }),
+        ...(canSelect && code === "dictation_destination" && data.cause === "review_notepad" && { canDraftNotepad: true }),
         text: protection || String(data.message || "Error"),
         detail: String(data.hint || ((code === "control_conflict" || code === "control_changed") && data.message) || ""),
         ts: now,

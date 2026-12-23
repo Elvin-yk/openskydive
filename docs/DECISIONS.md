@@ -1913,6 +1913,9 @@ terminal-state reader.
 
 ## D161 — 2026-12-23 — Bind early speech corrections to their original request
 
+[D167](#d167--2026-12-23--let-users-name-notepad-in-a-rejected-speech-draft)
+adds an explicit draft-only editor choice alongside manual editing.
+
 **Evidence.** In the private 50-instruction runs several Chinese requests
 named a different editor after transcription. The HUD could offer the
 current task in response to an old dictation error. Unlike the
@@ -2072,6 +2075,32 @@ activation. The server, CLI and web console keep their existing
 authorization policy. No new permission, field or data destination.
 Revert the HUD-specific handling and disclosure together to restore
 the old gestures without removing D090.
+
+## D167 — 2026-12-23 — Let users name Notepad in a rejected speech draft
+
+**Evidence.** Both arms of the 18-task HUD editor replay at
+`2e0d527` rejected six unedited transcripts at the destination.
+[D161](#d161--2026-12-23--bind-early-speech-corrections-to-their-original-request)
+already selects a unique rejected editor name. Correcting that name can
+require changing input methods in a one-line voice draft.
+
+**Decision.** Keep manual editing and offer a separate, explicitly
+labeled Notepad draft button on an original, rejected A request. Require
+assisted mode, a foreground Notepad role verified by the existing
+destination check, one unambiguous editor span, and a strict reparse that
+would still require text review. Send a fixed display hint and the
+existing offsets. Never send a replacement string from the model or the
+window. On click, replace only that span in the local draft, select it,
+and preserve voice provenance. Require a separate submission, fresh
+destination check, text review and any other required approval. No input,
+new observation or submission on the draft click.
+
+**Alternatives and rollback.** Automatic phonetic matching could
+silently redirect a command meant for another application. A suggestion
+can also be wrong, so the old command remains editable and manual
+correction is always available. No new destination, permission or action
+type. Older clients ignore the hint. Remove the extra button and its
+producer to restore D161 alone.
 
 ## Decision template
 

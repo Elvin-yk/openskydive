@@ -229,6 +229,11 @@ must carry the current session and a pre-input marker. For a rejected
 editor name the controller can select that substring in the original
 command for manual correction. The HUD checks the notice, task and
 revision again on edit. Loading a draft neither submits nor approves it.
+For assisted A with an identified foreground Notepad and a single
+rejected editor name, an [explicit draft button](DECISIONS.md#d167--2026-12-23--let-users-name-notepad-in-a-rejected-speech-draft)
+lets the user name Notepad. Offer it only if the proposed draft parses
+as one reviewable instruction. The typed change stays in the HUD until
+submitted as a new voice request. Recheck the destination on submission.
 
 If another utterance starts during a file transcription, A discards
 the earlier reply and holds the new transcript as a draft, including

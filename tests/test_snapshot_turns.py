@@ -2392,6 +2392,50 @@ def test_spoken_entry_does_not_guess_or_plan_before_the_destination_is_clear(tra
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("variant", [
+    "review", "followup", "quoted", "no-review", "broken", "repeated", "vision_only",
+    "guide", "grounding_anchor", "focus_guard", "takeover_guard",
+])
+def test_only_a_user_selected_notepad_name_with_required_review_can_be_drafted(transport, variant):
+    async def scenario():
+        plan = Script([DONE])
+        async with desktop(transport, plan) as (engine, rt):
+            assisted(engine, rt)
+            rt.foreground_window_title = lambda: "Private tab - Notepad"
+            rt.editor_window_role = lambda win, app: "editor"
+            if variant == "guide":
+                engine.settings.policy = "guide"
+            elif variant in {"grounding_anchor", "focus_guard", "takeover_guard", "vision_only"}:
+                setattr(engine.settings, variant, variant == "vision_only")
+            if variant != "guide":
+                rt.capture = AsyncMock(side_effect=AssertionError("No screenshot"))
+            transcript = {
+                "followup": "在📔计时本里输入日出然后按回车。",
+                "quoted": "在📔计时本里输入“日出”。",
+                "no-review": "在📔计时本里输入日出",
+                "broken": "在📔计时本当前文档莫伟追加日出。",
+                "repeated": "在📔计时本里输入📔计时本。",
+            }.get(variant, "在📔计时本里输入日出。")
+            result = await engine.run_task(transcript, source="voice")
+            if variant == "guide":
+                # Guide retains its own read-only observation path.
+                assert plan.requests and not rt.execute.await_count
+                assert all(e["type"] != "confirm_request" and e["data"].get("cause") != "review_notepad"
+                           for e in result["events"])
+                return
+            assert result["status"] == "stopped" and result["stop_reason"] == "dictation_destination"
+            error, = [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert (error.get("cause") == "review_notepad") == (variant == "review"), error
+            assert ("edit_range" in error) == (variant != "repeated")
+            if variant == "review":
+                assert transcript[slice(*error["edit_range"])] == "📔计时本"
+            assert "Private tab" not in str(error) and "计时本" not in str(error)
+            assert not plan.requests and not rt.capture.await_count and not rt.execute.await_count
+            assert engine.session.task == transcript
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
 @pytest.mark.parametrize("foreground", ["virtual", "unrelated"])
 @pytest.mark.parametrize("transcript", [
     "将日记簿活动文档的全部内容替换为六月。",

@@ -708,6 +708,65 @@ def test_built_hud_corrections_reach_private_windows_controls(transport, operati
     assert run_isolated(_private_review, transport, operation, timeout=58)
 
 
+async def _choose_notepad_draft(desktop, transport, choice):
+    from benchmarks.windows_apps import CASES
+
+    case = next(c for c in CASES if c.id == "notepad-type-zh")
+    async with hud(transport, private_case=(desktop, case)) as test:
+        surface = test.engine.runtime
+        await start_speech(test)
+        await asyncio.wait_for(test.speech.media.wait(), 4)
+        request = "在📔计时本中输入，明天开会。"
+        await test.speech.finish(request)
+        await test.page.wait_for_function("rig.events.includes('session_end')")
+        prior = test.engine.session
+        assert prior.status == "stopped" and prior.task == request
+        choose = test.page.get_by_role("button", name="改为记事本 · 仅修改草稿")
+        await choose.wait_for(timeout=3000)
+        if choice == "manual":
+            await test.page.get_by_role("button", name="修改原话", exact=False).click()
+            assert await test.draft.input_value() == request
+            assert await test.draft.evaluate("e => e.value.slice(e.selectionStart, e.selectionEnd)") == "📔计时本"
+            await test.page.keyboard.insert_text("记事本")
+        else:
+            await choose.click()
+            assert await test.draft.evaluate("e => e.value.slice(e.selectionStart, e.selectionEnd)") == "记事本"
+        assert await test.draft.input_value() == request.replace("📔计时本", "记事本")
+        assert not await choose.count()
+        assert await test.page.evaluate("rig.sent") == ["task"]
+        assert await surface.read() == case.initial and not test.model.tasks
+        if choice == "changed":
+            surface.editor_window_role = lambda *_: "other"
+        await test.draft.press("Enter")
+        if choice == "changed":
+            await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length === 2")
+            assert test.engine.session.status == "stopped" and test.engine.stop_reason == "dictation_target"
+            assert not await test.page.evaluate("rig.actions.length")
+            assert await surface.read() == case.initial and not test.model.tasks
+            return
+        await test.review.wait_for(timeout=4500)
+        assert test.engine.session.source == "voice" and test.engine.session.id != prior.id
+        assert await test.review.input_value() == "明天开会。"
+        await test.page.get_by_role("button", name="去句点").click()
+        assert not await test.page.evaluate("rig.actions.length")
+        await test.approve.click()
+        await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length === 2")
+        assert await test.page.evaluate("rig.sent") == ["task", "task", "confirm"]
+        assert await test.page.evaluate("rig.actions") == ["type"]
+        assert test.engine.session.status == "done" and not test.model.tasks
+        assert await surface.read() == case.expected
+
+
+@pytest.mark.skipif(sys.platform != "win32" or os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1",
+                    reason="Opt-in Windows private desktop")
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("choice", ["button", "manual", "changed"])
+def test_spoken_destination_choice_only_edits_a_draft_before_fresh_submission(transport, choice):
+    from benchmarks.windows_private import run_isolated
+
+    assert run_isolated(_choose_notepad_draft, transport, choice, timeout=58)
+
+
 async def _decline_replacement(desktop, reason):
     from unittest.mock import AsyncMock
 

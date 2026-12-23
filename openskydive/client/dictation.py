@@ -321,3 +321,14 @@ def parse_dictation(transcript: str) -> Dictation | None:
         # Follow the existing command grammar for the sentence-ending full stop.
         return None
     return Dictation(operation, value, review, label)
+
+
+def reviewable_notepad_draft(text: str, span: list[int]) -> bool:
+    """Check whether an explicit editor choice would preserve a mandatory value review."""
+    start, end = span
+    candidate = text[:start] + "记事本" + text[end:]
+    try:
+        draft = parse_dictation(candidate)
+    except ValueError:
+        return False
+    return bool(draft and draft.chinese and draft.review and not draft.label)

@@ -412,6 +412,21 @@ test("denied actions and edit limits never imply an input or echo a proposal", (
   assert.match(timeline.at(-1).text, /至少需要两步.*尚未移动光标/);
 });
 
+test("the Notepad draft choice requires a live marked destination error and valid offsets", () => {
+  const timeline = [];
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: item => timeline.push(item), onOverlay: () => {},
+  });
+  const data = { code: "dictation_destination", cause: "review_notepad", spoken_draft: true, edit_range: [3, 7] };
+  for (const session_id of ["current", undefined]) {
+    for (const change of [{}, { spoken_draft: "true" }, { cause: "" }, { code: "dictation_ambiguous" },
+      { code: "entry_mismatch" }, { edit_range: [3, 3] }, { edit_range: [-1, 1] }, { edit_range: [1, 1.5] }]) {
+      client.handleMessage({ type: "event", event: { type: "error", session_id, data: { ...data, ...change } } });
+      assert.equal(Boolean(timeline.at(-1).canDraftNotepad), !!session_id && Object.keys(change).length === 0);
+    }
+  }
+});
+
 test("only a pre-click target handoff can offer the current spoken command for editing", () => {
   const timeline = [];
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {

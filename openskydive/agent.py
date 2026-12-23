@@ -34,7 +34,7 @@ from .backends.windows_text import SHORT_DOCUMENT_LIMIT, NotepadRange
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .client.dictation import (
     Dictation, bare_notepad_dictation, incomplete_entry, named_field_intent, parse_dictation, speech_handoff,
-    valid_dictation,
+    reviewable_notepad_draft, valid_dictation,
 )
 from .client.directions import Directions
 from .client.documents import capture_block_reason, client_settings_visible, extra_protected, untitled_document
@@ -4845,6 +4845,11 @@ class AgentEngine:
                     if code in {"dictation_destination", "dictation_ambiguous"}:
                         if span := spoken_editor_span(session.task):
                             data["edit_range"] = span
+                            if (code == "dictation_destination" and self.settings.grounding_anchor
+                                    and not self.settings.vision_only and self.settings.policy != "guide"
+                                    and self.settings.focus_guard and self.settings.takeover_guard
+                                    and reviewable_notepad_draft(session.task, span)):
+                                data["cause"] = "review_notepad"
                 await self._emit("error", data)
             return False
 
