@@ -4107,30 +4107,42 @@ class AgentEngine:
                     if outcome := await retry_control("changed", cause=change_reason,
                                                       reconfirm=verdict.decision == "confirm"):
                         return outcome
-                if live and change_reason == "pixels_changed":
+                if live and change_reason in {
+                    "pixels_changed", "foreground_changed", "window_moved", "display_changed",
+                }:
                     # Continuous frames keep arriving while the model is inferring.
-                    # A transient repaint under the pointer is not a failed task:
+                    # A transient repaint, focus switch or move is not a failed task:
                     # drop this proposal and let the live loop observe again.
                     retries = 0
                     for item in reversed(session.history):
-                        if item.get("kind") == "denied" and item.get("cause") == "pixels_changed":
+                        if item.get("kind") == "denied" and item.get("live_retry"):
                             retries += 1
                         else:
                             break
-                    if retries < 2:
-                        detail = "The area under the pointer changed before dispatch. No input sent; observing again."
+                    if retries < 3:
+                        detail = {
+                            "pixels_changed": "The area under the pointer changed before dispatch.",
+                            "foreground_changed": "The foreground window changed before dispatch.",
+                            "window_moved": "The observed window moved or resized before dispatch.",
+                            "display_changed": "The display size changed before dispatch.",
+                        }[change_reason] + " No input sent; observing again."
                         session.history.append({
                             "step": step_no, "kind": "denied", "ok": False,
-                            "detail": detail, "cause": "pixels_changed",
+                            "detail": detail, "cause": change_reason, "live_retry": True,
                         })
                         await self._report_gateway_result(
                             gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
                             ok=False, denied=True, blocked=True, detail=detail,
                         )
                         await self._emit("reobserve", {
-                            "reason": "pixels_changed", "step": step_no, "obs_seq": turn.obs_seq,
+                            "reason": change_reason, "step": step_no, "obs_seq": turn.obs_seq,
                         })
                         return "replan"
+                    return await refuse(
+                        "control_changed",
+                        "The desktop kept changing before dispatch. No input was sent.",
+                        cause="window_unstable",
+                    )
                 detail = {
                     "pixels_changed": "The area under the pointer changed before dispatch.",
                     "capture_failed": "The target could not be captured again before dispatch.",

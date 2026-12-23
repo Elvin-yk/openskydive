@@ -14,6 +14,7 @@ from openskydive.actions import Action, ParsedPlan
 from openskydive.agent import AgentEngine, SessionInfo
 from openskydive.backends.base import ActionResult
 from openskydive.backends.windows_text import NotepadRange
+from openskydive.client.continuous import ContinuousTurns
 from openskydive.client.scope import STEP_ABSTENTION, TaskScope
 from openskydive.client.turns import changed_tiles, wait_for_editor
 from openskydive.config import Settings
@@ -23,6 +24,51 @@ from openskydive.tiers import TieredProvider
 from openskydive.ui_elements import Control, ControlSnapshot, EditorFocus
 
 from controller_fixture import CLICK, DONE, Script, assisted, desktop
+
+
+def test_live_foreground_change_reobserves_without_error():
+    async def scenario():
+        state = {"window": 1}
+
+        class ChangingForeground(Provider):
+            name = "changing-foreground"
+
+            def __init__(self):
+                super().__init__()
+                self.requests = []
+
+            async def stream_raw(self, ctx):
+                self.requests.append(ctx)
+                if len(self.requests) == 1:
+                    # Foreground changes while the first proposal is being prepared.
+                    state["window"] = 2
+                    yield json.dumps({"actions": [CLICK]})
+                else:
+                    yield json.dumps({"actions": [DONE]})
+
+        provider = ChangingForeground()
+        async with desktop("direct", provider, takeover_guard=False) as (engine, rt):
+            rt.mode = "real"
+            rt.foreground_window_id = lambda: state["window"]
+            rt.foreground_window_title = lambda: "Test application"
+            rt.capture_foreground = lambda: ("Test application", False)
+            live = object.__new__(ContinuousTurns)
+            live.bound = False
+            live.listening = False
+            live.executed = set()
+            sid = engine.start_task("Click Notes")
+            engine._gateway_turns = live
+            await asyncio.wait_for(engine._runner, 5)
+            assert engine.session.status == "done"
+            events = engine.store.get_events(sid)
+            assert [e["data"]["reason"] for e in events if e["type"] == "reobserve"] == [
+                "foreground_changed",
+            ]
+            assert not any(e["type"] == "error" for e in events)
+            assert len(provider.requests) == 2
+            rt.execute.assert_not_awaited()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
