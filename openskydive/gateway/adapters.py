@@ -759,6 +759,27 @@ def build_default_registry(
         )
         return registry
 
+    if settings.provider == "tlive-omni":
+        from .tlive_omni import TLiveOmniAdapter
+
+        load_4bit = os.environ.get("OPENSKYDIVE_TLIVE_4BIT", "1") != "0"
+        max_px = os.environ.get("OPENSKYDIVE_TLIVE_MAX_PIXELS")
+        max_new = os.environ.get("OPENSKYDIVE_TLIVE_MAX_NEW_TOKENS")
+        checkpoint = os.environ.get("OPENSKYDIVE_TLIVE_CHECKPOINT") or None
+        registry.register(
+            TLiveOmniAdapter(
+                model_id=settings.effective_model,
+                checkpoint_dir=checkpoint,
+                load_in_4bit=load_4bit,
+                image_max_pixels=int(max_px) if max_px else 2359296,
+                max_new_tokens=int(max_new) if max_new else 96,
+                route="tlive-omni-4bit" if load_4bit else "tlive-omni",
+                profiles=("auto", "local", "realtime", "low-latency"),
+                priority=10,
+            )
+        )
+        return registry
+
     if settings.provider == "sglang":
         fmt = resolve_sglang_format(sglang_format)
         if fmt == "holo":

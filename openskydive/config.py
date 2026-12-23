@@ -68,6 +68,12 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "",
         "label": "Local Qwen2.5-Omni 4-bit (GPU)",
     },
+    "tlive-omni": {
+        "model": "TaoLiveAIGC/TLive-Omni-9B",
+        "base_url": "",
+        "api_key_env": "",
+        "label": "Local TLive-Omni-9B 4-bit (v2 S2/S2b/S3)",
+    },
     "sglang": {
         "model": "local-omni",
         "base_url": "http://127.0.0.1:30000/v1",

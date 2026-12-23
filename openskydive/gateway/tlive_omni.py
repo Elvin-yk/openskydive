@@ -1,0 +1,382 @@
+"""Local TLive-Omni-9B (OpenSkydive v2 S2/S2b/S3) adapter for openskydive.gateway.v1.
+
+Serves a 4-bit (or bf16) ``TaoLiveAIGC/TLive-Omni-9B`` together with the
+OpenSkydive v2 post-training checkpoint (S2 SFT LoRA adapter, 3-layer MTP stack,
+S3 calibrated confidence head + per-length calibrator) directly on a local GPU.
+
+Each gateway turn builds the exact prompt used by the v2 training/eval bundle
+(task + screen size + previous compact actions + ``Next action.``), runs one
+greedy generation through :class:`training.train_omni_v2.ModelBundle`, and
+streams the resulting ``actions.v3`` action (norm1000) back as an AdapterEvent.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+from ..actions import Action
+from ..compact_v2 import encode_action_compact_v2
+from ..protocol import (
+    COORDINATE_SPACE,
+    MODEL_UNAVAILABLE,
+    TERMINAL_ACTION_TYPES,
+    FramePacket,
+    action_pixel_to_v3,
+    validate_v3_action,
+)
+from .adapters import (
+    AdapterCapabilities,
+    AdapterEvent,
+    AdapterSession,
+    InferenceAdapter,
+    SessionConfig,
+    TurnRequest,
+)
+
+logger = logging.getLogger("openskydive.gateway.tlive_omni")
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent.parent
+
+
+def _history_to_compact(
+    history: list[dict[str, Any]] | None,
+    screen_size: tuple[int, int],
+    *,
+    max_items: int = 3,
+) -> list[str]:
+    """Convert gateway turn history items (pixel-space Action dicts) into v2 compact lines."""
+    w, h = int(screen_size[0]), int(screen_size[1])
+    out: list[str] = []
+    for item in list(history or [])[-max_items:]:
+        if not isinstance(item, dict):
+            continue
+        action = item.get("action")
+        if isinstance(action, dict):
+            try:
+                pixel_action = Action(**{k: v for k, v in action.items() if k in Action.__dataclass_fields__})
+                norm = action_pixel_to_v3(pixel_action, w, h)
+                out.append(encode_action_compact_v2(norm))
+                continue
+            except Exception:  # noqa: BLE001
+                pass
+        desc = str(item.get("describe") or "").strip()
+        if desc:
+            out.append(desc)
+    return out
+
+
+class _TLiveRuntime:
+    """Lazy-loaded TLive-Omni-9B + OpenSkydive v2 checkpoint bundle."""
+
+    def __init__(
+        self,
+        *,
+        model_id: str,
+        checkpoint_dir: str | None = None,
+        load_in_4bit: bool = True,
+        dtype_name: str = "bf16",
+        device: str = "cuda",
+        image_max_pixels: int = 2359296,
+        max_new_tokens: int = 96,
+    ) -> None:
+        self.model_id = str(model_id)
+        self.checkpoint_dir = str(checkpoint_dir) if checkpoint_dir else None
+        self.load_in_4bit = bool(load_in_4bit)
+        self.dtype_name = str(dtype_name)
+        self.device = str(device)
+        self.image_max_pixels = int(image_max_pixels)
+        self.max_new_tokens = int(max_new_tokens)
+        self.bundle: Any = None
+        self.calibrator: Any = None
+        self._lock = threading.Lock()
+
+    def _load_calibrator(self) -> None:
+        if not self.checkpoint_dir:
+            return
+        cand = Path(self.checkpoint_dir) / "length_calibrator.json"
+        if not cand.is_file():
+            cand = Path(self.checkpoint_dir).parent / "s3_calibration" / "length_calibrator.json"
+        if not cand.is_file():
+            return
+        try:
+            from ..confidence import LengthCalibrator
+
+            self.calibrator = LengthCalibrator.load(cand)
+            logger.info("Loaded length calibrator from %s", cand)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not load length calibrator %s: %s", cand, exc)
+
+    def ensure_loaded(self) -> None:
+        if self.bundle is not None:
+            return
+        with self._lock:
+            if self.bundle is not None:
+                return
+            root = str(_repo_root())
+            if root not in sys.path:
+                sys.path.insert(0, root)
+            from training.train_omni_v2 import load_v2_bundle
+
+            logger.info(
+                "Loading TLive-Omni bundle (model=%s, checkpoint=%s, 4bit=%s, max_pixels=%d)...",
+                self.model_id,
+                self.checkpoint_dir,
+                self.load_in_4bit,
+                self.image_max_pixels,
+            )
+            self.bundle = load_v2_bundle(
+                self.model_id,
+                output_format="compact",
+                adapter=self.checkpoint_dir,
+                dtype=self.dtype_name,
+                load_in_4bit=self.load_in_4bit,
+                trust_remote_code=True,
+                image_max_pixels=self.image_max_pixels,
+                device=self.device,
+                _load_mtp=False,
+            )
+            # Loading with device_map="auto" leaves a large caching-allocator
+            # reservation (bf16 materialization peak) on Windows WDDM; release
+            # it so the 16 GB card has room for the forward activations.
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                    torch.cuda.synchronize()
+            except Exception:  # noqa: BLE001
+                pass
+            self._load_calibrator()
+
+    def generate(
+        self,
+        *,
+        task: str,
+        instructions: str,
+        screen_size: tuple[int, int],
+        frame_bytes: bytes,
+        history_lines: list[str],
+        max_new_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        self.ensure_loaded()
+        assert self.bundle is not None
+        task_text = str(task or "").strip()
+        instructions_text = str(instructions or "").strip()
+        if instructions_text:
+            task_text = f"{task_text}\n{instructions_text}" if task_text else instructions_text
+        if not task_text:
+            task_text = "Continue the task from the screenshot."
+        w, h = int(screen_size[0]), int(screen_size[1])
+        with tempfile.TemporaryDirectory(prefix="tlive_turn_") as td:
+            image_path = Path(td) / "obs.jpg"
+            image_path.write_bytes(frame_bytes)
+            record: dict[str, Any] = {
+                "task": task_text,
+                "instruction": task_text,
+                "image": str(image_path),
+                "screen_size": [w, h],
+                "history": list(history_lines),
+                "target_kind": "single",
+                "chunk_len": 1,
+            }
+            with self._lock:
+                res = self.bundle.generate(
+                    record,
+                    image_root=None,
+                    max_new_tokens=int(max_new_tokens or self.max_new_tokens),
+                )
+        return res
+
+
+class _TLiveOmniSession(AdapterSession):
+    def __init__(self, cfg: SessionConfig, runtime: _TLiveRuntime) -> None:
+        self.cfg = cfg
+        self.runtime = runtime
+        self._latest_frame: FramePacket | None = None
+        self._active_cancels: dict[str, threading.Event] = {}
+
+    async def push_frame(self, frame: FramePacket) -> None:
+        self._latest_frame = frame
+
+    async def push_audio(self, pcm16: bytes) -> None:
+        return None
+
+    async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
+        frame = req.frame
+        screen_w = int(getattr(frame, "screen_width", 0) or frame.width)
+        screen_h = int(getattr(frame, "screen_height", 0) or frame.height)
+        history_lines = _history_to_compact(req.history, (screen_w, screen_h))
+        cancel_ev = threading.Event()
+        self._active_cancels[req.turn_id] = cancel_ev
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+
+        def _worker() -> None:
+            try:
+                res = self.runtime.generate(
+                    task=self.cfg.task,
+                    instructions=self.cfg.instructions,
+                    screen_size=(screen_w, screen_h),
+                    frame_bytes=frame.data,
+                    history_lines=history_lines,
+                )
+                loop.call_soon_threadsafe(queue.put_nowait, ("done", res))
+            except Exception as exc:  # noqa: BLE001
+                loop.call_soon_threadsafe(queue.put_nowait, ("error", exc))
+
+        worker_task = asyncio.create_task(asyncio.to_thread(_worker))
+        result: dict[str, Any] | None = None
+        try:
+            while True:
+                kind, payload = await queue.get()
+                if kind == "error":
+                    yield AdapterEvent(
+                        "error",
+                        {
+                            "code": MODEL_UNAVAILABLE,
+                            "message": f"TLive-Omni inference failed: {type(payload).__name__}: {payload}",
+                            "retryable": False,
+                        },
+                    )
+                    return
+                if kind == "done":
+                    result = payload
+                    break
+        finally:
+            cancel_ev.set()
+            try:
+                await worker_task
+            except Exception:  # noqa: BLE001
+                pass
+            finally:
+                self._active_cancels.pop(req.turn_id, None)
+
+        assert result is not None
+        raw_text = str(result.get("text") or "")
+        actions = list(result.get("actions") or [])
+        parse_ok = bool(result.get("parse_ok"))
+        confidence = result.get("raw_confidence")
+        if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
+            confidence = float(confidence)
+            if self.runtime.calibrator is not None:
+                try:
+                    # LengthCalibrator.calibrate() returns a [0, 1] joint probability;
+                    # the protocol confidence scalar is 0..100.
+                    confidence = float(self.runtime.calibrator.calibrate(confidence, 1)) * 100.0
+                except Exception:  # noqa: BLE001
+                    pass
+        else:
+            confidence = None
+        output_tokens = len(result.get("token_ids") or [])
+        logger.info(
+            "TLive-Omni step %d: parse_ok=%s actions=%d conf=%s out_tok=%d text=%r",
+            req.step,
+            parse_ok,
+            len(actions),
+            None if confidence is None else round(confidence, 1),
+            output_tokens,
+            raw_text[:160],
+        )
+        if not parse_ok or not actions:
+            yield AdapterEvent(
+                "error",
+                {
+                    "code": MODEL_UNAVAILABLE,
+                    "message": f"TLive-Omni output did not parse: {result.get('parse_error') or raw_text[:160]}",
+                    "retryable": False,
+                },
+            )
+            return
+        # Closed-loop re-observation: emit strictly one action per turn.
+        try:
+            norm_action = validate_v3_action(actions[0])
+        except Exception as exc:  # noqa: BLE001
+            yield AdapterEvent(
+                "error",
+                {"code": MODEL_UNAVAILABLE, "message": f"invalid action: {exc}", "retryable": False},
+            )
+            return
+        event_data: dict[str, Any] = {
+            "action": norm_action,
+            "thought": str(result.get("thought") or ""),
+            "message": "",
+        }
+        if confidence is not None:
+            event_data["confidence"] = confidence
+        yield AdapterEvent("action", event_data)
+        yield AdapterEvent(
+            "usage",
+            {"input_tokens": 0, "output_tokens": output_tokens, "total_tokens": output_tokens},
+        )
+        finish_reason = norm_action["type"] if norm_action["type"] in TERMINAL_ACTION_TYPES else "actions"
+        yield AdapterEvent("turn_completed", {"finish_reason": finish_reason, "action_count": 1})
+
+    async def cancel(self, turn_id: str) -> None:
+        ev = self._active_cancels.get(turn_id)
+        if ev is not None:
+            ev.set()
+
+    async def close(self) -> None:
+        for ev in list(self._active_cancels.values()):
+            ev.set()
+        self._active_cancels.clear()
+
+
+class TLiveOmniAdapter(InferenceAdapter):
+    """Serves a local TLive-Omni-9B OpenSkydive v2 checkpoint over openskydive.gateway.v1."""
+
+    def __init__(
+        self,
+        *,
+        model_id: str = "TaoLiveAIGC/TLive-Omni-9B",
+        checkpoint_dir: str | None = None,
+        load_in_4bit: bool = True,
+        dtype_name: str = "bf16",
+        device: str = "cuda",
+        image_max_pixels: int = 2359296,
+        max_new_tokens: int = 96,
+        route: str = "tlive-omni-4bit",
+        profiles: tuple[str, ...] = ("auto", "local", "realtime", "low-latency"),
+        priority: int = 10,
+    ) -> None:
+        self.route = route
+        self.profiles = profiles
+        self.priority = priority
+        self._runtime = _TLiveRuntime(
+            model_id=model_id,
+            checkpoint_dir=checkpoint_dir,
+            load_in_4bit=load_in_4bit,
+            dtype_name=dtype_name,
+            device=device,
+            image_max_pixels=image_max_pixels,
+            max_new_tokens=max_new_tokens,
+        )
+        self._caps = AdapterCapabilities(
+            vision=True,
+            streaming_actions=True,
+            temporal_frames=1,
+            audio=False,
+            live_vision=False,
+            incremental_audio=False,
+            coordinate_space=COORDINATE_SPACE,
+            max_fps=4,
+            max_frame_width=1920 if int(image_max_pixels) >= 1920 * 1080 else 1280,
+            modes=("step", "realtime"),
+        )
+
+    def preload(self) -> None:
+        self._runtime.ensure_loaded()
+
+    def capabilities(self) -> AdapterCapabilities:
+        return self._caps
+
+    async def open(self, cfg: SessionConfig) -> AdapterSession:
+        return _TLiveOmniSession(cfg, self._runtime)
