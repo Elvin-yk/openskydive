@@ -6,7 +6,7 @@ gateway's vision backend is SGLang Qwen3-VL / UI-TARS without an audio tower).
 
 Backends (selected automatically):
 1. Remote OpenAI-compatible ``/audio/transcriptions`` when ``base_url`` is given.
-2. Local offline ``faster-whisper`` (default ``base``, ``cpu``, ``int8`` so it
+2. Local offline ``faster-whisper`` (default ``small``, ``cpu``, ``int8`` so it
    uses **0 MiB GPU VRAM**, leaving the full GPU for SGLang/vLLM).
 """
 
@@ -23,6 +23,9 @@ from typing import Any
 
 from ..providers.openai_compat import transcribe_openai_compat
 from .streaming_asr import (
+    MAX_DECODED_SAMPLES,
+    SAMPLE_RATE,
+    AudioTooLong,
     SenseVoiceVadASR,
     SenseVoiceVadSession,
     SherpaStreamingASR,
@@ -36,6 +39,29 @@ logger = logging.getLogger("openskydive.gateway.stt")
 
 def faster_whisper_installed() -> bool:
     return importlib.util.find_spec("faster_whisper") is not None
+
+
+def _decode_audio_file(payload: bytes) -> Any:
+    """Use Whisper's PyAV dependency for non-PCM16 inputs, including PyAV 19."""
+    import av
+    import numpy as np
+
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=SAMPLE_RATE)
+    pcm = bytearray()
+
+    def append(frame: Any) -> None:
+        for output in resampler.resample(frame):
+            if len(pcm) // 2 + output.samples > MAX_DECODED_SAMPLES:
+                raise AudioTooLong
+            pcm.extend(output.to_ndarray().tobytes())
+
+    # Only decode the submitted bytes. A container cannot refer to other files or URLs.
+    with av.open(io.BytesIO(payload), mode="r", options={"protocol_whitelist": ""}) as container:
+        for frame in container.decode(audio=0):
+            frame.pts = None
+            append(frame)
+        append(None)  # Flush delayed samples before checking for a constant signal.
+    return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
 
 class GatewaySTT:
@@ -173,15 +199,14 @@ class GatewaySTT:
             audio_input = _wav_bytes_to_float32_16k(audio_bytes)
             codec = audio_input is None
             if codec:
-                # Decode once using the same path as WhisperModel.transcribe.
-                from faster_whisper.audio import decode_audio
-
-                audio_input = decode_audio(io.BytesIO(audio_bytes), sampling_rate=16000)
+                audio_input = _decode_audio_file(audio_bytes)
             if not audio_input.size:
                 raise ValueError("No samples")
             low, high = float(audio_input.min()), float(audio_input.max())
             if not math.isfinite(low) or not math.isfinite(high):
                 raise ValueError("Invalid samples")
+        except AudioTooLong as exc:
+            return exc.response(self.backend_name, t0)
         except Exception:  # Invalid files and optional codec failures must not return a draft.
             return {
                 "ok": False, "status": 400, "latency_ms": round((time.monotonic() - t0) * 1000),
@@ -193,7 +218,7 @@ class GatewaySTT:
             return result("", lang or "")
         try:
             model = self._ensure_local_model()
-            duration_s = len(audio_input) / 16000.0
+            duration_s = len(audio_input) / SAMPLE_RATE
             # Client HUD already applies energy VAD with pre-roll on short utterances;
             # double-VAD on short clips often clips the first syllable of Chinese commands.
             use_vad = codec or duration_s > 15.0

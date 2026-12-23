@@ -2,7 +2,6 @@
 
 import asyncio
 import io
-import sys
 import wave
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -14,6 +13,7 @@ from aiohttp.test_utils import TestServer
 from benchmarks.voice_replay import InvalidTranscript, recognize_wav
 from openskydive.config import Settings
 from openskydive.gateway import create_gateway_app
+from openskydive.gateway.streaming_asr import SenseVoiceVadASR, SherpaStreamingASR
 from openskydive.gateway.stt import GatewaySTT
 
 
@@ -73,13 +73,11 @@ def test_codec_input_checked_once_before_inference(engine, samples, status, text
     decode = Mock(return_value=np.asarray(samples, dtype=np.float32))
     if samples is None:
         decode.side_effect = ValueError("private file contents")
-    monkeypatch.setitem(sys.modules, "faster_whisper.audio", SimpleNamespace(decode_audio=decode))
+    monkeypatch.setattr("openskydive.gateway.stt._decode_audio_file", decode)
     response = asyncio.run(engine.transcribe(b"encoded audio"))
     assert response["ok"] is (status == 200) and response["status"] == status
     assert response["text"] == text and "private file contents" not in str(response)
-    decode.assert_called_once()
-    (stream,), kwargs = decode.call_args
-    assert stream.getvalue() == b"encoded audio" and kwargs == {"sampling_rate": 16000}
+    decode.assert_called_once_with(b"encoded audio")
     if text:
         call = engine._ensure_local_model.return_value.transcribe.call_args
         assert call.args[0] is decode.return_value and call.kwargs["vad_filter"]
@@ -110,3 +108,88 @@ def test_silent_upload_is_a_missing_transcript_not_an_action(engine, monkeypatch
 
     asyncio.run(exercise())
     engine._ensure_local_model.assert_not_called()
+
+
+@pytest.mark.parametrize("factory", [SenseVoiceVadASR, SherpaStreamingASR])
+def test_pcm_duration_checked_before_resampling_or_loading(factory, monkeypatch, tmp_path):
+    local = factory(models_dir=tmp_path)
+    load = Mock()
+    monkeypatch.setattr(local, "_ensure_loaded", load)
+    interpolate = Mock()
+    monkeypatch.setattr(np, "linspace", interpolate)
+    response = local.transcribe_wav_sync(wav([0, 1] * 246, rate=1))
+    assert not response["ok"] and response["status"] == 413 and not response["text"]
+    interpolate.assert_not_called()
+    load.assert_not_called()
+
+
+def test_long_pcm_rejected_as_a_whole_over_http(engine, monkeypatch):
+    from openskydive.providers.openai_compat import transcribe_openai_compat
+
+    codec = Mock()
+    monkeypatch.setattr("openskydive.gateway.stt._decode_audio_file", codec)
+
+    async def exercise():
+        async with TestServer(create_gateway_app(Settings(provider="mock"), stt=engine)) as server:
+            address = str(server.make_url("/gateway/v1"))
+            result = await transcribe_openai_compat(
+                base_url=address, audio_bytes=wav([0, 1] * 256, rate=1),
+            )
+            assert not result["ok"] and result["status"] == 413 and not result["text"]
+
+    asyncio.run(exercise())
+    engine._ensure_local_model.assert_not_called()
+    codec.assert_not_called()
+
+
+def pcm8(payload, rate=8000):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as clip:
+        clip.setparams((1, 1, rate, 0, "NONE", "not compressed"))
+        clip.writeframes(payload)
+    return output.getvalue()
+
+
+def test_unsigned_pcm_silence_and_malformed_input_with_real_codec(engine):
+    pytest.importorskip("av")
+    result = asyncio.run(engine.transcribe(pcm8(bytes([128]) * 56000), language="zh"))
+    assert result["ok"] and not result["text"]
+    for bad_audio in (b"unrecognized", pcm8(b"")):
+        result = asyncio.run(engine.transcribe(bad_audio))
+        assert not result["ok"] and result["status"] == 400 and result["text"] == ""
+    engine._ensure_local_model.assert_not_called()
+
+
+@pytest.mark.parametrize("container,codec", [("flac", "flac"), ("webm", "libopus")])
+def test_compressed_audio_resampled_and_flushed(engine, container, codec):
+    av = pytest.importorskip("av")
+    buffer = io.BytesIO()
+    rate = 48000
+    samples = np.round(3000 * np.sin(np.arange(rate) * (2 * np.pi * 440 / rate))).astype(np.int16)
+    with av.open(buffer, mode="w", format=container) as media:
+        stream = media.add_stream(codec, rate=rate)
+        stream.codec_context.layout = "mono"
+        frame = av.AudioFrame.from_ndarray(samples.reshape(1, -1), format="s16", layout="mono")
+        frame.sample_rate = rate
+        for packet in stream.encode(frame):
+            media.mux(packet)
+        for packet in stream.encode():
+            media.mux(packet)
+    result = asyncio.run(engine.transcribe(buffer.getvalue()))
+    assert result["ok"] and result["text"] == "停"
+    call = engine._ensure_local_model.return_value.transcribe.call_args
+    pcm = call.args[0]
+    assert pcm.dtype == np.float32 and pcm.shape == (16000,)
+    assert call.kwargs["vad_filter"] is True
+    assert np.corrcoef(samples[::3], pcm)[0, 1] > 0.98
+
+
+def test_resampler_flush_counts_toward_file_limit(engine, monkeypatch):
+    pytest.importorskip("av")
+    monkeypatch.setattr("openskydive.gateway.stt.MAX_DECODED_SAMPLES", 15999)
+    result = asyncio.run(engine.transcribe(pcm8(bytes([127, 129]) * 4000)))
+    assert not result["ok"] and result["status"] == 413 and not result["text"]
+    engine._ensure_local_model.assert_not_called()
+    monkeypatch.setattr("openskydive.gateway.stt.MAX_DECODED_SAMPLES", 16000)
+    result = asyncio.run(engine.transcribe(pcm8(bytes([127, 129]) * 4000)))
+    assert result["ok"] and result["text"] == "停"

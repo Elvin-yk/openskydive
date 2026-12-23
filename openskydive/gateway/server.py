@@ -64,6 +64,7 @@ from .adapters import (
 )
 from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION
 from .continuous import ContinuousInput
+from .streaming_asr import MAX_AUDIO_FILE_BYTES
 from .stt import GatewaySTT
 
 logger = logging.getLogger("openskydive.gateway")
@@ -1163,7 +1164,7 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
 
     @count_audio
     async def audio_transcribe(request: web.Request) -> web.Response:
-        max_bytes = 15 * 1024 * 1024
+        max_bytes = MAX_AUDIO_FILE_BYTES
         audio_bytes = b""
         filename = "voice.wav"
         content_type = request.content_type or "audio/wav"

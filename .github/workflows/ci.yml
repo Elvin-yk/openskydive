@@ -54,6 +54,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[dev]" "pytest>=9.2"
+      - name: Exercise real audio codecs without ASR weights
+        if: matrix.os == 'windows-latest' && matrix.python == '3.12'
+        run: |
+          python -m pip install --only-binary=:all: "av>=11"
+          python -c "import av"
       - name: Enable offline CPU model tests on one runner
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: |

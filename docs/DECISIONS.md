@@ -2146,6 +2146,32 @@ streaming and approval rules are unchanged. Reverting this check
 restores the prior inference behavior. Keep automatic voice submission
 off while investigating any regression.
 
+## D170 — 2026-12-23 — Decode local files within a PCM sample budget
+
+**Evidence.** A 7 s unsigned 8-bit WAV failed before inference on
+Windows with faster-whisper 1.2.1 and PyAV 19.1.0. The dependency's
+decoder supplied an unsupported keyword to `av.open`. Both packages
+satisfy the declared dependency range. The gateway already limits
+file uploads to 15 MiB, but resampling low-rate PCM and decoding
+compressed data could exceed that size by a large factor.
+
+**Decision.** Keep the PCM16 path. For other local Whisper files use
+the same PyAV dependency directly, convert to mono PCM16 at 16 kHz
+and flush the resampler. Consume in-memory data only. Never retry a
+failed decode through another service. Limit each gateway local file
+decode to the sample count of a 15 MiB 16 kHz mono PCM16 upload,
+including resampled PCM for the other local file recognizers. Reject
+oversized output before transcription. Never return a partial command.
+This does not change live streaming, remote files or action policy.
+
+**Alternatives and rollback.** Pinning an older PyAV would change
+other installed packages and leave existing installations broken.
+Keeping only PCM16 would lose supported formats. Local files above
+491.52 s now need separate, complete shorter utterances. No settings
+migration is required. Check PCM, codec and HTTP failures with
+synthetic audio, without downloading weights. For rollback use short
+PCM16 clips on the previous build with a compatible codec stack.
+
 ## Decision template
 
 ```text

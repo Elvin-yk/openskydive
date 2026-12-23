@@ -78,6 +78,11 @@ The local faster-whisper adapter [checks the decoded signal](DECISIONS.md#d169--
 before inference. Constant 16 kHz mono samples yield an empty
 transcript. A failed decode yields an error. This check leaves changing
 signals to the recognizer and cannot distinguish noise from speech.
+The [local file decoders](DECISIONS.md#d170--2026-12-23--decode-local-files-within-a-pcm-sample-budget)
+limit mono output to 7,864,320 samples at 16 kHz in addition to the
+gateway's 15 MiB upload limit. A longer file fails with HTTP 413.
+Whisper uses its PyAV dependency for other encodings, including WebM.
+The application never follows media references out of the upload.
 
 The [shared WebSocket client policy](../openskydive/websocket.py)
 applies to gateway, speech, provider and replay connections. Reject

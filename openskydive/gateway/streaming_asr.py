@@ -34,6 +34,8 @@ from ..config import default_home
 logger = logging.getLogger("openskydive.gateway.streaming_asr")
 
 SAMPLE_RATE = 16000
+MAX_AUDIO_FILE_BYTES = 15 * 1024 * 1024
+MAX_DECODED_SAMPLES = MAX_AUDIO_FILE_BYTES // 2  # Mono PCM16 at SAMPLE_RATE.
 VAD_WINDOW_SAMPLES = 512  # 32 ms @ 16 kHz (Silero VAD native frame)
 DEFAULT_PARAFORMER_REPO = "csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en"
 DEFAULT_SENSEVOICE_REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
@@ -168,6 +170,16 @@ def pcm16_bytes_to_float32(pcm16: bytes) -> np.ndarray:
     return np.frombuffer(pcm16[: n * 2], dtype="<i2").astype(np.float32) / 32768.0
 
 
+class AudioTooLong(ValueError):
+    """An uploaded file exceeds the decoded sample budget."""
+
+    def response(self, backend: str, started: float) -> dict[str, Any]:
+        return {
+            "ok": False, "status": 413, "latency_ms": round((time.monotonic() - started) * 1000),
+            "text": "", "error": "Decoded audio is too long.", "backend": backend,
+        }
+
+
 def wav_bytes_to_float32_16k(audio_bytes: bytes) -> np.ndarray | None:
     """Decode PCM16 WAV bytes directly into a 16 kHz mono float32 numpy array."""
     if np is None or len(audio_bytes) < 44 or audio_bytes[:4] != b"RIFF":
@@ -180,15 +192,20 @@ def wav_bytes_to_float32_16k(audio_bytes: bytes) -> np.ndarray | None:
             frames = wf.readframes(wf.getnframes())
         if sampwidth != 2 or not frames:
             return None
+        frame_count = len(frames) // (2 * channels)
+        new_len = max(1, round(frame_count * SAMPLE_RATE / rate))
+        if new_len > MAX_DECODED_SAMPLES:
+            raise AudioTooLong
         pcm = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
         if channels > 1:
             pcm = pcm.reshape(-1, channels).mean(axis=1)
         if rate != SAMPLE_RATE and len(pcm) > 1:
-            new_len = max(1, int(round(len(pcm) * float(SAMPLE_RATE) / float(rate))))
             x_old = np.linspace(0.0, 1.0, num=len(pcm), endpoint=False)
             x_new = np.linspace(0.0, 1.0, num=new_len, endpoint=False)
             pcm = np.interp(x_new, x_old, pcm).astype(np.float32)
         return pcm
+    except AudioTooLong:
+        raise
     except Exception:  # noqa: BLE001
         return None
 
@@ -699,6 +716,8 @@ class SenseVoiceVadASR:
                 "language": "auto",
                 "backend": self.backend_name,
             }
+        except AudioTooLong as exc:
+            return exc.response(self.backend_name, t0)
         except Exception as exc:  # noqa: BLE001
             ms = int(round((time.monotonic() - t0) * 1000))
             logger.warning("SenseVoice transcription failed: %s", exc)
@@ -968,6 +987,8 @@ class SherpaStreamingASR:
                 "language": "zh-en",
                 "backend": self.backend_name,
             }
+        except AudioTooLong as exc:
+            return exc.response(self.backend_name, t0)
         except Exception as exc:  # noqa: BLE001
             ms = int(round((time.monotonic() - t0) * 1000))
             logger.warning("Sherpa-ONNX transcription failed: %s", exc)
