@@ -1075,24 +1075,29 @@ function setupIpc() {
     if (focusPending || !win || win.isDestroyed() || event.sender !== win.webContents) return false;
     const windows = process.platform === "win32";
     const target = windows && (review ? reviewTarget : win.isFocused() && keyboardTarget);
-    if (windows && review && !target) return false;
     if (!review) reviewTarget = null;
     focusPending = true;
     try {
       // Keep the settings draft, without making it the first observation.
       if (settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible()) settingsWin.hide();
-      if (win.isFocused() && !target) {
+      const releaseHud = async () => {
+        if (!win.isFocused()) return;
         win.blur();
         if (win.isFocused()) {
           win.hide();
           win.showInactive();
         }
         await new Promise((resolve) => setTimeout(resolve, 45));
-      }
+      };
+      if (!target) await releaseHud();
       if (win !== hudWin || win.isDestroyed()) return false;
-      const active = windows ? await windowsYield(win, target) : null;
-      if ((windows && !active) || win !== hudWin || win.isDestroyed() || win.isFocused() ||
-          (settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible())) return false;
+      // Best effort: restore the window that was active before the HUD opened.
+      // Desktop/taskbar foreground or a failed handoff must not block submission.
+      let active = null;
+      if (windows && target) active = await windowsYield(win, target);
+      if (win !== hudWin || win.isDestroyed()) return false;
+      if (win.isFocused()) await releaseHud();
+      if (win.isFocused() || (settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible())) return false;
       keyboardTarget = null;
       reviewTarget = review ? null : active;
       return true;

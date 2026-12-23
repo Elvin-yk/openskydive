@@ -87,10 +87,9 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
   return { windows, ipcMain, client, event, timeline, env };
 }
 
-test("hands-free review binds the current app once and never restores an old hotkey target", async () => {
+test("focus handoff restores a recorded target best-effort and never blocks desktop submits", async () => {
   const calls = [];
   const typed = { hwnd: 88, pid: 14 };
-  const spoken = { hwnd: 21, pid: 66 };
   let current = typed;
   const { windows, ipcMain } = desktop(null, null, { focus: (args) => {
     calls.push([...args]);
@@ -99,55 +98,58 @@ test("hands-free review binds the current app once and never restores an old hot
   } });
   const sender = windows.hudWin.webContents;
   const handoff = review => ipcMain["hud:yield-focus"]({ sender }, review);
-  assert.equal(await handoff(true), false);
+  // No target recorded (desktop/taskbar foreground): submission is allowed.
+  assert.equal(await handoff(true), true);
+  assert.deepEqual(calls, []);
   windows.showAndFocusInput();
   assert.ok(await handoff(false));
-  current = spoken;
-  windows.triggerVoiceInput();
-  assert.ok(await handoff(false));
-  windows.hudWin.focus();
-  assert.ok(await handoff(true));
-  assert.equal(await handoff(true), false);
+  assert.equal(windows.hudWin.isFocused(), false);
+  assert.equal(current, typed);
   assert.deepEqual(calls, [
     ["active", "77"], ["handoff", "77", "27", "88", "14"],
-    ["handoff", "77", "27"], ["handoff", "77", "27", "21", "66"],
   ]);
+  windows.hudWin.focus();
+  assert.equal(await handoff(true), true);
+  assert.equal(windows.hudWin.isFocused(), false);
+  current = { hwnd: 21, pid: 66 };
   windows.hudWin.focus();
   ipcMain.emit("hud:release-focus", { sender });
   assert.equal(windows.hudWin.isFocused(), false);
-  assert.equal(calls.length, 4);
-});
+})
 
-test("a different owner, missing helper or overlapping focus transfer blocks review", async () => {
-  const expected = { hwnd: 21, pid: 66 };
+test("missing helper or a mismatched handoff cannot block submission", async () => {
   for (const current of [null, {}, { hwnd: 21, pid: 67 }, { hwnd: 22, pid: 66 }, { hwnd: 21, pid: 77 },
                          { hwnd: 21, pid: "66" }, new Error("missing helper")]) {
     let calls = 0;
     const { windows, ipcMain } = desktop(null, null, { focus: () => {
-      if (++calls === 1) return expected;
+      if (++calls === 1) return { hwnd: 88, pid: 14 };
       if (current instanceof Error) throw current;
       return current;
     } });
-    const event = { sender: windows.hudWin.webContents };
+    const sender = windows.hudWin.webContents;
+    windows.showAndFocusInput();
+    windows.hudWin.focus();
     const transfer = ipcMain["hud:yield-focus"];
     assert.equal(await transfer({ sender: {} }), false);
-    const first = transfer(event);
-    assert.equal(await transfer(event), false);
-    assert.ok(await first);
-    assert.equal(await transfer(event, true), false);
-    assert.equal(calls, 2);
+    const first = transfer({ sender });
+    assert.equal(await transfer({ sender }), false);
+    assert.equal(await first, true);
+    assert.equal(windows.hudWin.isFocused(), false);
+    assert.equal(await transfer({ sender }, true), true);
   }
-});
+})
 
-test("a failed fresh handoff cannot leave a prior target available to a new review", async () => {
+test("a failed handoff still allows submission and clears the recorded target", async () => {
   let calls = 0;
   const { windows, ipcMain } = desktop(null, null, { focus: () => ++calls === 1 ? { hwnd: 30, pid: 82 } : null });
-  const event = { sender: windows.hudWin.webContents };
-  assert.ok(await ipcMain["hud:yield-focus"](event));
-  assert.equal(await ipcMain["hud:yield-focus"](event), false);
-  assert.equal(await ipcMain["hud:yield-focus"](event, true), false);
+  const sender = windows.hudWin.webContents;
+  windows.showAndFocusInput();
+  windows.hudWin.focus();
+  assert.ok(await ipcMain["hud:yield-focus"]({ sender }));
+  assert.equal(windows.hudWin.isFocused(), false);
+  assert.equal(await ipcMain["hud:yield-focus"]({ sender }, true), true);
   assert.equal(calls, 2);
-});
+})
 
 test("packaged windows ignore an inherited Vite URL and serve the built UI", () => {
   const env = { VITE_DEV_SERVER_URL: "http://127.0.0.1:5173" };

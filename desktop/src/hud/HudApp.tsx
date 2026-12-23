@@ -275,7 +275,7 @@ export function HudApp() {
         setShowHistory(false);
         if (!await window.skydiveShell.yieldFocus(review)) {
           setExpanded(true);
-          setDispatchError("请先切换回目标窗口，再重试。");
+          setDispatchError("无法释放输入焦点，请再试一次。");
           return;
         }
       }
@@ -1508,10 +1508,12 @@ export function HudApp() {
               className="pill-input"
               value={input}
               onChange={(e) => {
-                if (!e.target.value && voiceDraft.current) {
-                  voiceDraft.current = false;
-                  draftQuestion.current = null;
-                  speech.current.releaseReview();
+                if (!e.target.value) {
+                  if (voiceDraft.current) {
+                    voiceDraft.current = false;
+                    draftQuestion.current = null;
+                    speech.current.releaseReview();
+                  }
                   setDispatchError("");
                 }
                 setInput(e.target.value);
