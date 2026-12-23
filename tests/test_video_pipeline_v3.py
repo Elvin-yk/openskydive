@@ -227,7 +227,12 @@ def test_quality_separates_moving_border_outside_and_edge_paint(tmp_path, monkey
         rows.append(row)
     del rows[-1]["meta"]["pixel"]  # old exports may have only norm1000 points
     (tmp_path / "train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-    cfg = PipelineConfig(video=tmp_path / "fake.mp4", out_dir=tmp_path)
+    # Isolate path/border evidence from the newer rect-edge-jump stability
+    # rule: the painted strip changes the coarse canvas bbox between frames.
+    cfg = PipelineConfig(
+        video=tmp_path / "fake.mp4", out_dir=tmp_path,
+        audit_rect_max_edge_shift=1.0,
+    )
     result = audit_dataset_quality(tmp_path, cfg)
     assert result["flags"] == {
         "moving": ["stroke_tracks_moving_canvas_border"],

@@ -282,7 +282,6 @@ BANNED_APPROVAL_TOKENS = (
     "candidate",
     "quarantine",
 )
-AD
 DEFAULT_POLICY = {
     "min_single_rows": 1,
     "min_three_action_rows": 1,
