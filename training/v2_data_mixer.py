@@ -90,10 +90,12 @@ from training.check_eval_isolation import (  # noqa: E402
     build_manifest,
     load_dataset,
     normalize_task_text,
+    pixel_identity,
     resolve_image_path,
     resolve_row_images,
     row_dependency_ids,
     row_image_refs,
+    task_hashes,
 )
 
 PROTOCOL_ID = "openskydive.model_output.v2"
@@ -214,8 +216,10 @@ class EvalIndex:
     """Strict four-dimension frozen-eval filter index (built before sampling)."""
 
     images: set[str] = field(default_factory=set)
+    pixels: set[str] = field(default_factory=set)
     ids: set[str] = field(default_factory=set)
     base_ids: set[str] = field(default_factory=set)
+    task_keys: set[str] = field(default_factory=set)
     texts: set[str] = field(default_factory=set)
     errors: list[str] = field(default_factory=list)
     missing_images: list[str] = field(default_factory=list)
@@ -547,6 +551,14 @@ class ImageInspector:
 
     def __init__(self) -> None:
         self._cache: dict[str, tuple[tuple[int, int] | None, str | None, str | None]] = {}
+        self._pixels: dict[str, str | None] = {}
+
+    def pixels(self, path: Path) -> str | None:
+        """Cache only digests for the current mix, never the decoded screens."""
+        key = os.path.normcase(os.path.abspath(str(path)))
+        if key not in self._pixels:
+            self._pixels[key] = pixel_identity(path)
+        return self._pixels[key]
 
     def inspect(self, path: Path) -> tuple[tuple[int, int] | None, str | None, str | None]:
         key = os.path.normcase(os.path.abspath(str(path)))
@@ -2936,8 +2948,10 @@ def build_eval_filter_index(eval_sets: Sequence[EvalSet]) -> EvalIndex:
             index.sets.append(entry)
             continue
         index.images.update(str(item) for item in manifest["images"])
+        index.pixels.update(manifest["pixels"])
         index.ids.update(str(item) for item in manifest["ids"])
         index.base_ids.update(str(item) for item in manifest["base_ids"])
+        index.task_keys.update(manifest["task_hashes"])
         index.texts.update(str(item) for item in manifest["texts"])
         missing = list(manifest["missing_images"])
         if missing:
@@ -2990,38 +3004,45 @@ def match_eval_filter(
     """Return blocking dimensions for a train row against the strict eval index."""
     if (
         not eval_index.images
+        and not eval_index.pixels
         and not eval_index.ids
         and not eval_index.base_ids
+        and not eval_index.task_keys
         and not eval_index.texts
     ):
         return []
     reasons: list[str] = []
     meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+
+    def matches_image(ref: Any, digest: str) -> bool:
+        if digest in eval_index.images:
+            return True
+        if not ref or not eval_index.pixels or not isinstance(ref, (str, os.PathLike)):
+            return False
+        path = Path(ref)
+        if not path.is_file():
+            return False  # Missing observations fail the separate media checks.
+        identity = inspector.pixels(path) if inspector is not None else pixel_identity(path)
+        return identity in eval_index.pixels
+
     image_sha = _row_image_sha(row, inspector)
-    if image_sha and image_sha in eval_index.images:
+    if matches_image(row.get("image"), image_sha):
         reasons.append("image")
-    elif any(_row_image_sha({"image": ref}, inspector) in eval_index.images for ref in meta.get("obs_images") or []):
-        reasons.append("image")
-    prev_sha = meta.get("prev_image_sha256")
-    if not prev_sha and row.get("prev_image"):
-        prev_path = Path(str(row.get("prev_image")))
-        if prev_path.is_file():
-            if inspector is not None:
-                _, digest, _ = inspector.inspect(prev_path)
-                prev_sha = digest
-            else:
-                prev_sha = hashlib.sha256(prev_path.read_bytes()).hexdigest()
-    if (
-        isinstance(prev_sha, str)
-        and prev_sha
-        and prev_sha != image_sha
-        and prev_sha in eval_index.images
-    ):
+    else:
+        other = {"image_path": row.get("image_path"), "images": row.get("images"), "meta": meta}
+        if any(matches_image(ref, _row_image_sha({"image": ref}, inspector))
+               for ref in row_image_refs(other) if ref != row.get("image")):
+            reasons.append("image")
+    prev_sha = _row_image_sha(row, inspector, field="prev_image")
+    prev_path = row.get("prev_image_path")
+    if ((prev_sha and prev_sha != image_sha and matches_image(row.get("prev_image"), prev_sha))
+            or (prev_path and matches_image(prev_path, _row_image_sha({"image": prev_path}, inspector)))):
         reasons.append("prev_image")
     variants = _row_id_variants(row)
     if any(value in eval_index.ids for value in variants):
         reasons.append("original_id")
-    if any(base_task_id(value) in eval_index.base_ids for value in variants):
+    if (any(base_task_id(value) in eval_index.base_ids for value in variants)
+            or not eval_index.task_keys.isdisjoint(task_hashes(row))):
         reasons.append("base_task_id")
     for value in (row.get("task"), row.get("instruction")):
         normalized = normalize_task_text(value)
@@ -3061,6 +3082,8 @@ def build_isolation_report(
     blocking_overlap_total = 0
     blocking_missing_total = 0
     overlap_dims = ("image", "id", "base_task_id", "task_text")
+    # Recheck file bytes for each set, but decode each train digest only once.
+    pixel_cache: dict[str, str | None] = {}
     for eval_set in eval_sets:
         base_entry: dict[str, Any] = {
             "path": eval_set.path_text,
@@ -3093,6 +3116,7 @@ def build_isolation_report(
                 eval_view,
                 resolve_eval_images=resolver,
                 ignore_task_text=False,
+                _pixel_cache=pixel_cache,
             )
         except Exception as exc:  # noqa: BLE001 - fail closed on audit errors
             base_entry["error"] = f"audit error: {exc}"

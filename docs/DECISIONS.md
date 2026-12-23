@@ -2239,6 +2239,37 @@ safety hold. The samples helped choose the heuristic. Keep real
 device validation separate. Revert the quiet detector to D163
 without changing settings, destinations or permissions.
 
+## D173 — 2026-12-23 — Compare decoded observations across training and evaluation
+
+**Evidence.** The single steps in the repository's synthetic UI and
+VideoCUA examples share nine screenshot files between the train and
+evaluation splits. Of 206 training steps, 13 matched the 66 evaluation
+steps by file bytes. After the desktop importer saved the same decoded
+observations as PNG, both the mixer and the standalone audit missed all
+13. Task texts and identifiers did not overlap in this comparison. A
+separate test kept a held-out task ID and changed both image and instruction.
+Generating a new desktop ID hid that match from the base-task check.
+
+**Decision.** Extend the image check in
+[D093](#d093--2026-12-22--carry-video-review-and-isolation-checks-through-v2-training)
+to include exact RGB pixels and dimensions after applying image orientation.
+Check all observations, including previous and intermediate frames, before
+mixing and during the independent release audit. Report one image overlap
+per affected row. Retain the original file hashes for inventory, review
+bindings and release verification. Keep desktop proposals separate from
+labelled drafts and require a populated external evaluation set when the
+desktop export has an empty evaluation file. Preserve the original base-task
+match across ID changes with digests, keeping raw source IDs out of the draft.
+
+**Trade-offs and rollback.** Decoding costs CPU time. Cache identities
+within a check. A similarity threshold could also exclude legitimate
+nearby steps, so resized images and lossy edits remain outside this test.
+Re-import older desktop drafts from the source manifests to recover task
+identity, then rebuild and check affected mixtures before release. Keep the
+last independently verified package for rollback. If the code is reverted,
+exclude recoded sources until an equivalent check has run. No desktop
+runtime, permission or action protocol changes are required.
+
 ## Decision template
 
 ```text

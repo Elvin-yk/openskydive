@@ -2,8 +2,9 @@
 
 Checks exact sample-level overlap on four dimensions:
 
-1. image SHA-256 (actual bytes) across all image fields (``image``,
-   ``image_path``, ``prev_image``, ``prev_image_path`` and multi-frame
+1. image SHA-256 (actual bytes or identical decoded RGB and size) across
+   all image fields (``image``, ``image_path``, ``prev_image``,
+   ``prev_image_path``, ``meta.obs_images`` and multi-frame
    ``images`` lists of strings or dicts with ``path`` / ``image`` /
    ``image_path`` / ``file``)
 2. record ``id``
@@ -43,6 +44,8 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from PIL import Image, ImageOps, UnidentifiedImageError
+
 _SUFFIX_RE = re.compile(r"(?:-chunk\d+|-s\d+|-[cl]\d{4,})+$", re.I)
 _IMAGE_REF_KEYS = ("image", "image_path", "prev_image", "prev_image_path")
 _IMAGE_ENTRY_KEYS = ("path", "image", "image_path", "file")
@@ -67,6 +70,19 @@ def file_sha256(path: Path) -> str | None:
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError:
+        return None
+
+
+def pixel_identity(path: Path) -> str | None:
+    """Match the importer's display orientation and RGB conversion, including geometry."""
+    try:
+        with Image.open(path) as image:
+            oriented = ImageOps.exif_transpose(image) if image.getexif().get(274, 1) != 1 else image
+            rgb = oriented if oriented.mode == "RGB" else oriented.convert("RGB")
+            return f"{rgb.width}x{rgb.height}:" + hashlib.sha256(rgb.tobytes()).hexdigest()
+    except UnidentifiedImageError:
+        # The byte-level checker also supports opaque assets. Keep their
+        # original digests distinct and do not assign a shared pixel identity.
         return None
 
 
@@ -110,6 +126,26 @@ def row_dependency_ids(row: Mapping[str, Any]) -> set[str]:
         if isinstance(meta.get(key), list):
             ids.update(str(value) for value in meta[key] if value)
     return ids
+
+
+def _base_ids(row: Mapping[str, Any]) -> set[str]:
+    ids = row_dependency_ids(row)
+    for field in ("id", "task_id", "source_id"):
+        if row.get(field) is not None:
+            ids.add(str(row[field]))
+    return {base_task_id(value) for value in ids if value}
+
+
+def task_hashes(row: Mapping[str, Any], *, base_ids: set[str] | None = None) -> set[str]:
+    """Compare source task identities even after an importer replaces the IDs."""
+    if base_ids is None:
+        base_ids = _base_ids(row)
+    values = {hashlib.sha256(value.encode()).hexdigest() for value in base_ids if value}
+    meta = row.get("meta")
+    if isinstance(meta, Mapping) and isinstance(meta.get("source_task_hashes"), list):
+        values.update(v for v in meta["source_task_hashes"]
+                      if isinstance(v, str) and re.fullmatch("[a-f0-9]{64}", v))
+    return values
 
 
 def row_image_refs(row: Mapping[str, Any]) -> list[str]:
@@ -267,22 +303,15 @@ def _iter_row_features(
     *,
     resolve_image: Callable[[Mapping[str, Any]], Any] | None = None,
     resolve_images: Callable[[Mapping[str, Any]], Any] | None = None,
-    digest_cache: dict[str, str | None] | None = None,
+    digest_cache: dict[str, tuple[str | None, str | None]] | None = None,
+    pixel_cache: dict[str, str | None] | None = None,
 ) -> Iterable[dict[str, Any]]:
     cache = digest_cache if digest_cache is not None else {}
+    decoded = pixel_cache if pixel_cache is not None else {}
     for index, row in enumerate(rows):
         rid_raw = row.get("id")
         rid = str(rid_raw) if rid_raw is not None else ""
-        base_ids: set[str] = set()
-        if rid:
-            base_ids.add(base_task_id(rid))
-        if row.get("task_id") is not None:
-            task_id = str(row.get("task_id"))
-            if task_id:
-                base_ids.add(base_task_id(task_id))
-        base_ids.update(base_task_id(value) for value in row_dependency_ids(row))
-        if row.get("source_id"):
-            base_ids.add(base_task_id(row["source_id"]))
+        base_ids = _base_ids(row)
         text = _row_task_text(row)
 
         raw_refs = row_image_refs(row)
@@ -296,6 +325,7 @@ def _iter_row_features(
         result_is_none = result is None
         entries = _normalize_resolver_result(result)
         digests: list[str] = []
+        pixels: list[str] = []
         missing: list[str] = []
         image_references = 0
 
@@ -325,19 +355,29 @@ def _iter_row_features(
                     missing.append("<invalid image path>")
                     continue
                 if key not in cache:
-                    cache[key] = file_sha256(entry)
-                digest = cache[key]
+                    digest = file_sha256(entry)
+                    try:
+                        if digest and digest not in decoded:
+                            decoded[digest] = pixel_identity(entry)
+                        cache[key] = digest, decoded.get(digest) if digest else None
+                    except (OSError, ValueError, Image.DecompressionBombError):
+                        cache[key] = None, None
+                digest, pixel_key = cache[key]
                 if digest is None:
                     missing.append(key)
                 else:
                     digests.append(digest)
+                    if pixel_key:
+                        pixels.append(pixel_key)
 
         yield {
             "index": index,
             "id": rid,
             "base_ids": base_ids,
+            "task_hashes": task_hashes(row, base_ids=base_ids),
             "text": text,
             "digests": digests,
+            "pixels": pixels,
             "missing": missing,
             "image_references": image_references,
         }
@@ -348,11 +388,13 @@ def build_manifest(
     *,
     resolve_image: Callable[[Mapping[str, Any]], Any] | None = None,
     resolve_images: Callable[[Mapping[str, Any]], Any] | None = None,
-    _digest_cache: dict[str, str | None] | None = None,
+    _digest_cache: dict[str, tuple[str | None, str | None]] | None = None,
 ) -> dict[str, Any]:
     images: set[str] = set()
+    pixels: set[str] = set()
     ids: set[str] = set()
     base_ids: set[str] = set()
+    task_keys: set[str] = set()
     texts: set[str] = set()
     missing: list[str] = []
     missing_references = 0
@@ -369,9 +411,11 @@ def build_manifest(
         if row_features["id"]:
             ids.add(row_features["id"])
         base_ids.update(row_features["base_ids"])
+        task_keys.update(row_features["task_hashes"])
         if row_features["text"]:
             texts.add(row_features["text"])
         images.update(row_features["digests"])
+        pixels.update(row_features["pixels"])
         hashed_instances += len(row_features["digests"])
         missing.extend(row_features["missing"])
         missing_references += len(row_features["missing"])
@@ -379,8 +423,10 @@ def build_manifest(
     missing_unique = sorted(set(missing))
     return {
         "images": images,
+        "pixels": pixels,
         "ids": ids,
         "base_ids": base_ids,
+        "task_hashes": task_keys,
         "texts": texts,
         "missing_images": missing_unique,
         "missing_image_references": missing_references,
@@ -405,6 +451,7 @@ def audit_isolation(
     resolve_images: Callable[[Mapping[str, Any]], Any] | None = None,
     resolve_eval_images: Callable[[Mapping[str, Any]], Any] | None = None,
     ignore_task_text: bool = False,
+    _pixel_cache: dict[str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Return overlap counts and offending ids; ``ok`` requires zero leaks.
 
@@ -415,7 +462,7 @@ def audit_isolation(
     """
     train_list = list(train_rows)
     eval_list = list(eval_rows)
-    digest_cache: dict[str, str | None] = {}
+    digest_cache: dict[str, tuple[str | None, str | None]] = {}
 
     eval_image_resolver = (
         resolve_eval_image if resolve_eval_image is not None else resolve_image
@@ -444,6 +491,7 @@ def audit_isolation(
         resolve_image=resolve_image,
         resolve_images=resolve_images,
         digest_cache=digest_cache,
+        pixel_cache=_pixel_cache,
     ):
         rid = row_features["id"]
         row_label = rid or f"row {row_features['index']}"
@@ -466,14 +514,17 @@ def audit_isolation(
             for base_id in row_features["base_ids"]
             if base_id in eval_manifest["base_ids"]
         )
-        if matching_base_ids:
+        if matching_base_ids or not eval_manifest["task_hashes"].isdisjoint(row_features["task_hashes"]):
             counts["base_task_id"] += 1
-            offending["base_task_id"].append(rid or matching_base_ids[0])
+            offending["base_task_id"].append(rid or (matching_base_ids[0] if matching_base_ids else row_label))
         text = row_features["text"]
         if text and text in eval_manifest["texts"]:
             counts["task_text"] += 1
             offending["task_text"].append(row_label)
-        if any(digest in eval_manifest["images"] for digest in row_features["digests"]):
+        if (
+            not eval_manifest["images"].isdisjoint(row_features["digests"])
+            or not eval_manifest["pixels"].isdisjoint(row_features["pixels"])
+        ):
             counts["image"] += 1
             offending["image"].append(row_label)
 

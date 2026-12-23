@@ -2373,6 +2373,7 @@ class ReleaseVerifier:
             self.log.add("frozen_evals_missing", "spec.frozen_evals must list every frozen evaluation set")
             return
         seen_ids: set[str] = set()
+        pixel_cache: dict[str, str | None] = {}
         for idx, entry in enumerate(raw):
             if not isinstance(entry, Mapping):
                 self.log.add("frozen_eval_entry_invalid", "frozen_evals entry must be an object", example=str(idx))
@@ -2454,6 +2455,7 @@ class ReleaseVerifier:
                     resolve_images=self._train_image_paths,
                     resolve_eval_images=resolver,
                     ignore_task_text=False,
+                    _pixel_cache=pixel_cache,
                 )
             except Exception as exc:
                 self.log.add("frozen_eval_audit_failed", f"isolation audit failed for {eid}: {exc}", example=eid)
@@ -3716,23 +3718,17 @@ def verify_release_manifest(
 
 
 # ------------------------------------------------------------ mock fixture
-_MOCK_PNG_BASE64 = (
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/"
-    "p9sAAAAASUVORK5CYII="
-)
-
-
 def _write_jsonl(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
     lines = [json.dumps(dict(r), ensure_ascii=False, sort_keys=True) for r in rows]
     path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
 
 
 def _write_mock_image(path: Path, index: int) -> str:
-    import base64
+    from PIL import Image
 
-    data = base64.b64decode(_MOCK_PNG_BASE64) + f"\nfixture-image-{index}\n".encode("ascii")
-    path.write_bytes(data)
-    return _file_bytes_sha256(data)
+    # Each fixture needs distinct visible pixels even if re-encoded.
+    Image.new("RGB", (1, 1), (index, 0, 0)).save(path)
+    return file_sha256(path)
 
 
 def _mock_action(x: int, y: int) -> dict[str, Any]:

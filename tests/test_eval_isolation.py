@@ -3,6 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from PIL import Image, ImageOps
+
+from training import v2_data_mixer as mixer
 from training.check_eval_isolation import (
     audit_isolation,
     base_task_id,
@@ -34,6 +37,55 @@ def test_empty_eval_and_chunk_dependencies_are_blocking(tmp_path):
     report = audit_isolation(train, held)
     assert not report["ok"]
     assert report["overlap_counts"]["image"] == report["overlap_counts"]["base_task_id"] == 1
+
+
+def test_imported_pixels_are_isolated_across_formats_and_all_observations(tmp_path):
+    original, imported, other = [tmp_path / name for name in ("held.jpg", "new.png", "other.png")]
+    source = Image.new("RGB", (16, 8), "green")
+    source.putpixel((0, 0), (255, 0, 0))
+    exif = source.getexif()
+    exif[274] = 6
+    source.save(original, exif=exif)
+    with Image.open(original) as image:
+        observed = ImageOps.exif_transpose(image).convert("RGB")
+    assert observed.size == (8, 16)
+    observed.save(imported)
+    observed.putpixel((0, 0), (255, 255, 255))
+    observed.save(other)
+    held = [{"id": "held", "image": str(original)}]
+    index = mixer.build_eval_filter_index([
+        mixer.EvalSet("held", "frozen_eval", held, [tmp_path], tmp_path / "eval.jsonl")
+    ])
+    inspector = mixer.ImageInspector()
+    clean = {"id": "fresh", "image": str(other)}
+    assert audit_isolation([clean], held)["ok"]
+    assert not mixer.match_eval_filter(clean, index, inspector)
+    for fields, reason in [
+        ({"image": str(imported)}, "image"),
+        ({"prev_image": str(imported)}, "prev_image"),
+        ({"prev_image_path": str(imported)}, "prev_image"),
+        ({"images": [{"path": str(imported)}]}, "image"),
+        ({"meta": {"obs_images": [str(other), str(imported)]}}, "image"),
+        ({"image": str(original), "meta": {"obs_images": [str(imported)]}}, "image"),
+    ]:
+        row = {**clean, **fields}
+        assert mixer.match_eval_filter(row, index, inspector) == [reason]
+        report = audit_isolation([row], held)
+        assert not report["ok"]
+        assert report["overlap_counts"] == dict(image=1, id=0, base_task_id=0, task_text=0)
+        assert report["overlap_ids"]["image"] == ["fresh"]
+
+
+def test_pixel_cache_preserves_shape_and_rechecks_bytes_across_eval_sets(tmp_path):
+    train, held = tmp_path / "train.png", tmp_path / "held.png"
+    Image.new("RGB", (3, 4), "orange").save(train)
+    Image.new("RGB", (4, 3), "orange").save(held)
+    cache = {}
+    args = [{"image": train}], [{"image": held}]
+    assert audit_isolation(*args, _pixel_cache=cache)["ok"]
+    Image.new("RGB", (4, 3), "orange").save(train, compress_level=0)
+    assert train.read_bytes() != held.read_bytes()
+    assert not audit_isolation(*args, _pixel_cache=cache)["ok"]
 
 
 def test_audit_isolation_detects_all_four_leak_dimensions(tmp_path: Path):
