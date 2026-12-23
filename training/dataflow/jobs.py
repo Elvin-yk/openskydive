@@ -17,7 +17,7 @@ FIELDS = {"id", "task", "episode", "source", "domain", "format", "space", "size"
           "platform", "offset_s", "before_s", "after_s", "min_fps", "actions", "history", "desktop"}
 DESKTOP_FIELDS = {"task_id", "step", "lang", "category", "category_source", "action_source",
                   "operator", "source_sha256", "media_kind", "obs_timestamp_s", "timestamp_s",
-                  "obs_frame_index", "history_ids", "review_decision", "source_task_hashes"}
+                  "obs_frame_index", "history_ids", "review_decision", "source_task_hashes", "timestamp_source"}
 
 
 def read(path):

@@ -603,6 +603,9 @@ model. Intermediate frames remain local for isolation checks. The
 [direct mixer](DECISIONS.md#d175--2026-12-23--keep-desktop-episodes-together-during-direct-mixing)
 also excludes the whole source episode if any recorded desktop step
 overlaps a holdout or loses its required evidence.
+For screen-only video, [optional manual labelling](DECISIONS.md#d176--2026-12-23--offer-bounded-manual-labelling-for-unresolved-screen-changes)
+retains a limited number of unresolved changes in the private review queue.
+Each starts with an empty action and needs an explicit label.
 The runtime has no dependency on this importer.
 
 [D076](DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) defines how to label individual desktop actions for Windows. Pair each instruction and pre-action observation with the demonstrated action. For first-party models, construct the required three-action prediction windows from consecutive steps in the same trajectory, respecting the [model output protocol](protocols/model-output-v1.md). A short or terminal sequence can end early. The controller checks each proposal against the current observation, task revision and permissions, then observes again after input.

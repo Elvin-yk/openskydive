@@ -41,6 +41,7 @@ class Options:
     ocr: str = "auto"
     fps: float = 5.
     label_space: str | None = None
+    review_missed: int = 0
 
 
 def _json(value: object) -> str:
@@ -109,6 +110,7 @@ class Pipeline:
         self.last = None
         self.header = None
         self.seen = set()
+        self.unresolved = set()
 
     def emit(self, name: str, record: dict) -> None:
         self.streams[name].write(_json(record) + "\n")
@@ -228,11 +230,16 @@ class Pipeline:
                 mask = self.mask(*(f.rgb for f in frames), reuse=True)
                 proposal = propose_change(frames, mask, category, cfg)
                 if proposal.action is None:
-                    self.stats["skipped_windows"][proposal.operator] += 1
-                    self.emit("skipped", {"source_sha256": item.source, "category": category,
-                                          "obs_timestamp_s": obs.seconds, "timestamp_s": item.future[0].seconds,
-                                          "reason": proposal.operator})
-                    return
+                    if (not proposal.can_request_label or len(self.unresolved) >= self.options.review_missed
+                            or obs.filename in self.unresolved):
+                        self.stats["skipped_windows"][proposal.operator] += 1
+                        self.emit("skipped", {"source_sha256": item.source, "category": category,
+                                              "obs_timestamp_s": obs.seconds, "timestamp_s": item.future[0].seconds,
+                                              "reason": proposal.operator})
+                        return
+                    self.unresolved.add(obs.filename)
+                    self.stats["counts"]["unresolved_windows"] += 1
+                    meta["timestamp_source"] = "visual_window"
                 meta["timestamp_s"] = item.future[0].seconds
             else:
                 proposal = ground(obs.rgb, words, task)
@@ -355,6 +362,8 @@ def run(options: Options) -> dict:
     src, out = options.input.resolve(), options.out.resolve()
     if not math.isfinite(options.fps) or not 0 < options.fps <= 60:
         raise ValueError("fps must be in (0, 60]")
+    if type(options.review_missed) is not int or options.review_missed < 0:
+        raise ValueError("review-missed must be a non-negative integer")
     if not re.fullmatch(r"auto|cpu|cuda(?::[0-9]+)?", options.device):
         raise ValueError("device must be auto, cpu or cuda[:index]")
     if options.events and (src.is_dir() or src.suffix.lower() == ".jsonl"):
@@ -386,6 +395,7 @@ def run(options: Options) -> dict:
                     continue
                 visited.add(source)
                 pipeline.header = pipeline.last = None
+                pipeline.unresolved.clear()
                 cfg = PipelineConfig(video=path, out_dir=stage)
                 name = path.stem if src.is_file() else str(path.relative_to(src).with_suffix(""))
                 for item in read(path, source, options.events, options.fps):
@@ -421,6 +431,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", default="auto", help="Change masks and optional OCR: auto, cpu, cuda or cuda:N")
     parser.add_argument("--ocr", choices=("auto", "off", "rapidocr"), default="auto")
     parser.add_argument("--fps", type=float, default=5., help="Unlabelled video samples per second")
+    parser.add_argument("--review-missed", type=int, default=0, metavar="N",
+                        help="Keep up to N additional unresolved UI changes per video for manual labels")
     try:
         result = run(Options(**vars(parser.parse_args(argv))))
     except (ValueError, OSError, RuntimeError, cv2.error) as exc:

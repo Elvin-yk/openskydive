@@ -2325,6 +2325,29 @@ more labels while retaining its dependent history. Rebuild affected drafts
 from the original recordings and keep the last verified package for rollback.
 If direct filtering is reverted, use the coordinator for these sources.
 
+## D176 — 2026-12-23 — Offer bounded manual labelling for unresolved screen changes
+
+**Evidence.** A two-second synthetic browser search with four logged inputs
+yielded four correct draft actions with the log. Without the log or a visible
+pointer, five of eight sampled windows showed changes that could not establish
+an action. One of the five consisted of small compression artifacts. The other
+four included a focus change, text appearing, a results update and navigation.
+
+**Decision.** An optional per-video limit can retain ambiguous local changes
+in the existing private review queue. Require a persistent component at least
+as large as the existing control detector's minimum. Keep static frames,
+unverified motion, drawing windows and rejected canvas regions out of this
+queue. Save no inferred action. A reviewer must supply an explicit, valid
+action and instruction before a single-action draft can be produced.
+Record the observation window separately from logged event times. The normal
+review and release checks still apply.
+
+**Trade-offs and rollback.** A visual change alone cannot establish the
+gesture, text or keys used. Avoid guessing these from the difference mask.
+Use original input logs when available. The optional queue costs local storage
+and manual inspection time. Set the limit to zero or omit it to revert to the
+original behavior. No change to action semantics or automatic admission.
+
 ## Decision template
 
 ```text

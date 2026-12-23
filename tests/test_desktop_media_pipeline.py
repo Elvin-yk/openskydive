@@ -351,6 +351,67 @@ def test_profiles_and_negative_controls(tmp_path):
     assert _proposal(tmp_path, "drawing", a, b).operator == "outside_canvas"
 
 
+def test_unresolved_video_needs_a_real_label_and_respects_per_file_limit(tmp_path):
+    clips = tmp_path / "clips"
+    clips.mkdir()
+    for i in range(2):
+        a = _screen()
+        b = a.copy()
+        b[60:94, 90:155] = 10 + 30 * i
+        b[60:94, 340:405] = 10 + 30 * i
+        c = b.copy()
+        c[175:212, 90:155] = 20
+        c[175:212, 340:405] = 20
+        _movie(clips / f"browser{i}.avi", [a] * 3 + [b] * 3 + [c] * 3)
+    default = _run(clips, tmp_path / "default")
+    assert default["counts"]["review"] == 0
+    assert default["skipped_windows"]["competing_targets"] == 4
+    out = tmp_path / "review"
+    report = _run(clips, out, review_missed=1, instruction="Search")
+    assert report["review_actions"] == {"needs_label": 2}
+    assert report["counts"]["unresolved_windows"] == 2
+    assert report["skipped_windows"]["competing_targets"] == 2
+    assert report["counts"]["windows"] == report["counts"]["skipped"] + 2
+    assert not _rows(out)
+    pending = _rows(out, "review")
+    assert len({r["meta"]["source_sha256"] for r in pending}) == 2
+    assert all(r["pending_review"] and r["action"] is None and len(r["verification_images"]) == 2
+               and r["meta"]["timestamp_source"] == "visual_window" for r in pending)
+    assert "Add label" in (out / "review.html").read_text(encoding="utf8")
+    source = out / "review.jsonl"
+    decision = dict(id=pending[0]["id"], decision="approve")
+    path = _jsonl(tmp_path / "decision.jsonl", decision)
+    with pytest.raises(ValueError, match="instruction and valid action"):
+        _run(source, tmp_path / "unverified", decisions=path)
+    _jsonl(path, dict(decision, decision="correct", action=dict(type="key", keys="enter")))
+    result = _run(source, tmp_path / "labelled", decisions=path)
+    assert result["counts"]["deferred"] == 1
+    assert result["review_decisions"] == {"competing_targets": {"added_label": 1}}
+    sample, = _rows(tmp_path / "labelled")
+    assert sample["target"]["action"] == {"type": "key", "keys": "enter"}
+    assert sample["meta"]["action_source"] == "manual_review"
+    assert not sample["history"] and "verification_images" not in sample
+    assert len(list((tmp_path / "labelled/images").iterdir())) == 1
+    with pytest.raises(ValueError, match="non-negative"):
+        _run(clips, tmp_path / "invalid", review_missed=-1)
+
+
+def test_manual_label_queue_excludes_noise_motion_and_outside_canvas(tmp_path):
+    a = _screen()
+    tiny = a.copy()
+    tiny[120:123, 220:225] = 1
+    tiny[170:173, 250:255] = 1
+    for b in (a, tiny, 255 - a):
+        p = _proposal(tmp_path, "daily", a, b)
+        assert p.action is None and not p.can_request_label
+    a[:] = 52
+    a[40:335, 50:550] = 250
+    b = a.copy()
+    b[110:188, 575:600] = 200
+    p = _proposal(tmp_path, "drawing", a, b)
+    assert p.operator == "outside_canvas" and not p.can_request_label
+
+
 def test_review_ids_bind_corrections_to_original_evidence(tmp_path):
     before = _screen()
     before[140:188, 200:350] = 130

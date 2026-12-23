@@ -187,6 +187,7 @@ class Proposal:
     action: dict | None = None
     task: str = ""
     box: Box | None = None
+    can_request_label: bool = False
 
 
 def _center(box: Box) -> tuple[int, int]:
@@ -587,8 +588,10 @@ def propose_change(
     _, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
     parts = sorted(stats[1:], key=lambda r: r[4], reverse=True)
     x, y, bw, bh, area = map(int, parts[0])
+    # A visible component can warrant manual inspection without implying a click.
+    visible = area >= 48 and min(bw, bh) >= 8
     if len(parts) > 1 and parts[1][4] >= area * .45:
-        return Proposal("competing_targets")
+        return Proposal("competing_targets", can_request_label=visible)
     box = (x, y, bw, bh)
     fill = area / (bw * bh)
     if category == "os" and 24 <= bw <= .25 * w and 24 <= bh <= .35 * h and .6 <= bw / bh <= 1.7:
@@ -600,15 +603,15 @@ def propose_change(
         prior = cv2.cvtColor(before[y:y+bh, x:x+bw], cv2.COLOR_RGB2GRAY)
         if min(edge.mean() for edge in sides) > .75 and region[inner].mean() < .2 and prior[inner].std() > 12:
             return _click("icon_highlight", box)
-    if area < 48 or min(bw, bh) < 8 or bw > .40 * w or bh > .27 * h:
-        return Proposal("no_local_target")
+    if not visible or bw > .40 * w or bh > .27 * h:
+        return Proposal("no_local_target", can_request_label=visible)
     if category == "office" and fill < .58:
         # A selection outline must cover all four edges of a cell.
         edges = mask[y:y + bh, x:x + bw]
         if min(edges[0].mean(), edges[-1].mean(), edges[:, 0].mean(), edges[:, -1].mean()) > .65:
             return _click("cell_selection", box)
     if fill < .55:
-        return Proposal("irregular_change")
+        return Proposal("irregular_change", can_request_label=True)
     for b in controls(before):
         if _contains(b, _center(box)) and .5 <= bw * bh / (b[2] * b[3]) <= 1.6:
             return _click("control_state", b)
@@ -617,4 +620,4 @@ def propose_change(
         return _click("icon_selection", box)
     if category == "browser" and fill > .70 and bw >= 2 * bh and y >= .12 * h:
         return _click("page_highlight", box)
-    return Proposal("no_control_evidence")
+    return Proposal("no_control_evidence", can_request_label=True)

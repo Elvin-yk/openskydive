@@ -79,6 +79,30 @@ unverified movement are counted separately. A window is not an input event.
 The importer makes single-action drafts and never infers typed text or hotkeys
 from changed pixels. Use event labels for exact input semantics.
 
+If there is no log, optionally keep a limited number of unresolved changes
+per recording for a human to label. The default is zero.
+
+```shell
+python -m training.video_pipeline --input session.mp4 --review-missed 12 --out manual
+```
+
+This adds up to 12 distinct earlier observations in recording order.
+The limit applies only to extra manual labels. Existing proposals keep their
+normal review path. A persistent component must meet the same minimum area
+and dimensions as a visible control. Drawing windows, motion-only failures
+and static windows stay out of this queue. The report counts these extra
+windows in `counts.unresolved_windows` and blank actions in
+`review_actions.needs_label`. For these records `meta.timestamp_source` is
+`visual_window`. The first changed frame marks the end of an observation
+interval. It does not establish an exact event time.
+
+Open `manual/review.html`. Choose a point action and click the observation,
+enter confirmed text with **Type text**, or enter a single key or chord
+with **Key or shortcut**. Check the JSON before choosing **Add label**.
+You can reject the example or leave it pending. An empty action
+cannot be approved. Export decisions and reuse the original `review.jsonl`
+as described above. These manual video labels remain single actions.
+
 ### Supplying actions
 
 `--events` takes one JSON object per line for a single media file. Video
