@@ -93,13 +93,16 @@ def _record(name):
     assert not report["physical_microphone"] and not report["dirty"] and report["level"] == "E0"
     assert report["sample_rate"] == 3 * report["reference_rate"] == 48000
     assert report["runtime"] == "virtual" and report["recognizer"] == "no speech events"
+    stress = name.startswith("offsets-")
+    assert report.get("stress", False) == stress
+    positives = len(PHRASES) * (len(OFFSETS) + 1 if stress else len(GAINS))
+    negatives = len(background_controls()) * len(OFFSETS) if stress else len(controls())
     results = {}
     for group in report["groups"]:
         rows = group["trials"]
         summary = group["summary"]
         assert summary == summarize(rows)
-        assert summary["speech"] == len(PHRASES) * len(GAINS)
-        assert summary["controls"] == len(controls())
+        assert summary["speech"] == positives and summary["controls"] == negatives
         assert summary["late_proposals"] == len(rows) and not summary["extra_input"]
         for r in rows:
             assert r["pcm_matches"] and "text" not in r
@@ -112,7 +115,7 @@ def _record(name):
             else:
                 assert r["callback_to_ack_ms"] is r["send_to_ack_ms"] is r["signal_to_callback_ms"] is None
             results[group["transport"], r["case"], r["gain"]] = r
-    assert len(results) == 2 * (len(PHRASES) * len(GAINS) + len(controls()))
+    assert len(results) == 2 * (positives + negatives)
     return results
 
 
@@ -121,6 +124,20 @@ def test_short_utterance_baseline_keeps_every_miss():
     for route in ("direct", "gateway"):
         assert [sum(rows[route, key, gain]["detected"] for key in PHRASES) for gain in GAINS] == [16, 13, 0]
         assert not any(rows[route, key, None]["detected"] for key in controls())
+
+
+def test_recorded_offset_baseline_keeps_misses_and_false_interruptions():
+    rows = _record("offsets-before")
+    for route in ("direct", "gateway"):
+        trials = [r for (transport, *_), r in rows.items() if transport == route]
+        assert sum(r["detected"] for r in trials if r["gain"] == .1) == 62
+        assert sum(r["detected"] for r in trials if r["gain"] is None) == 9
+        for key in PHRASES:
+            origin = rows[route, key + "-0", .1]["reference_sample"]
+            for offset in OFFSETS:
+                assert rows[route, f"{key}-{offset}", .1]["reference_sample"] == origin + offset
+            assert rows[route, key + "-room", .1]["reference_sample"] == origin
+
 
 def test_recorded_quiet_interruptions_match_inputs_and_preserve_the_remaining_misses():
     old, new = _record("base"), _record("adaptive")

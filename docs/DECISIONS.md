@@ -1969,6 +1969,8 @@ entry available when interruption timing is uncertain.
 
 ## D163 — 2026-12-23 — Detect quieter interruptions without opening a recording
 
+The waveform checks in [D172](#d172--2026-12-23--check-waveform-shape-for-quiet-cancellation) refine this local detector.
+
 **Evidence.** At 4b571a3 each A route missed 19 of 48 synthetic
 interjections in the [onset baseline](../benchmarks/2026-12-23-onset-base.json).
 Neither detected any of the 16 phrases attenuated by 20 dB. Cancellation
@@ -2205,6 +2207,37 @@ with the [offline replay](EVALUATION.md#offline-mandarin-command-and-interruptio
 Remove the explicit language hint to use automatic language detection
 or revert the prompt selection to restore the previous Mandarin
 behavior. No configuration migration is needed.
+
+## D172 — 2026-12-23 — Check waveform shape for quiet cancellation
+
+**Evidence.** The [offset replay](../benchmarks/2026-12-23-onset-offsets-before.json)
+at `80d3683` missed 18 of 80 quiet interjections and cancelled on
+9 of 24 background sounds on each A route. Moving a steady sound
+across block boundaries was enough to create the required level
+change. A lower energy floor alone produced more false detections
+in offline analysis. A 16 kHz callback also spans longer than the
+120 ms minimum, leaving only one level to compare.
+
+**Decision.** Amend [D163](#d163--2026-12-23--detect-quieter-interruptions-without-opening-a-recording)
+only for local cancellation of an active A request. Preserve at least
+120 ms of activity, 10 dB over recent background and a 3 dB level
+change. Require multiple blocks with a peak-to-RMS ratio consistent
+with varying sound. For levels below the previous floor, down to
+−60 dBFS, also require a periodic component and variation in the
+ratio of sample differences to signal level. Use shorter analysis
+windows when the audio callback is longer than 60 ms. Keep only
+summary statistics between callbacks. Do not send more audio,
+start an idle task, accept a confirmation or change regular speech
+onset, recording, B or the executor.
+
+**Alternatives, checks and rollback.** A second recognition service
+would introduce latency, another recipient and a new dependency.
+This heuristic can miss unvoiced speech or respond to music.
+Replay the same voices at all gains and offsets, include non-speech
+and verify that prior detections, session ownership and review
+safety hold. The samples helped choose the heuristic. Keep real
+device validation separate. Revert the quiet detector to D163
+without changing settings, destinations or permissions.
 
 ## Decision template
 
