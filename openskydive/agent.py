@@ -3631,6 +3631,7 @@ class AgentEngine:
                     "describe": action.describe(),
                     "ok": False,
                     "detail": detail,
+                    "cause": "loop_guard",
                 }
             )
             await self._report_gateway_result(
@@ -3639,6 +3640,7 @@ class AgentEngine:
                 ok=False,
                 detail=detail,
                 denied=True,
+                blocked=True,
             )
             await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
             await self._emit(
@@ -3656,7 +3658,15 @@ class AgentEngine:
                     "message": plan.message,
                 },
             )
-            return "replan"
+            # A fresh observation cannot help when the model keeps proposing the
+            # same no-op action; stop instead of emitting endless denied actions.
+            message = (
+                "Repeated identical action blocked because the previous action left the screen unchanged. "
+                "Stopped to prevent a loop."
+            )
+            self.stop_reason = "loop_guard"
+            await self._emit("error", {"code": "loop_guard", "message": message})
+            return "error"
 
         if action.type == "done":
             summary = action.text or plan.message or "Task complete."
@@ -4097,6 +4107,30 @@ class AgentEngine:
                     if outcome := await retry_control("changed", cause=change_reason,
                                                       reconfirm=verdict.decision == "confirm"):
                         return outcome
+                if live and change_reason == "pixels_changed":
+                    # Continuous frames keep arriving while the model is inferring.
+                    # A transient repaint under the pointer is not a failed task:
+                    # drop this proposal and let the live loop observe again.
+                    retries = 0
+                    for item in reversed(session.history):
+                        if item.get("kind") == "denied" and item.get("cause") == "pixels_changed":
+                            retries += 1
+                        else:
+                            break
+                    if retries < 2:
+                        detail = "The area under the pointer changed before dispatch. No input sent; observing again."
+                        session.history.append({
+                            "step": step_no, "kind": "denied", "ok": False,
+                            "detail": detail, "cause": "pixels_changed",
+                        })
+                        await self._report_gateway_result(
+                            gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                            ok=False, denied=True, blocked=True, detail=detail,
+                        )
+                        await self._emit("reobserve", {
+                            "reason": "pixels_changed", "step": step_no, "obs_seq": turn.obs_seq,
+                        })
+                        return "replan"
                 detail = {
                     "pixels_changed": "The area under the pointer changed before dispatch.",
                     "capture_failed": "The target could not be captured again before dispatch.",
