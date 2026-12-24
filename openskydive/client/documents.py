@@ -41,8 +41,7 @@ def capture_block_reason(title: str, owned: bool | None, keywords: str, *, local
         return "client_caption"
     # A foreground orb is an input concern. It contains no destination for
     # an annotation and must not veto a local read-only observation.
-    if not local_read_only and (owned or (owned is None and "openskydive" in name)
-                                or name.strip() in {"openskydive hud", "openskydive overlay"}):
+    if not local_read_only and (owned or name.strip() in {"openskydive hud", "openskydive overlay"}):
         return "client_window"
     return ""
 

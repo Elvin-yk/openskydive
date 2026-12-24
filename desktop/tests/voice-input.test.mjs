@@ -87,7 +87,7 @@ test("a split correction cannot start a second task or replace an edited draft",
     }
     const second = capture.finish();
     assert.equal(speechDisposition(second, idle), "draft"); // Still uploading the first recording.
-    assert.equal(speechDisposition(second, idle, true), "keep");
+    assert.equal(speechDisposition(second, idle, true), "draft"); // No "keep" lockout when a draft exists.
     capture.releaseReview();
     assert.equal(speechDisposition(second, idle), "draft");
     capture.begin(idle, "local");
@@ -106,7 +106,7 @@ test("a value split from the preceding Notepad command stays a draft through eit
     if (when === "after") capture.requireReview(idle.session_id);
     const value = capture.finish();
     assert.equal(speechDisposition(value, idle), "draft");
-    assert.equal(speechDisposition(value, idle, true), "keep");
+    assert.equal(speechDisposition(value, idle, true), "draft");
     const fresh = { ...idle, session_id: "new" };
     assert.equal(speechDisposition(value, fresh), "discard");
     capture.begin(fresh, "local");
@@ -134,7 +134,7 @@ test("an overlapping upload holds the newer recording even without a previous ta
     assert.equal(speechDisposition(first, current), "send");
     const second = capture.finish();
     assert.equal(speechDisposition(second, current), "draft");
-    assert.equal(speechDisposition(second, current, true), "keep");
+    assert.equal(speechDisposition(second, current, true), "draft");
     assert.equal(speechDisposition(second, { ...current, session_id: "other" }), "discard");
     capture.begin(current, "local");
     assert.equal(speechDisposition(capture.finish(), current), "send");
@@ -412,19 +412,14 @@ test("denied actions and edit limits never imply an input or echo a proposal", (
   assert.match(timeline.at(-1).text, /至少需要两步.*尚未移动光标/);
 });
 
-test("the Notepad draft choice requires a live marked destination error and valid offsets", () => {
+test("the Notepad draft quick-rewrite flag is removed from error notices", () => {
   const timeline = [];
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
     onTimeline: item => timeline.push(item), onOverlay: () => {},
   });
   const data = { code: "dictation_destination", cause: "review_notepad", spoken_draft: true, edit_range: [3, 7] };
-  for (const session_id of ["current", undefined]) {
-    for (const change of [{}, { spoken_draft: "true" }, { cause: "" }, { code: "dictation_ambiguous" },
-      { code: "entry_mismatch" }, { edit_range: [3, 3] }, { edit_range: [-1, 1] }, { edit_range: [1, 1.5] }]) {
-      client.handleMessage({ type: "event", event: { type: "error", session_id, data: { ...data, ...change } } });
-      assert.equal(Boolean(timeline.at(-1).canDraftNotepad), !!session_id && Object.keys(change).length === 0);
-    }
-  }
+  client.handleMessage({ type: "event", event: { type: "error", session_id: "current", data } });
+  assert.equal(Boolean(timeline.at(-1).canDraftNotepad), false);
 });
 
 test("only a pre-click target handoff can offer the current spoken command for editing", () => {

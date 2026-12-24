@@ -308,22 +308,13 @@ export function HudApp() {
     else void withTargetFocus(choose);
   };
 
-  const restoreSpeechDraft = (notepad = false) => {
+  const restoreSpeechDraft = () => {
     const current = statusRef.current;
     if (inputRef.current?.value || current?.active || !retrySpeech || !latestNotice) return;
     if (!retry || retry.notice !== latestNotice.id || retry.session !== current?.session_id ||
         current.revision !== 0 || current.task !== retrySpeech) return;
-    let text = retrySpeech;
-    let range = latestNotice.retryRange;
-    if (notepad) {
-      if (!latestNotice.canDraftNotepad || !range) return;
-      const chars = Array.from(text);
-      const [start, end] = range;
-      if (end > chars.length) return;
-      const name = "记事本";
-      text = chars.slice(0, start).join("") + name + chars.slice(end).join("");
-      range = [start, start + name.length];
-    }
+    const text = retrySpeech;
+    const range = latestNotice.retryRange;
     selectOnEdit.current = range ? { text, range } : null;
     voiceDraft.current = true;
     draftQuestion.current = null;
@@ -403,11 +394,6 @@ export function HudApp() {
       }
       if (!statusRef.current?.active && isLikelyVoiceNoiseWhenIdle(text)) {
         showBriefToast("语音过短或重复，未提交任务。", 2000);
-        return;
-      }
-      if (disposition === "keep") {
-        setExpanded(true);
-        setDispatchError(`已保留草稿，后续语音“${text.slice(0, 48)}”未发送。请核对完整指令，或清空后重说。`);
         return;
       }
       const curSettings = settingsRef.current;
@@ -1465,16 +1451,9 @@ export function HudApp() {
               <span className="notice-text">{latestNotice.text}</span>
               {retrySpeech && !input && !status?.active &&
                   (latestNotice.kind === "error" || latestNotice.code === "action_declined") && (
-                <>
-                  <button type="button" className="retry-speech" onClick={() => restoreSpeechDraft()}>
-                    修改原话 · {retrySpeech}
-                  </button>
-                  {latestNotice.canDraftNotepad && (
-                    <button type="button" className="retry-speech" onClick={() => restoreSpeechDraft(true)}>
-                      改为记事本 · 仅修改草稿
-                    </button>
-                  )}
-                </>
+                <button type="button" className="retry-speech" onClick={() => restoreSpeechDraft()}>
+                  修改原话 · {retrySpeech}
+                </button>
               )}
             </div>
           )}

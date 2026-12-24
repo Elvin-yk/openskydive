@@ -89,12 +89,11 @@ export class SpeechCapture {
 }
 
 /** Only an idle utterance or the answer to a pending question can auto-send. */
-export function speechDisposition(origin: SpeechOrigin, current: SpeechOrigin | null, hasDraft = false) {
+export function speechDisposition(origin: SpeechOrigin, current: SpeechOrigin | null, _hasDraft = false): "send" | "draft" | "discard" {
   if (!current || current.session_id !== origin.session_id) return "discard";
   if (origin.state === "idle" && current.state !== "idle") return "discard";
   if (origin.state === "waiting_user" && (current.state !== "waiting_user" || !origin.session_id ||
       origin.revision !== current.revision)) return "discard";
-  if (hasDraft) return "keep";
   if (origin.review) return "draft";
   return origin.state === "idle" || origin.state === "waiting_user" ? "send" : "draft";
 }
@@ -957,7 +956,6 @@ export class DaemonClient {
         code,
         ...(editable && { retrySession: editable }),
         ...(canSelect && { retryRange: [span[0], span[1]] as [number, number] }),
-        ...(canSelect && code === "dictation_destination" && data.cause === "review_notepad" && { canDraftNotepad: true }),
         text: protection || String(data.message || "Error"),
         detail: String(data.hint || ((code === "control_conflict" || code === "control_changed") && data.message) || ""),
         ts: now,

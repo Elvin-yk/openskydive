@@ -333,7 +333,6 @@ export interface TimelineItem {
   code?: string;
   retrySession?: string;
   retryRange?: [number, number];
-  canDraftNotepad?: boolean;
   kind: "thought" | "message" | "action" | "safety" | "error" | "done" | "ask" | "recording";
   text: string;
   detail?: string;

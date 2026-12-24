@@ -195,15 +195,10 @@ def test_sensevoice_clean_transcript_strips_tags_and_fillers():
     assert m1 and m1[0].action.type == "open_app" and m1[0].action.text == "firefox"
     m2 = router.match("点开微信。", screen_size=(3840, 2160), runtime_mode="real")
     assert m2 and m2[0].action.type == "open_app" and m2[0].action.text == "wechat"
+    # Hardcoded ASR typo hacks are removed; unrecognized names fall through to the VLM.
     for phrase in ("打开fif。", "打开filef。", "打开 fire force。", "打开 file source.", "open fire fox"):
         assert _clean_transcript(phrase) == phrase
-        local = router.match(phrase, runtime_mode="real", spoken=True)
-        assert local and local[0].action.type == "open_app" and local[0].action.text == "firefox"
-        assert router.match(phrase, runtime_mode="real") is None
-    for phrase in ("在fire force上玩2048游戏。", "firerefox.", "搜索 fire force", "输入“请下来  we chat”",
-                   'type "we chat  and sub lime"', "输入打开fif。", "点击任务栏里的filef。"):
-        assert _clean_transcript(phrase) == phrase
-        assert not (plans := router.match(phrase, spoken=True)) or plans[0].action.type != "open_app"
+        assert router.match(phrase, runtime_mode="real", spoken=True) is None
     m3 = router.match("好，打开Firefox。", screen_size=(3840, 2160), runtime_mode="real")
     assert m3 and m3[0].action.type == "open_app" and m3[0].action.text == "firefox"
     m4 = router.match("点开任务栏里的微信。", screen_size=(3840, 2160), runtime_mode="real")
@@ -250,58 +245,15 @@ class _EnergyVad:
         self.speaking = False
 
 
-@pytest.mark.parametrize("outcome", ["first", "unchanged", "stop", "changed", "noise"])
-def test_form_redecode_preserves_samples_and_cannot_repair_a_different_target(outcome):
-    import numpy as np
-
-    session = SenseVoiceVadSession(None, _EnergyVad())
-    speech = b"\x00\x10" * (512 * 21)
-    quiet = bytes(1024)
-    gap = ((b"\0\0\x01\0" * 256) if outcome == "noise" else quiet) * 20
-    session._transcribe_partial = lambda _: "Uncheck daily notices"
-    rejected = "Uncheck daily noticesices. Do not submit."
-    accepted = "Uncheck daily notices. Do not submit."
-    second = {"first": accepted, "changed": "Uncheck orders. Do not submit.", "stop": "Stop."}.get(outcome, rejected)
-    decode = session._transcribe_samples = Mock(side_effect=[rejected, second])
-    events = session.feed_pcm16(speech + gap + speech + quiet * 16) + session.flush()
-    finals = [e["text"] for e in events if e["type"] == "final"]
-    assert decode.call_count == (1 if outcome == "noise" else 2)
-    original = decode.call_args_list[0].args[0]
-    for call in decode.call_args_list[1:]:
-        audio = call.args[0]
-        assert len(audio) < len(original)
-        assert np.array_equal(audio[audio != 0], original[original != 0])
-    if outcome in {"first", "stop"}:
-        assert finals == ["Stop." if outcome == "stop" else accepted]
-    else:
-        assert not finals and events[-1]["code"] == "ambiguous_form"
-
-
-@pytest.mark.parametrize("result", ["complete", "different", "passive", "stop"])
-def test_only_one_field_can_survive_two_pauses_in_a_form(result):
-    session = SenseVoiceVadSession(None, _EnergyVad())
-    speech = b"\x00\x10" * (512 * 21)
-    quiet = bytes(1024) * 17
-    prefix = "Unchecked daily mail." if result == "passive" else "Do not submit the form."
-    session._transcribe_partial = lambda _: prefix
-    events = session.feed_pcm16(speech + quiet)
-    if result != "passive":
-        session._transcribe_partial = lambda _: "Do not submit the form in the city field type."
-        events += session.feed_pcm16(speech + quiet)
-    assert not any(e["type"] == "final" for e in events)
-    value = {
-        "complete": "Do not submit the form. In the city field, type New York.",
-        "different": "Do not submit the form. In the country field, type New York.",
-        "passive": "Unchecked daily mail. Do not submit the form.", "stop": "Stop.",
-    }[result]
-    session._transcribe_partial = session._transcribe_samples = lambda _: value
-    events += session.feed_pcm16(speech + quiet) + session.flush()
-    assert [e["speaking"] for e in events if e["type"] == "vad"] == [True, False]
-    finals = [e["text"] for e in events if e["type"] == "final"]
-    if result in {"complete", "stop"}:
-        assert finals == [value]
-    else:
-        assert not finals and events[-1]["code"] == "ambiguous_form"
+def test_streaming_asr_decoupled_from_client_dictation_and_form_holds():
+    session = SenseVoiceVadSession(None, _EnergyVad(), idle_silence_ms=450, semantic_endpoint=True)
+    for partial in ("呃，记事本里面输入。", "Check Product Updates box.", "Do not submit the form."):
+        session._transcribe_partial = session._transcribe_samples = lambda _samples, text=partial: text
+        speech, quiet = b"\x00\x10" * 512, bytes(1024)
+        events = session.feed_pcm16(speech * 20 + quiet * 15)
+        finals = [e["text"] for e in events if e["type"] == "final"]
+        assert finals == [partial]
+        assert not [e for e in events if e["type"] == "error"]
 
 
 def _session(model):
@@ -311,89 +263,6 @@ def _session(model):
         session._transcribe_samples = lambda samples: "Open Notes and wait."
         return session
     return StreamingASRSession(_FakeRecognizer(["Open Notes and wait."], endpoint_at=1), _EnergyVad())
-
-
-@pytest.mark.parametrize("packet", [190, 1280, 8192, 200000])
-@pytest.mark.parametrize("continuation", [
-    "Uncheck security updates. Do not submit the form.",
-    "Uncheck a different entry. Do not submit the form.",
-    "Uncheck security updates. Send a message.",
-    "Stop.",
-])
-def test_form_hold_decodes_one_waveform_without_dispatching_a_partial(packet, continuation):
-    session = _session("sensevoice")
-    speech, quiet = b"\x00\x10" * 512, bytes(1024)
-    samples = speech * 22 + quiet * 20 + speech * 20 + quiet * 20
-    session._transcribe_partial = lambda audio: "Uncheck security updates"
-    decode = session._transcribe_samples = Mock(return_value=continuation)
-    events = []
-    for offset in range(0, len(samples), packet):
-        events.extend(session.feed_pcm16(samples[offset:offset + packet]))
-    events.extend(session.flush())
-    assert [e["speaking"] for e in events if e["type"] == "vad"] == [True, False]
-    assert decode.call_count == 1 and len(decode.call_args.args[0]) >= 62 * 512
-    finals = [e["text"] for e in events if e["type"] == "final"]
-    if continuation.startswith("Uncheck security updates. Do not") or continuation == "Stop.":
-        assert finals == [continuation]
-    else:
-        assert not finals and events[-1]["type"] == "error" and events[-1]["code"] == "ambiguous_form"
-    assert session.flush() == []
-
-
-@pytest.mark.parametrize("packet", [190, 1280, 200000])
-@pytest.mark.parametrize("final,allowed", [
-    ("在记事本里面输入，Blue Moon。", True), ("记事本里面输入蓝色", True),
-    ("停止。", True), ("在记事本里面输入蓝色然后按下回车", False),
-    ("打开蓝牙", False), ("在其他窗口里面输入草稿。", False),
-    ("错记事本里面输入草稿。", False),
-])
-@pytest.mark.parametrize("prefix", ["呃，记事本里面输入。", "2记事本里面输入。"])
-def test_notepad_pause_keeps_one_waveform_and_no_standalone_value(packet, final, allowed, prefix):
-    session = _session("sensevoice")
-    session._transcribe_partial = lambda samples: prefix
-    decode = session._transcribe_samples = Mock(return_value=final)
-    speech, quiet = b"\x00\x10" * 512, bytes(1024)
-    samples = speech * 22 + quiet * 20 + speech * 20 + quiet * 20
-    events = []
-    for offset in range(0, len(samples), packet):
-        events.extend(session.feed_pcm16(samples[offset:offset + packet]))
-    events.extend(session.flush())
-    assert [e["speaking"] for e in events if e["type"] == "vad"] == [True, False]
-    assert decode.call_count == 1 and len(decode.call_args.args[0]) >= 62 * 512
-    assert [e["text"] for e in events if e["type"] == "final"] == ([final] if allowed else [])
-    if not allowed:
-        assert events[-1]["code"] == "ambiguous_entry"
-
-
-@pytest.mark.parametrize("active,semantic,idle,partial,held", [
-    (False, True, 450, "呃，记事本里面输入。", True),
-    (True, True, 450, "记事本里面输入。", False),
-    (False, False, 450, "记事本里面输入。", False),
-    (False, True, 450, "记事本里面输入蓝色", False),
-    (False, True, 450, "Check Product Updates box.", True),
-    (False, True, 450, "Do not submit the form.", True),
-    (True, True, 450, "Do not submit", False),
-    (False, False, 450, "Uncheck alerts", False),
-    (False, True, 390, "Uncheck alerts", False),
-    (False, True, 450, "Check my email", False),
-    (False, True, 450, "Type check the sample box", False),
-    (False, True, 450, "Stop!", False),
-])
-def test_form_hold_is_bounded_idle_only_and_resettable(active, semantic, idle, partial, held):
-    session = SenseVoiceVadSession(None, _EnergyVad(), idle_silence_ms=idle, semantic_endpoint=semantic)
-    session._transcribe_partial = session._transcribe_samples = lambda samples: partial
-    session.set_agent_active(active)
-    speech, quiet = b"\x00\x10" * 512, bytes(1024)
-    events = session.feed_pcm16(speech * 20 + quiet * 15)
-    assert bool([e for e in events if e["type"] == "final"]) is not held
-    if held:
-        assert session.feed_pcm16(quiet * 17)[-1]["text"] == partial
-        session.feed_pcm16(speech * 20 + quiet * 15)
-        assert session.flush()[-1]["text"] == partial
-        session.feed_pcm16(speech * 20 + quiet * 15)
-        session.reset()
-        session._transcribe_partial = session._transcribe_samples = lambda samples: "New sentence"
-        assert session.feed_pcm16(speech * 20 + quiet * 15)[-1]["text"] == "New sentence"
 
 
 @pytest.mark.parametrize("model", ["sensevoice", "paraformer"])

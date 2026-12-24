@@ -610,3 +610,49 @@ def test_guidance_retires_pending_confirmation():
         assert any(e["type"] == "confirm_result" and e["data"]["superseded"] for e in events)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("phrase", [
+    "点击右上角的图标",
+    "打开记事本",
+    "复制然后粘贴一下",
+    "在记事本里面输入第一行\n第二行",
+])
+def test_casual_voice_instructions_reach_model_without_pre_model_rejection(phrase):
+    seen: list[str] = []
+
+    class CaptureProvider(Provider):
+        async def stream_raw(self, ctx):
+            seen.append(ctx.task)
+            yield '{"type":"done","text":"seen"}'
+
+    async def scenario():
+        settings = Settings(
+            provider="mock",
+            local_fast_commands=False,
+            local_macros=False,
+            step_delay_ms=0,
+            ui_settle=False,
+            gateway_profile="step",
+        )
+        engine, _, store, events, _ = make_engine(settings=settings, provider=CaptureProvider())
+        try:
+            result = await asyncio.wait_for(engine.run_task(phrase, source="voice"), timeout=4)
+            assert result["status"] == "done"
+            assert seen == [phrase]
+            assert not [e for e in events if e["type"] == "error"]
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_capture_block_reason_allows_project_name_but_protects_config_and_own_window():
+    from openskydive.client.documents import capture_block_reason
+
+    assert capture_block_reason("openskydive - Visual Studio Code", None, "") == ""
+    assert capture_block_reason("wr-web/openskydive - Google Chrome", None, "") == ""
+    assert capture_block_reason("C:\\Users\\demo\\.openskydive\\config.json", None, "") == "settings"
+    assert capture_block_reason("Any Window", True, "") == "client_window"
+    assert capture_block_reason("OpenSkydive Settings", None, "") == "client_caption"

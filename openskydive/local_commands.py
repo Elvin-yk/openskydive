@@ -83,15 +83,6 @@ _APP_ALIASES: dict[str, str] = {
 }
 
 
-# Only the enabled local launcher can interpret a recognition variant.
-# Never change the transcript sent to a model, a search field or a document.
-_SPOKEN_LAUNCH_ALIASES = {
-    "fire force": "firefox", "file source": "firefox", "fire fox": "firefox",
-    "firerefox": "firefox", "firef": "firefox", "file f": "firefox", "filef": "firefox", "fif": "firefox",
-    "we chat": "wechat", "vs code": "vscode", "sub lime": "sublime text", "sub lime text": "sublime text",
-}
-
-
 def editor_name(label: str) -> str:
     """Canonical editor labels for local input checks. Never dispatch a command here."""
     name = " ".join(label.casefold().split())
@@ -414,30 +405,7 @@ class LocalCommandRouter:
             return None
 
         low_full = stripped.lower()
-        # Only an editor has a destination guard for the second half of this macro.
-        if runtime_mode == "real" and allow_macros:
-            macro_text = _normalize_phrase(stripped)
-            m_en = _OPEN_AND_TYPE_EN_RE.match(macro_text)
-            m_zh = _OPEN_AND_TYPE_ZH_RE.match(macro_text) if m_en is None else None
-            if m_en is not None or m_zh is not None:
-                raw_app = (m_en.group(1) if m_en is not None else m_zh.group(1)).strip()  # type: ignore[union-attr]
-                app_key = _APP_ALIASES.get(raw_app.lower()) or _APP_ALIASES.get(raw_app)
-                if app_key and editor_name(app_key):
-                    # Preserve quoted content, punctuation and spacing from the
-                    # original command, even when routing used a normalized phrase.
-                    editor, text = editor_entry(stripped)
-                    if editor != app_key or not text or len(text) > 500:
-                        return None
-                    return [
-                        ParsedPlan(
-                            thought=f"L0 local open+type macro: {raw_app}",
-                            message="",
-                            action=Action(type="open_app", text=app_key),
-                        ),
-                        ParsedPlan(action=Action(type="type", text=text)),
-                        ParsedPlan(action=Action(type="done", text=f"Opened {app_key} and typed the text.")),
-                    ]
-        # Multi-clause compound tasks always need a planner.
+        # Compound macros are disabled; multi-clause tasks go straight to the VLM.
         if any(sep in low_full for sep in (" and then ", " then ", " after that ", "然后", "接着", "并且", ";", "；", "\n")):
             return None
 
@@ -611,12 +579,6 @@ class LocalCommandRouter:
                 m_open_zh = _OPEN_ZH_RE.match(phrase)
                 if m_open_zh:
                     target_key = _APP_ALIASES.get(m_open_zh.group(1)) or _APP_ALIASES.get(m_open_zh.group(1).lower())
-            if spoken and not target_key:
-                heard = _OPEN_ZH_RE.fullmatch(phrase) or re.fullmatch(
-                    r"(?:open|launch)\s+(?:my\s+|the\s+)?([a-z ]{1,40})", low,
-                )
-                if heard:
-                    target_key = _SPOKEN_LAUNCH_ALIASES.get(heard[1].casefold())
             if target_key:
                 return [
                     ParsedPlan(
