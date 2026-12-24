@@ -442,7 +442,7 @@ def _connectable_host(host: str) -> str:
 async def _run_gateway(args: argparse.Namespace) -> int:
     from aiohttp import web
     from .gateway import AdapterRegistry, build_default_registry, create_gateway_app
-    from .gateway.adapters import resolve_sglang_format
+    from .gateway.adapters import GatewayAdapterOptions, resolve_sglang_format
     from .gateway.stt import GatewaySTT
 
     speech_only = getattr(args, "stt_only", False)
@@ -488,46 +488,33 @@ async def _run_gateway(args: argparse.Namespace) -> int:
             print(f"error: {settings.provider} uses a local merged Holo model, server-managed prefix caching "
                   "and separate ASR. Check the gateway options.", file=sys.stderr)
             return 2
-    if getattr(args, "adapter", None) is not None:
-        family = "QWEN" if settings.provider == "qwen-stream" else "OMNI"
-        os.environ[f"OPENSKYDIVE_{family}_ADAPTER"] = args.adapter.strip()
-    if getattr(args, "no_4bit", False):
-        os.environ["OPENSKYDIVE_OMNI_4BIT"] = "0"
-    if getattr(args, "compact", False):
-        os.environ["OPENSKYDIVE_OMNI_COMPACT"] = "1"
-    if settings.provider == "qwen-stream":
-        if not settings.effective_model:
-            print("error: supply --model with a local Qwen3.5 checkpoint directory", file=sys.stderr)
-            return 2
-        for name, attr in (("PIXELS", "image_max_pixels"), ("KV_MODE", "kv_mode"), ("ACTIONS", "allowed_actions")):
-            value = getattr(args, attr, None)
-            if value is not None:
-                os.environ["OPENSKYDIVE_QWEN_" + name] = str(value)
-    elif getattr(args, "allowed_actions", None):
+    if settings.provider == "qwen-stream" and not settings.effective_model:
+        print("error: supply --model with a local Qwen3.5 checkpoint directory", file=sys.stderr)
+        return 2
+    if settings.provider != "qwen-stream" and getattr(args, "allowed_actions", None):
         print("error: --allowed-actions only applies to --provider qwen-stream", file=sys.stderr)
         return 2
-    if getattr(args, "image_max_pixels", None):
-        os.environ["OPENSKYDIVE_OMNI_MAX_PIXELS"] = str(args.image_max_pixels)
-    if getattr(args, "kv_mode", None) and not visual_holo:
-        os.environ["OPENSKYDIVE_OMNI_KV_MODE"] = args.kv_mode
-        if args.kv_mode in {"auto", "stateful", "single"}:
-            os.environ["OPENSKYDIVE_SGLANG_KV_MODE"] = args.kv_mode
-        elif args.kv_mode in {"prefix", "stateless"}:
-            os.environ["OPENSKYDIVE_SGLANG_KV_MODE"] = "single"
-    if getattr(args, "max_kv_turns", None):
-        os.environ["OPENSKYDIVE_OMNI_MAX_KV_TURNS"] = str(args.max_kv_turns)
-        os.environ["OPENSKYDIVE_SGLANG_MAX_TURNS"] = str(args.max_kv_turns)
-    if getattr(args, "swa_window", None):
-        os.environ["OPENSKYDIVE_OMNI_SWA_WINDOW"] = str(args.swa_window)
-    if getattr(args, "sglang_constrained", False):
-        os.environ["OPENSKYDIVE_SGLANG_CONSTRAINED"] = "1"
-    if getattr(args, "sglang_coord_space", None):
-        os.environ["OPENSKYDIVE_SGLANG_COORD_SPACE"] = args.sglang_coord_space
-    if getattr(args, "sglang_max_tokens", None):
-        os.environ["OPENSKYDIVE_SGLANG_MAX_TOKENS"] = str(args.sglang_max_tokens)
+
+    adapter_opts = GatewayAdapterOptions(
+        adapter=args.adapter.strip() if getattr(args, "adapter", None) is not None else None,
+        load_4bit=False if getattr(args, "no_4bit", False) else None,
+        compact=True if getattr(args, "compact", False) else None,
+        image_max_pixels=int(args.image_max_pixels) if getattr(args, "image_max_pixels", None) else None,
+        kv_mode=args.kv_mode if getattr(args, "kv_mode", None) and not visual_holo else None,
+        max_kv_turns=int(args.max_kv_turns) if getattr(args, "max_kv_turns", None) else None,
+        swa_window=int(args.swa_window) if getattr(args, "swa_window", None) else None,
+        allowed_actions=str(args.allowed_actions) if getattr(args, "allowed_actions", None) is not None else None,
+        sglang_constrained=True if getattr(args, "sglang_constrained", False) else None,
+        sglang_coord_space=args.sglang_coord_space if getattr(args, "sglang_coord_space", None) else None,
+        sglang_max_tokens=int(args.sglang_max_tokens) if getattr(args, "sglang_max_tokens", None) else None,
+    )
 
     try:
-        registry = AdapterRegistry() if speech_only else build_default_registry(settings, sglang_format=sglang_format)
+        registry = (
+            AdapterRegistry()
+            if speech_only
+            else build_default_registry(settings, sglang_format=sglang_format, options=adapter_opts)
+        )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -600,13 +587,13 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         print(f"  sglang url      : {settings.effective_base_url}")
         print(
             f"  sglang mode     : format={sglang_format}, "
-            f"kv={os.environ.get('OPENSKYDIVE_SGLANG_KV_MODE', 'auto')} "
-            f"(max_turns={os.environ.get('OPENSKYDIVE_SGLANG_MAX_TURNS', '4')}), "
-            f"constrained={os.environ.get('OPENSKYDIVE_SGLANG_CONSTRAINED', '0') == '1'}, "
-            f"coord_space={os.environ.get('OPENSKYDIVE_SGLANG_COORD_SPACE', 'auto')}, "
-            f"json_max_tokens={os.environ.get('OPENSKYDIVE_SGLANG_MAX_TOKENS', '128')}"
+            f"kv={adapter_opts.kv_mode or os.environ.get('OPENSKYDIVE_SGLANG_KV_MODE', 'auto')} "
+            f"(max_turns={adapter_opts.max_kv_turns or os.environ.get('OPENSKYDIVE_SGLANG_MAX_TURNS', '4')}), "
+            f"constrained={adapter_opts.sglang_constrained if adapter_opts.sglang_constrained is not None else os.environ.get('OPENSKYDIVE_SGLANG_CONSTRAINED', '0') == '1'}, "
+            f"coord_space={adapter_opts.sglang_coord_space or os.environ.get('OPENSKYDIVE_SGLANG_COORD_SPACE', 'auto')}, "
+            f"json_max_tokens={adapter_opts.sglang_max_tokens or os.environ.get('OPENSKYDIVE_SGLANG_MAX_TOKENS', '128')}"
         )
-    if settings.l2_base_url:
+    if settings.l2_base_url and any("l2" in (a.route or "").lower() for a in registry.adapters):
         print(
             f"  vllm l2 url     : {settings.l2_base_url} "
             f"(model={settings.l2_model or 'local-omni'}, format={settings.l2_format}, audio=native)"

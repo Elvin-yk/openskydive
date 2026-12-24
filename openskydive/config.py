@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import tempfile
@@ -18,6 +19,8 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from .routing import resolve_connection
+
+logger = logging.getLogger("openskydive.config")
 
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "openai": {
@@ -298,6 +301,7 @@ class Settings:
 
     def normalize(self) -> None:
         if not isinstance(self.provider, str) or self.provider not in PROVIDER_DEFAULTS:
+            logger.warning("Unknown provider %r in settings; falling back to 'openai'", self.provider)
             self.provider = "openai"
         if self.provider == "codex":
             self.base_url = self.api_key = self.api_key_env = ""
@@ -325,7 +329,7 @@ class Settings:
         self.voice_auto_send = _safe_bool(self.voice_auto_send)
         self.voice_tts = _safe_bool(self.voice_tts)
         if not isinstance(self.monitor, str) or self.monitor not in {"auto", "off"}:
-            self.monitor = "auto"
+            self.monitor = "off"
         self.memory_enabled = _safe_bool(self.memory_enabled)
         self.stream_actions = _safe_bool(self.stream_actions)
         self.realtime = _safe_bool(self.realtime)
@@ -633,8 +637,8 @@ def load_settings(path: Path | None = None) -> Settings:
                 settings.update({"share_controls": True})
     except FileNotFoundError:
         pass
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        logger.warning("Failed to parse config file %s: %s", path, exc)
     return settings
 
 

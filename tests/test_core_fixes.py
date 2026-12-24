@@ -83,7 +83,7 @@ def test_settings_normalizes_bad_numbers_and_whitespace_key_falls_back_to_env(mo
     )
     assert weird.provider == "openai"
     assert weird.policy == "balanced"
-    assert weird.monitor == "auto"
+    assert weird.monitor == "off"
     assert weird.memory_enabled is False
     assert weird.stream_actions is False
 
@@ -94,6 +94,24 @@ def test_settings_normalizes_bad_numbers_and_whitespace_key_falls_back_to_env(mo
     assert public["api_key"] == ""
     assert public["has_api_key"] is True
     assert public["api_key_source"] == "env:OPENSKYDIVE_TEST_KEY"
+
+
+def test_config_logs_warnings_for_unknown_provider_and_corrupt_file(tmp_path, caplog):
+    import logging
+
+    with caplog.at_level(logging.WARNING, logger="openskydive.config"):
+        bad = Settings(provider="not-a-real-provider")
+        bad.normalize()
+    assert bad.provider == "openai"
+    assert any("Unknown provider" in rec.message for rec in caplog.records)
+
+    corrupt = tmp_path / "config.json"
+    corrupt.write_text("{not json", encoding="utf-8")
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="openskydive.config"):
+        loaded = load_settings(corrupt)
+    assert isinstance(loaded, Settings)
+    assert any("Failed to parse config file" in rec.message for rec in caplog.records)
 
 
 def test_save_settings_round_trip_leaves_no_temp_files(tmp_path):

@@ -31,7 +31,7 @@ export function connectionFields(
 }
 
 type VoiceSettings = Pick<ClientSettings, "gateway_profile" | "gateway_url" | "stt_base_url" | "has_stt_api_key"
-  | "voice_input" | "connection"> & { provider?: string };
+  | "voice_input" | "connection"> & { provider?: string; base_url?: string; effective_base_url?: string };
 
 export function profileOf(s: Pick<ClientSettings, "gateway_url" | "gateway_profile">): string | null {
   return s.gateway_url ? s.gateway_profile || "auto" : null;
@@ -61,12 +61,17 @@ export function voiceRoute(s: VoiceSettings): VoiceRoute {
   if (selection !== "auto") {
     if (!voiceChoices(profile, s.provider).includes(selection)) return "unavailable";
     if ((selection === "whisper" || selection === "stream") && !s.stt_base_url?.trim()) return "unavailable";
+    if (selection === "shared" && s.base_url !== undefined && !s.base_url.trim() && !s.effective_base_url?.trim()) {
+      return "unavailable";
+    }
     return selection;
   }
   if (profile === "continuous" || (profile === null && s.provider === "codex")) return "off";
   if (s.stt_base_url?.trim()) return "whisper";
   if (profile !== null) return s.has_stt_api_key ? "unavailable" : "gateway";
-  return supportsSharedStt(s.provider) ? "shared" : "off";
+  if (!supportsSharedStt(s.provider)) return "off";
+  if (s.base_url !== undefined && !s.base_url.trim() && !s.effective_base_url?.trim()) return "unavailable";
+  return "shared";
 }
 
 /** Choose one recipient before opening the microphone. The native preset bypasses ASR altogether. */
@@ -236,6 +241,7 @@ export function draftVoice(draft: ConnectionDraft, saved: ClientSettings): Voice
     gateway_url: draft.profile === null ? "" : "gateway",
     gateway_profile: draft.profile || "auto",
     provider: draft.provider,
+    base_url: draft.baseUrl,
     stt_base_url: draft.sttUrl,
     has_stt_api_key: !!draft.sttKey || savedSpeechKey(draft, saved),
   });

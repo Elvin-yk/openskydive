@@ -144,7 +144,7 @@ def test_active_task_keeps_inference_and_privacy_fields_fixed():
             engine.start_task("Delete roadmap.md")
             try:
                 for patch in [
-                    {"monitor": "off"}, {"policy": "permissive"}, {"voice_input": "whisper", "stt_base_url": "http://localhost:9001"},
+                    {"monitor": "auto"}, {"policy": "permissive"}, {"voice_input": "whisper", "stt_base_url": "http://localhost:9001"},
                     {"grounder_api_key_env": "ALTERNATE_KEY"}, {"loop_guard": False}, {"budget_tokens": 500},
                     {"gateway_profile": "step", "gateway_url": "127.0.0.1:18780"},
                 ]:

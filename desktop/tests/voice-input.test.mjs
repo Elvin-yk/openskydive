@@ -1244,3 +1244,12 @@ test("failed, redirected or malformed clip responses cannot become speech comman
   response = Response.json({}, { status: 307 });
   await assert.rejects(client.startVoiceClip(audio, 0), /307/);
 });
+
+test("shared voice route reports unavailable when direct base_url is blank", () => {
+  const base = { gateway_profile: "auto", gateway_url: "", stt_base_url: "", has_stt_api_key: false, provider: "openai" };
+  assert.equal(voiceRoute({ ...base, voice_input: "shared", base_url: "" }), "unavailable");
+  assert.equal(voiceRoute({ ...base, voice_input: "shared", base_url: "   " }), "unavailable");
+  assert.equal(voiceRoute({ ...base, voice_input: "auto", base_url: "" }), "unavailable");
+  assert.equal(voiceRoute({ ...base, voice_input: "auto", base_url: "", effective_base_url: "https://api.openai.com/v1" }), "shared");
+  assert.equal(voiceRoute({ ...base, voice_input: "auto" }), "shared");
+});

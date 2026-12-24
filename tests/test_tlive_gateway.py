@@ -208,3 +208,82 @@ def test_step_adapter_retries_once_on_invalid_action():
         assert len(errs) == 1 and errs[0].data["code"] == INVALID_ACTION
 
     asyncio.run(run())
+
+
+def test_tlive_adapter_options_wired_without_env_mutation(monkeypatch):
+    import os
+    from openskydive.config import Settings
+    from openskydive.gateway.adapters import GatewayAdapterOptions, build_default_registry
+
+    for key in (
+        "OPENSKYDIVE_TLIVE_CHECKPOINT",
+        "OPENSKYDIVE_TLIVE_4BIT",
+        "OPENSKYDIVE_TLIVE_MAX_PIXELS",
+        "OPENSKYDIVE_TLIVE_MAX_NEW_TOKENS",
+        "OPENSKYDIVE_OMNI_ADAPTER",
+        "OPENSKYDIVE_OMNI_4BIT",
+        "OPENSKYDIVE_OMNI_MAX_PIXELS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    env_before = dict(os.environ)
+
+    settings = Settings(provider="tlive-omni", model="dummy-tlive")
+    opts = GatewayAdapterOptions(
+        adapter="C:/models/ckpt",
+        load_4bit=False,
+        image_max_pixels=1280 * 720,
+        max_new_tokens=64,
+    )
+    registry = build_default_registry(settings, options=opts)
+    assert len(registry.adapters) == 1
+    adapter = registry.adapters[0]
+    assert adapter.route == "tlive-omni"
+    assert adapter._runtime.checkpoint_dir == "C:/models/ckpt"
+    assert adapter._runtime.load_in_4bit is False
+    assert adapter._runtime.image_max_pixels == 1280 * 720
+    assert adapter._runtime.max_new_tokens == 64
+    assert dict(os.environ) == env_before
+
+
+def test_run_gateway_skips_vllm_l2_banner_without_l2_adapter(monkeypatch, capsys):
+    import asyncio
+    from openskydive import cli
+    from openskydive.config import Settings
+
+    class FakeSite:
+        def __init__(self, runner, host, port):
+            pass
+
+        async def start(self):
+            pass
+
+    class FakeRunner:
+        def __init__(self, app):
+            pass
+
+        async def setup(self):
+            pass
+
+        async def cleanup(self):
+            pass
+
+    class FakeEvent:
+        async def wait(self):
+            raise asyncio.CancelledError()
+
+    import aiohttp.web as web
+    monkeypatch.setattr(web, "AppRunner", FakeRunner)
+    monkeypatch.setattr(web, "TCPSite", FakeSite)
+    monkeypatch.setattr(asyncio, "Event", FakeEvent)
+    monkeypatch.setattr(cli, "load_settings", lambda: Settings(provider="mock", l2_base_url="http://127.0.0.1:9999/v1"))
+    monkeypatch.setattr("openskydive.gateway.create_gateway_app", lambda *a, **kw: object())
+
+    parser = cli.build_parser()
+    args = parser.parse_args(["gateway", "--provider", "tlive-omni", "--model", "dummy", "--no-stt", "--adapter", "ckpt", "--no-4bit", "--image-max-pixels", "921600"])
+    import os
+    env_before = dict(os.environ)
+    rc = asyncio.run(cli._run_gateway(args))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "vllm l2 url" not in out
+    assert dict(os.environ) == env_before

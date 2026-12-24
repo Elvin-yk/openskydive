@@ -709,10 +709,33 @@ def resolve_sglang_format(override: str | None = None) -> str:
     return (override or os.environ.get("OPENSKYDIVE_SGLANG_FORMAT") or "compact").strip().lower()
 
 
+@dataclass
+class GatewayAdapterOptions:
+    """Typed CLI/caller overrides for gateway adapters (falls back to env when None)."""
+
+    adapter: str | None = None
+    load_4bit: bool | None = None
+    compact: bool | None = None
+    image_max_pixels: int | None = None
+    kv_mode: str | None = None
+    max_kv_turns: int | None = None
+    swa_window: int | None = None
+    allowed_actions: str | None = None
+    sglang_constrained: bool | None = None
+    sglang_coord_space: str | None = None
+    sglang_max_tokens: int | None = None
+    max_new_tokens: int | None = None
+
+
 def build_default_registry(
-    settings: Settings, *, include_mock_fallback: bool = False, sglang_format: str | None = None,
+    settings: Settings,
+    *,
+    include_mock_fallback: bool = False,
+    sglang_format: str | None = None,
+    options: GatewayAdapterOptions | None = None,
 ) -> AdapterRegistry:
     """Create an :class:`AdapterRegistry` from server-side provider settings."""
+    opts = options or GatewayAdapterOptions()
     if settings.provider == "codex":
         raise ValueError("Codex CLI is a direct provider only. Choose a different gateway provider.")
     registry = AdapterRegistry()
@@ -741,31 +764,38 @@ def build_default_registry(
 
         registry.register(QwenStreamAdapter(
             settings.effective_model,
-            adapter=os.environ.get("OPENSKYDIVE_QWEN_ADAPTER", ""),
-            pixels=int(os.environ.get("OPENSKYDIVE_QWEN_PIXELS", "262144")),
-            kv_mode=os.environ.get("OPENSKYDIVE_QWEN_KV_MODE", "auto"),
-            allowed_actions=os.environ.get("OPENSKYDIVE_QWEN_ACTIONS", ""),
+            adapter=opts.adapter if opts.adapter is not None else os.environ.get("OPENSKYDIVE_QWEN_ADAPTER", ""),
+            pixels=opts.image_max_pixels if opts.image_max_pixels is not None else int(os.environ.get("OPENSKYDIVE_QWEN_PIXELS", "262144")),
+            kv_mode=opts.kv_mode if opts.kv_mode is not None else os.environ.get("OPENSKYDIVE_QWEN_KV_MODE", "auto"),
+            allowed_actions=opts.allowed_actions if opts.allowed_actions is not None else os.environ.get("OPENSKYDIVE_QWEN_ACTIONS", ""),
         ))
         return registry
 
     if settings.provider == "local-omni":
         from .local_omni import LocalOmniAdapter
 
-        adapter_id = os.environ.get("OPENSKYDIVE_OMNI_ADAPTER")
-        load_4bit = os.environ.get("OPENSKYDIVE_OMNI_4BIT", "1") != "0"
-        compact_env = os.environ.get("OPENSKYDIVE_OMNI_COMPACT", "").strip().lower()
-        compact_flag = None if not compact_env else (compact_env in {"1", "true", "yes"})
-        max_px = os.environ.get("OPENSKYDIVE_OMNI_MAX_PIXELS")
-        kv_mode = os.environ.get("OPENSKYDIVE_OMNI_KV_MODE", "auto").strip().lower() or "auto"
-        max_kv_turns = int(os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TURNS", "4") or "4")
+        adapter_id = opts.adapter if opts.adapter is not None else os.environ.get("OPENSKYDIVE_OMNI_ADAPTER")
+        load_4bit = opts.load_4bit if opts.load_4bit is not None else (os.environ.get("OPENSKYDIVE_OMNI_4BIT", "1") != "0")
+        if opts.compact is not None:
+            compact_flag: bool | None = opts.compact
+        else:
+            compact_env = os.environ.get("OPENSKYDIVE_OMNI_COMPACT", "").strip().lower()
+            compact_flag = None if not compact_env else (compact_env in {"1", "true", "yes"})
+        if opts.image_max_pixels is not None:
+            max_px_val: int | None = int(opts.image_max_pixels)
+        else:
+            max_px = os.environ.get("OPENSKYDIVE_OMNI_MAX_PIXELS")
+            max_px_val = int(max_px) if max_px else None
+        kv_mode = (opts.kv_mode if opts.kv_mode is not None else os.environ.get("OPENSKYDIVE_OMNI_KV_MODE", "auto")).strip().lower() or "auto"
+        max_kv_turns = opts.max_kv_turns if opts.max_kv_turns is not None else int(os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TURNS", "4") or "4")
         max_kv_tokens = os.environ.get("OPENSKYDIVE_OMNI_MAX_KV_TOKENS")
-        swa_window = int(os.environ.get("OPENSKYDIVE_OMNI_SWA_WINDOW", "0") or "0")
+        swa_window = opts.swa_window if opts.swa_window is not None else int(os.environ.get("OPENSKYDIVE_OMNI_SWA_WINDOW", "0") or "0")
         registry.register(
             LocalOmniAdapter(
                 model_id=settings.effective_model,
                 load_in_4bit=load_4bit,
                 wide_decoder=os.environ.get("OPENSKYDIVE_OMNI_WIDE_DECODER") == "1",
-                image_max_pixels=int(max_px) if max_px else None,
+                image_max_pixels=max_px_val,
                 compact=compact_flag,
                 kv_mode=kv_mode,
                 max_kv_turns=max_kv_turns,
@@ -782,17 +812,27 @@ def build_default_registry(
     if settings.provider == "tlive-omni":
         from .tlive_omni import TLiveOmniAdapter
 
-        load_4bit = os.environ.get("OPENSKYDIVE_TLIVE_4BIT", "1") != "0"
-        max_px = os.environ.get("OPENSKYDIVE_TLIVE_MAX_PIXELS")
-        max_new = os.environ.get("OPENSKYDIVE_TLIVE_MAX_NEW_TOKENS")
-        checkpoint = os.environ.get("OPENSKYDIVE_TLIVE_CHECKPOINT") or None
+        load_4bit = opts.load_4bit if opts.load_4bit is not None else (os.environ.get("OPENSKYDIVE_TLIVE_4BIT", "1") != "0")
+        if opts.image_max_pixels is not None:
+            tlive_max_px = int(opts.image_max_pixels)
+        else:
+            max_px = os.environ.get("OPENSKYDIVE_TLIVE_MAX_PIXELS")
+            tlive_max_px = int(max_px) if max_px else 2359296
+        if opts.max_new_tokens is not None:
+            tlive_max_new = int(opts.max_new_tokens)
+        else:
+            max_new = os.environ.get("OPENSKYDIVE_TLIVE_MAX_NEW_TOKENS")
+            tlive_max_new = int(max_new) if max_new else 96
+        checkpoint = opts.adapter if opts.adapter is not None else (os.environ.get("OPENSKYDIVE_TLIVE_CHECKPOINT") or None)
+        if checkpoint is not None and not checkpoint.strip():
+            checkpoint = None
         registry.register(
             TLiveOmniAdapter(
                 model_id=settings.effective_model,
                 checkpoint_dir=checkpoint,
                 load_in_4bit=load_4bit,
-                image_max_pixels=int(max_px) if max_px else 2359296,
-                max_new_tokens=int(max_new) if max_new else 96,
+                image_max_pixels=tlive_max_px,
+                max_new_tokens=tlive_max_new,
                 route="tlive-omni-4bit" if load_4bit else "tlive-omni",
                 profiles=("auto", "local", "realtime", "low-latency"),
                 priority=10,
@@ -810,20 +850,29 @@ def build_default_registry(
 
         from .sglang_realtime import DEFAULT_SGLANG_BASE_URL, DEFAULT_SGLANG_MODEL, SGLangRealtimeAdapter
 
-        kv_mode = (os.environ.get("OPENSKYDIVE_SGLANG_KV_MODE", "auto") or "auto").strip().lower()
-        max_turns = int(os.environ.get("OPENSKYDIVE_SGLANG_MAX_TURNS", "4") or "4")
-        raw_constrained = os.environ.get("OPENSKYDIVE_SGLANG_CONSTRAINED")
-        constrained: bool | None = (
-            raw_constrained.strip().lower() in {"1", "true", "yes"}
-            if raw_constrained is not None and raw_constrained.strip()
-            else None
-        )
-        raw_coord = (os.environ.get("OPENSKYDIVE_SGLANG_COORD_SPACE", "auto") or "auto").strip().lower()
+        raw_kv = opts.kv_mode if opts.kv_mode is not None else (os.environ.get("OPENSKYDIVE_SGLANG_KV_MODE", "auto") or "auto")
+        if raw_kv in {"prefix", "stateless"}:
+            raw_kv = "single"
+        kv_mode = raw_kv.strip().lower()
+        max_turns = opts.max_kv_turns if opts.max_kv_turns is not None else int(os.environ.get("OPENSKYDIVE_SGLANG_MAX_TURNS", "4") or "4")
+        if opts.sglang_constrained is not None:
+            constrained: bool | None = opts.sglang_constrained
+        else:
+            raw_constrained = os.environ.get("OPENSKYDIVE_SGLANG_CONSTRAINED")
+            constrained = (
+                raw_constrained.strip().lower() in {"1", "true", "yes"}
+                if raw_constrained is not None and raw_constrained.strip()
+                else None
+            )
+        raw_coord = (opts.sglang_coord_space if opts.sglang_coord_space is not None else (os.environ.get("OPENSKYDIVE_SGLANG_COORD_SPACE", "auto") or "auto")).strip().lower()
         coord_space = raw_coord if raw_coord in {"auto", "norm1000", "pixels"} else "auto"
-        try:
-            json_max_tokens = int(os.environ.get("OPENSKYDIVE_SGLANG_MAX_TOKENS", "128") or "128")
-        except ValueError:
-            json_max_tokens = 128
+        if opts.sglang_max_tokens is not None:
+            json_max_tokens = int(opts.sglang_max_tokens)
+        else:
+            try:
+                json_max_tokens = int(os.environ.get("OPENSKYDIVE_SGLANG_MAX_TOKENS", "128") or "128")
+            except ValueError:
+                json_max_tokens = 128
         raw_early = os.environ.get("OPENSKYDIVE_SGLANG_EARLY_ABORT_JSON", "1").strip().lower()
         early_abort_json = raw_early not in {"0", "false", "no", "off"}
         registry.register(
