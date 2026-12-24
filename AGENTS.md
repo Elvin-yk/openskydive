@@ -7,7 +7,7 @@ These guidelines apply throughout the repository. Read the [architecture](docs/A
 - Write documentation, code comments, and docstrings in English. Maintain English as the source for future translations. Preserve original text in multilingual commands, test fixtures, transcripts, and evaluation data when the wording matters.
 - Check the working tree before editing. Preserve unrelated changes and keep each change focused on its stated purpose.
 - Keep one authoritative document per topic. Add new documents to the [documentation index](docs/README.md). [CLAUDE.md](CLAUDE.md) imports these guidelines so both entry points use the same rules.
-- Before changing a default route, action semantics, protocol version, data destination, permission, training base model, or acceptance criterion, add a dated [decision](docs/DECISIONS.md). Record evidence, trade-offs, alternatives, migration, and rollback. Link superseded decisions to their replacements and retain their history. Update the architecture and tests together. Routine fixes do not need a new decision.
+- Before changing a wire protocol or action schema version, default route or data/media destination, safety/permission model, training base model, or release acceptance criterion, add a per-file ADR under [docs/decisions/](docs/decisions/README.md) named `YYYY-MM-DD-<slug>.md` (no global sequential IDs). Record context, evidence, trade-offs, alternatives, migration, and rollback, and update architecture docs and tests together. Leave routine fixes, tuning, and incremental refactors to commit/PR descriptions. Do not append to the frozen [docs/DECISIONS.md](docs/DECISIONS.md) archive or embed new decision-ID footnotes in `docs/ARCHITECTURE.md` or `docs/ROUTES.md`.
 
 ## 2. Architecture and configuration
 

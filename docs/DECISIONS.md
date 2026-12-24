@@ -1,6 +1,8 @@
-# Architecture decision log
+# Architecture decision log (archived at D181)
 
-The initial design used revision `b19c86d` as its reference. Consult the [route inventory](ROUTES.md) and tests for implemented capabilities. Keep decision IDs stable. Append new decisions and link each superseded decision to its replacement.
+> **Archived:** This single-file sequential log is frozen at `D181` to eliminate merge conflicts and preserve existing anchors. Record new major architectural decisions as individual files under [`docs/decisions/`](decisions/README.md) (`YYYY-MM-DD-<slug>.md`).
+
+The initial design used revision `b19c86d` as its reference. Consult the [route inventory](ROUTES.md) and tests for implemented capabilities.
 
 ## D001 — 2026-12-16 — Establish a visual execution baseline
 
@@ -2422,12 +2424,6 @@ of historical manifests or review decisions is needed.
 
 **Migration and rollback.** Route A turn-based behavior and native-audio continuous sessions remain unchanged. No `config.json` or wire protocol version bump is required. Roll back by reverting `5e69989`.
 
-## Decision template
+---
 
-```text
-ID, date, status, author, and superseded IDs
-Problem and reproducible evidence
-Decision, alternatives, and trade-offs
-Contract and privacy impact, migration, and disable mechanism
-Acceptance criteria and rollback point
-```
+_End of archived log (`D001–D181`). Do not append new entries here; add new major decisions under [`docs/decisions/`](decisions/README.md)._

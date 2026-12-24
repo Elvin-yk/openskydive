@@ -24,6 +24,7 @@ GUIDES = (
     "examples/tasks.md",
     "training/README.md",
     *(f"docs/{page.name}" for page in sorted((ROOT / "docs").glob("*.md"))),
+    *(f"docs/decisions/{page.name}" for page in sorted((ROOT / "docs" / "decisions").glob("*.md"))),
 )
 
 
@@ -53,6 +54,18 @@ def test_maintenance_guide_links_and_index():
     for page in (ROOT / "docs").glob("*.md"):
         if page.name != "README.md":
             assert f"({page.name})" in index, f"Index the purpose and status of {page.name}"
+
+
+def test_decisions_archive_is_frozen_and_new_adrs_use_date_slugs():
+    decisions_dir = ROOT / "docs" / "decisions"
+    assert (decisions_dir / "README.md").is_file()
+    assert "(decisions/README.md)" in read("docs/README.md")
+    slug_re = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+    for page in sorted(decisions_dir.glob("*.md")):
+        if page.name != "README.md":
+            assert slug_re.match(page.name), f"Use YYYY-MM-DD-<kebab-slug>.md, not {page.name}"
+    nums = [int(m) for m in re.findall(r"^## D(\d+)\b", read("docs/DECISIONS.md"), flags=re.MULTILINE)]
+    assert nums and max(nums) <= 181, f"docs/DECISIONS.md is frozen at D181 (found D{max(nums)})"
 
 
 def test_registered_providers_have_one_declared_maintenance_role():
