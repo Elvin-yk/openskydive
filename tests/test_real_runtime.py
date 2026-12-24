@@ -374,83 +374,19 @@ def test_unicode_packet_spacing_respects_editor_and_requested_interval(monkeypat
     assert len(calls) == 3
 
 
-@pytest.mark.parametrize("case", ["auto", "lagged", "other", "other_handle", "future"])
-def test_empty_notepad_can_gain_only_a_matching_dirty_caption_while_typing(monkeypatch, case):
-    monkeypatch.setattr(real, "time", FakeTime())
-    calls = capture_inputs(monkeypatch)
-    rt = make_runtime()
-    rt.editor_window_role = lambda win, app: "editor"
-    before = real.NotepadRange((31, 2), 9, "无标题 - Notepad", 0, 0, 0)
-
-    def sample(window):
-        typed = "Sky"[:len(calls)]
-        title = {"lagged": "S", "other": "Document", "future": "Sky"}.get(case, typed)
-        return replace(before.inserted(typed), title=title + " - Notepad", dirty=True,
-                       handle=10 if case == "other_handle" else 9)
-
-    rt.notepad_selection = sample
-    result = rt._execute_sync(Action(type="type", text="Sky"), 0, 0, document_range=before,
-                              target_guard=lambda: True)
-    success = case in {"auto", "lagged"}
-    assert result.ok is success
-    assert len(calls) == (3 if success else 1)
-
-
-@pytest.mark.parametrize("case", ["auto", "lagged", "unverified", "handle", "suffix", "future", "middle", "clean"])
-def test_duplicate_only_tracks_the_confirmed_first_line_caption(monkeypatch, case):
-    monkeypatch.setattr(real, "time", FakeTime())
-    calls = capture_inputs(monkeypatch)
-    rt = make_runtime()
-    rt.editor_window_role = lambda win, app: "editor"
-    before = real.NotepadRange((31, 2), 9, "Sky. - Notepad", 4, 3, 3, dirty=True)
-    before = before.with_verified_caption("Sea." if case == "unverified" else "Sky.")
-
-    def sample(window):
-        typed = "Sky"[:len(calls)]
-        title = "Sky" + {"lagged": "S", "middle": "x", "future": "Sky"}.get(case, typed)
-        title += " - Notepad" if case == "suffix" else ". - Notepad"
-        return replace(before.inserted(typed), title=title, dirty=case != "clean",
-                       handle=10 if case == "handle" else 9)
-
-    rt.notepad_selection = sample
-    result = rt._execute_sync(Action(type="type", text="Sky"), 0, 0, document_range=before,
-                              target_guard=lambda: True)
-    success = case in {"auto", "lagged"}
-    assert result.ok is success
-    assert len(calls) == (3 if success else 1)
-
-
-@pytest.mark.parametrize("case", ["ready", "delayed", "stalled", "moved", "different", "unreadable", "cancelled"])
-def test_document_progress_before_the_next_character_never_resends_the_first(monkeypatch, case):
+def test_typing_skips_per_char_document_range_polling(monkeypatch):
     monkeypatch.setattr(real, "time", FakeTime())
     calls = capture_inputs(monkeypatch)
     rt = make_runtime()
     rt.editor_window_role = lambda win, app: "editor"
     before = real.NotepadRange((31, 2), 9, "Private title", 5, 0, 5)
-    after = before.inserted("😀")
-    assert after.length == after.start == after.end == 2
     reads = []
-
-    def selection(window):
-        assert window == before.window
-        assert len(calls) == 2  # Both UTF-16 units were sent as one code point.
-        reads.append(len(calls))
-        if case in {"delayed", "stalled", "cancelled"} and (len(reads) == 1 or case == "stalled"):
-            return before
-        if case == "different":
-            return replace(after, title="Another tab")
-        if case == "moved":
-            return replace(after, start=0, end=0)
-        return None if case == "unreadable" else after
-
-    rt.notepad_selection = selection
+    rt.notepad_selection = lambda window: (reads.append(window), None)[1]
     result = rt._execute_sync(Action(type="type", text="😀Z"), 0, 0, document_range=before,
-                              target_guard=lambda: not (case == "cancelled" and reads))
-    success = case in {"ready", "delayed"}
-    assert result.ok is success and result.cancelled is not success
-    assert len(reads) == (4 if case == "stalled" else 2 if case == "delayed" else 1)
-    assert len(calls) == (3 if success else 2)
-    assert "Private title" not in result.detail
+                              target_guard=lambda: True)
+    assert result.ok is True and result.cancelled is False
+    assert reads == []
+    assert len(calls) == 3
 
 
 @pytest.mark.parametrize("text,accepted", [("test", 0), ("test", 2), ("中😀", 1)])
@@ -654,7 +590,7 @@ def test_target_change_or_clipped_cursor_cancels_before_button_down(monkeypatch,
                                  takeover_guard=True, target_guard=lambda: guard_ok)
     assert not result.ok and result.cancelled
     assert ("did not reach" if guard_ok else "target changed") in result.detail
-    assert fake.cursor_calls == [(120, 240), (900, 500)]
+    assert fake.cursor_calls == [(120, 240)]
     assert not calls
 
 
@@ -791,7 +727,7 @@ def test_interrupt_drag_after_button_down_only_releases_it(monkeypatch):
     assert [item[1] for call in calls for item in call] == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
 
 
-def test_instant_click_teleports_and_restores_cursor(monkeypatch):
+def test_instant_click_does_not_restore_cursor(monkeypatch):
     monkeypatch.setattr(real, "time", FakeTime())
     calls = capture_inputs(monkeypatch)
     fake = FakeUser32()
@@ -802,8 +738,8 @@ def test_instant_click_teleports_and_restores_cursor(monkeypatch):
 
     result = rt._execute_windows(Action(type="click", x=120, y=240), speed=0, takeover_guard=True)
     assert result.ok
-    # Teleported to (120, 240), clicked, and restored back to user's (900, 500).
-    assert fake.cursor_calls == [(120, 240), (900, 500)]
+    # Teleported to (120, 240) and clicked without restoring back to (900, 500).
+    assert fake.cursor_calls == [(120, 240)]
     flags = [item[1] for call in calls for item in call if item[0] == "mouse"]
     assert flags == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
 

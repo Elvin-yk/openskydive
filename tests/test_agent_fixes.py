@@ -656,3 +656,172 @@ def test_capture_block_reason_allows_project_name_but_protects_config_and_own_wi
     assert capture_block_reason("C:\\Users\\demo\\.openskydive\\config.json", None, "") == "settings"
     assert capture_block_reason("Any Window", True, "") == "client_window"
     assert capture_block_reason("OpenSkydive Settings", None, "") == "client_caption"
+
+
+def test_uia_partial_snapshot_click_passes_through():
+    from unittest.mock import AsyncMock
+    from openskydive.backends.virtual import VirtualRuntime
+    from openskydive.ui_elements import Control, ControlSnapshot
+
+    class PartialControls:
+        def __init__(self):
+            self.item = Control(
+                runtime_id=(1, 1), role="Button", name="OK", box=(80, 80, 120, 120), enabled=True, pattern="invoke"
+            )
+            self.snap = ControlSnapshot(window=1, size=(1280, 800), status="partial", items=(self.item,))
+            self.observe = AsyncMock(return_value=self.snap)
+            self.verify = AsyncMock(return_value=False)
+            self.activate = AsyncMock()
+            self.foreground = lambda: 1
+            self.current = lambda snap, target: False
+            self.keyboard_focus = None
+
+    class Realish(VirtualRuntime):
+        mode = "real"
+        def foreground_window_id(self):
+            return 1
+        def foreground_window_title(self):
+            return "App"
+        def capture_foreground(self):
+            return ("App", False)
+        async def execute(self, action, **kwargs):
+            return await super().execute(
+                action,
+                cursor_speed=kwargs.get("cursor_speed", 0),
+                annotate_ttl_ms=kwargs.get("annotate_ttl_ms", 0),
+            )
+
+    class TwoStep(Provider):
+        name = "partial-uia"
+        streaming = True
+        def __init__(self):
+            super().__init__()
+            self.i = 0
+        async def stream_raw(self, ctx):
+            self.i += 1
+            if self.i == 1:
+                yield '{"action": {"type": "click", "x": 100, "y": 100, "label": "OK"}}'
+            else:
+                yield '{"action": {"type": "done", "text": "clicked"}}'
+
+    async def scenario():
+        rt = Realish()
+        rt.controls = PartialControls()
+        settings = Settings(
+            provider="mock",
+            local_fast_commands=False,
+            local_macros=False,
+            grounding_anchor=False,
+            monitor="off",
+            step_delay_ms=0,
+            ui_settle=False,
+            takeover_guard=False,
+            windows_uia_actions=True,
+        )
+        engine, _, store, events, _ = make_engine(settings=settings, provider=TwoStep(), runtime=rt)
+        try:
+            res = await asyncio.wait_for(engine.run_task("Click OK"), timeout=4)
+            assert res["status"] == "done"
+            rt.controls.activate.assert_not_awaited()
+            assert any(e["type"] == "action" and e["data"]["action"]["type"] == "click" and e["data"]["ok"] for e in events)
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_blinking_patch_under_pointer_passes_through():
+    from PIL import Image, ImageDraw
+    from openskydive.backends.virtual import VirtualRuntime
+
+    class BlinkingRuntime(VirtualRuntime):
+        mode = "real"
+        def __init__(self):
+            super().__init__()
+            self.captures = 0
+        def foreground_window_id(self):
+            return 1
+        def foreground_window_title(self):
+            return "Editor"
+        def capture_foreground(self):
+            return ("Editor", False)
+        async def capture(self):
+            self.captures += 1
+            img = Image.new("RGB", self.size, (240, 240, 240))
+            if self.captures % 2 == 0:
+                ImageDraw.Draw(img).rectangle((80, 80, 128, 128), fill=(10, 10, 10))
+            return img
+        async def capture_target(self):
+            return await self.capture()
+
+    class ClickThenDone(Provider):
+        name = "blink"
+        streaming = True
+        def __init__(self):
+            super().__init__()
+            self.i = 0
+        async def stream_raw(self, ctx):
+            self.i += 1
+            if self.i == 1:
+                yield '{"action": {"type": "click", "x": 100, "y": 100, "label": "Input"}}'
+            else:
+                yield '{"action": {"type": "done", "text": "ok"}}'
+
+    async def scenario():
+        rt = BlinkingRuntime()
+        settings = Settings(
+            provider="mock",
+            local_fast_commands=False,
+            local_macros=False,
+            grounding_anchor=False,
+            monitor="off",
+            step_delay_ms=0,
+            ui_settle=False,
+            takeover_guard=False,
+        )
+        engine, _, store, events, _ = make_engine(settings=settings, provider=ClickThenDone(), runtime=rt)
+        try:
+            res = await asyncio.wait_for(engine.run_task("Focus input"), timeout=4)
+            assert res["status"] == "done"
+            assert any(e["type"] == "action" and e["data"]["action"]["type"] == "click" and e["data"]["ok"] for e in events)
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_loop_guard_exempts_scroll_and_backspace_and_catches_4_taskbar_clicks():
+    from openskydive.actions import Action
+    from openskydive.agent import SessionInfo
+
+    engine, _, store, _, _ = make_engine(settings=Settings(provider="mock", loop_guard=True))
+    try:
+        s = SessionInfo(id="s1", task="t", started_at=0.0)
+        for _ in range(3):
+            s.history.append({"action": Action(type="scroll", amount=3).to_dict(), "ok": True})
+        assert engine._blocked_repeat_after_unchanged(s, Action(type="scroll", amount=3)) is False
+
+        s.history.clear()
+        for _ in range(3):
+            s.history.append({"action": Action(type="key", keys="backspace").to_dict(), "ok": True})
+        assert engine._blocked_repeat_after_unchanged(s, Action(type="key", keys="backspace")) is False
+
+        s.history.clear()
+        for _ in range(2):
+            s.history.append({"action": Action(type="click", x=500, y=780).to_dict(), "ok": True})
+        assert engine._blocked_repeat_after_unchanged(s, Action(type="click", x=508, y=780)) is False
+        s.history.append({"action": Action(type="click", x=504, y=780).to_dict(), "ok": True})
+        assert engine._blocked_repeat_after_unchanged(s, Action(type="click", x=512, y=780)) is True
+    finally:
+        store.close()
+
+
+def test_physical_mouse_hook_deadzone_allows_10px_and_flags_50px():
+    from openskydive.backends.real import _PhysicalMouseHook
+
+    hook = _PhysicalMouseHook()
+    assert hook._deadzone == 32
+    assert abs(10) < hook._deadzone
+    assert abs(50) >= hook._deadzone

@@ -36,7 +36,7 @@ class ContinuousTurns(GatewayTurns):
         self._pump = asyncio.create_task(self._capture(runtime, suspended, failed), name="continuous-frames")
 
     def check(self) -> None:
-        problem = self.failure or self.client.media_error
+        problem = getattr(self, "failure", "") or self.client.media_error
         if problem or self.closing or not self.client.connected or not self.client.session_id:
             raise GatewayConnectionError(problem or "Continuous media session is closed")
 

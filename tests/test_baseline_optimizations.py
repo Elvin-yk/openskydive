@@ -417,27 +417,21 @@ class _ScriptedProvider(Provider):
             yield json.dumps({"action": {"type": "done", "text": "done"}})
 
 
-def test_real_desktop_ui_settle_caches_frame_and_emits_event(tmp_path: Path):
+def test_real_desktop_ui_settle_sleeps_bounded_without_polling(tmp_path: Path):
     async def scenario():
         base = Image.new("RGB", (640, 400), (240, 240, 245))
-        changed = base.copy()
-        ImageDraw.Draw(changed).rectangle((100, 100, 200, 160), fill=(20, 120, 220))
-        # Capture 0 (pre-action), then after action: paints changed, changed, stable.
-        rt = _RealishRuntime(images=[base, changed, changed, changed])
+        rt = _RealishRuntime(images=[base])
         store = Store(tmp_path / "settle.db")
-        events: list[dict[str, Any]] = []
         eng = AgentEngine(
             Settings(ui_settle=True, ui_settle_timeout_ms=250, ui_settle_interval_ms=10, monitor="off"),
             rt,
             store,
         )
-        eng._pre_action_frame = base
-        session = type("S", (), {"id": "s1"})()
+        session = type("S", (), {"id": "s1", "corrections": []})()
         t0 = time.perf_counter()
         await eng._settle_observation(session)  # type: ignore[arg-type]
         elapsed = time.perf_counter() - t0
-        assert eng._pending_frame is not None
-        assert eng._last_screen_changed is True
+        assert eng._pending_frame is None
         assert elapsed < 0.5
         await eng.close()
         store.close()
@@ -445,10 +439,12 @@ def test_real_desktop_ui_settle_caches_frame_and_emits_event(tmp_path: Path):
     asyncio.run(scenario())
 
 
-def test_real_desktop_loop_guard_blocks_repeated_click_after_unchanged_screen(tmp_path: Path):
+def test_real_desktop_loop_guard_blocks_after_four_repeated_clicks(tmp_path: Path):
     payloads = [
         json.dumps({"action": {"type": "click", "x": 100, "y": 100, "label": "Button"}}),
         json.dumps({"action": {"type": "click", "x": 101, "y": 100, "label": "Button"}}),
+        json.dumps({"action": {"type": "click", "x": 102, "y": 100, "label": "Button"}}),
+        json.dumps({"action": {"type": "click", "x": 100, "y": 100, "label": "Button"}}),
         json.dumps({"action": {"type": "done", "text": "finished"}}),
     ]
     rt = _RealishRuntime()
@@ -460,25 +456,23 @@ def test_real_desktop_loop_guard_blocks_repeated_click_after_unchanged_screen(tm
         grounding_anchor=False,
         step_delay_ms=0,
         takeover_guard=False,
-        ui_settle=True,
-        ui_settle_timeout_ms=80,
-        ui_settle_interval_ms=10,
+        ui_settle=False,
         loop_guard=True,
     )
     engine = AgentEngine(settings, rt, store, provider=prov)
     res = asyncio.run(engine.run_task("Click the button"))
     assert res["status"] == "error"
-    assert any(e["data"].get("code") == "repeated_click" for e in res["events"])
+    assert any(e["data"].get("code") == "loop_guard" for e in res["events"])
     clicks = [a for a in rt.executed if a.type == "click"]
-    assert len(clicks) == 1, "loop guard must block the identical repeated click"
+    assert len(clicks) == 3, "loop guard must allow 3 clicks and block the 4th consecutive repeat"
     assert any(e["type"] == "loop_guard" for e in res["events"])
-    assert any(e["type"] == "ui_settle" and e["data"].get("screen_changed") is False for e in res["events"])
-    assert prov.calls == 2
+    assert prov.calls == 4
     store.close()
 
 
-def test_real_desktop_loop_guard_stops_repeated_key_after_unchanged_screen(tmp_path: Path):
+def test_real_desktop_loop_guard_stops_after_four_repeated_keys(tmp_path: Path):
     payloads = [
+        json.dumps({"action": {"type": "key", "keys": "enter"}}),
         json.dumps({"action": {"type": "key", "keys": "enter"}}),
         json.dumps({"action": {"type": "key", "keys": "enter"}}),
         json.dumps({"action": {"type": "key", "keys": "enter"}}),
@@ -493,9 +487,7 @@ def test_real_desktop_loop_guard_stops_repeated_key_after_unchanged_screen(tmp_p
         grounding_anchor=False,
         step_delay_ms=0,
         takeover_guard=False,
-        ui_settle=True,
-        ui_settle_timeout_ms=80,
-        ui_settle_interval_ms=10,
+        ui_settle=False,
         loop_guard=True,
     )
     engine = AgentEngine(settings, rt, store, provider=prov)
@@ -503,11 +495,10 @@ def test_real_desktop_loop_guard_stops_repeated_key_after_unchanged_screen(tmp_p
     assert res["status"] == "error"
     assert any(e["data"].get("code") == "loop_guard" for e in res["events"])
     keys = [a for a in rt.executed if a.type == "key"]
-    assert len(keys) == 1, "loop guard must block the repeated no-op key and stop the task"
+    assert len(keys) == 3, "loop guard must block the 4th consecutive identical key and stop the task"
     assert any(e["type"] == "loop_guard" for e in res["events"])
     assert any(e["type"] == "action" and e["data"].get("loop_guard") is True for e in res["events"])
-    assert any(e["type"] == "ui_settle" and e["data"].get("screen_changed") is False for e in res["events"])
-    assert prov.calls == 2, "must not keep re-querying the model after a blocked loop"
+    assert prov.calls == 4, "must not keep re-querying the model after a blocked loop"
     store.close()
 
 
@@ -764,20 +755,13 @@ def test_gateway_mode_local_monitor_escalates_confirm(tmp_path: Path, monkeypatc
     asyncio.run(scenario())
 
 
-def test_l0_open_and_type_macro_and_window_shortcuts(tmp_path: Path):
+def test_l0_open_and_type_macro_removed_and_window_shortcuts_kept(tmp_path: Path):
     from openskydive.local_commands import LocalCommandRouter
 
     router = LocalCommandRouter()
-    plans = router.match("open notepad and type hello world", screen_size=(1280, 800), runtime_mode="real")
-    assert plans is not None
-    assert [p.action.type for p in plans] == ["open_app", "type", "done"]
-    assert plans[0].action.text == "notepad"
-    assert plans[1].action.text == "hello world"
+    assert router.match("open notepad and type hello world", screen_size=(1280, 800), runtime_mode="real") is None
     assert router.match("open notepad and type hello world", screen_size=(1280, 800), runtime_mode="virtual") is None
-
-    zh = router.match("打开记事本然后输入你好", screen_size=(1280, 800), runtime_mode="real")
-    assert zh is not None
-    assert zh[0].action.text == "notepad" and zh[1].action.text == "你好"
+    assert router.match("打开记事本然后输入你好", screen_size=(1280, 800), runtime_mode="real") is None
 
     maxz = router.match("maximize window", screen_size=(1280, 800), runtime_mode="real")
     assert maxz is not None and maxz[0].action.keys == "win+up"

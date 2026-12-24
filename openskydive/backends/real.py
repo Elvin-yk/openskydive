@@ -369,7 +369,7 @@ def _input_delay(seconds: float, allowed: Callable[[], bool] | None) -> None:
 class _PhysicalMouseHook:
     """Low-level Windows mouse hook distinguishing hardware input from LLMHF_INJECTED."""
 
-    def __init__(self, move_deadzone: int = 6) -> None:
+    def __init__(self, move_deadzone: int = 32) -> None:
         self._deadzone = max(1, int(move_deadzone))
         self.seq = 0
         self.press_count = 0
@@ -1375,7 +1375,8 @@ class RealRuntime(Runtime):
                         raise _TargetChangedError("The target changed during pointer movement.")
                     if takeover_guard:
                         self._check_cursor_takeover_win(None, start_phys_seq=start_seq)
-                    if self._cursor_pos_win() != (x, y):
+                    actual = self._cursor_pos_win()
+                    if actual is not None and (abs(actual[0] - x) > 2 or abs(actual[1] - y) > 2):
                         raise _TargetChangedError("The pointer did not reach the verified target.")
                 self._win_button_down(button, dispatch_guard)
                 try:
@@ -1431,25 +1432,8 @@ class RealRuntime(Runtime):
                 start_hwnd = int(get_fg() or 0)
             except Exception:  # noqa: BLE001
                 start_hwnd = 0
-        initial_range = document_range
         for idx, ch in enumerate(text):
             _check_dispatch(dispatch_guard)
-            if document_range and idx:
-                # Wait only for the preceding code point. A changed range is
-                # never a reason to retry a write. The client checks the last one.
-                for delay in (0, .01, .025, .05):
-                    if delay:
-                        _input_delay(delay, dispatch_guard)
-                    if target_guard is not None and not target_guard():
-                        raise _TargetChangedError("Document input interrupted.")
-                    observed = self.notepad_selection(document_range.window)
-                    if initial_range.accepts_insertion(observed, text[:idx]):
-                        break
-                    if observed != document_range:
-                        raise _TargetChangedError("Document range changed during input.")
-                else:
-                    raise _TargetChangedError("The editor did not acknowledge the previous character.")
-                document_range = observed
             if (target_guard is not None and not target_guard()) or (
                 start_hwnd and idx > 0 and int(get_fg() or 0) != start_hwnd
             ):
@@ -1730,7 +1714,7 @@ class RealRuntime(Runtime):
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing click coordinates.")
                 button, count, click_speed = self._win_click_target(action, speed)
-                restore = bool(takeover_guard and click_speed <= 0)
+                restore = False
                 self._click_win(
                     action.x,
                     action.y,

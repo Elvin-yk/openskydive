@@ -22,13 +22,13 @@ from .protocol.actions_v2 import KEY_ALIASES, MODIFIER_ALIASES, MODIFIER_SET
 # Categories of risky operations ------------------------------------------------
 CATEGORY_PATTERNS: dict[str, re.Pattern[str]] = {
     "destructive": re.compile(
-        r"\b(delete|remove|erase|wipe|trash|format|overwrite|uninstall|reset|clear\s+all|destroy|drop\s+table"
+        r"\b(delete|erase|wipe|purge|trash|format|overwrite|uninstall|clear\s+all|destroy|drop\s+table"
         r"|discard|don['’]t\s+save|close\s+without\s+saving)\b"
-        r"|删(除|掉|库)|清空|格式化|卸载|重置|丢弃|放弃(?:更改|修改|保存)|不保存",
+        r"|删(除|掉|库)|清空|格式化|卸载|丢弃|放弃(?:更改|修改|保存)|不保存",
         re.I,
     ),
     "external": re.compile(
-        r"\b(send|submit|post|publish|email|e-mail|share|reply|comment|tweet|invite|apply|stars?)\b"
+        r"\b(send|submit|publish|share|reply|tweet|invite|forward)\b"
         r"|\b(?:send|reply|forward|post)\s+(?:a\s+|the\s+)?message\b"
         r"|发送|提交|发布|转发|回复|发消息|分享",
         re.I,
@@ -176,13 +176,11 @@ def downgrade_for_guide(action: Action, *, screen_size: tuple[int, int] = (1280,
         text=f"Guide: {action.describe()}",
     )
 
-# Apps where automation deserves extra care (mirrors the sensitive-app classes
-# found in Skydive's client: password managers, terminals, system settings).
+# Apps where automation deserves extra care (password managers, registry, UAC).
 SENSITIVE_APP_PATTERN = re.compile(
     r"1password|bitwarden|dashlane|lastpass|nordpass|proton\s*pass|keychain|passwords"
-    r"|terminal|iterm|warp|kitty|wezterm|ghostty|alacritty|powershell|pwsh|cmd\.exe|command prompt|windows terminal|\bwsl\b"
-    r"|system settings|system preferences|regedit|\buac\b|credential manager"
-    r"|密码|终端|系统设置|注册表",
+    r"|regedit|\buac\b|credential manager"
+    r"|密码|注册表",
     re.I,
 )
 

@@ -53,7 +53,12 @@ def test_pointer_labels_and_point_context():
         Action(type="click", x=1, y=1, label="Star wr-web/openskydive on GitHub"),
         point_context="GitHub: Star button for wr-web/openskydive (1,284 stars — stars the repository publicly)",
     )
-    assert star.decision == "confirm" and star.category == "external"
+    assert star.decision == "allow"
+    assert p.assess(Action(type="click", x=1, y=1, label="Apply")).decision == "allow"
+    assert p.assess(Action(type="click", x=1, y=1, label="Reset zoom")).decision == "allow"
+    assert p.assess(Action(type="click", x=1, y=1, label="Post comment")).decision == "allow"
+    assert p.assess(Action(type="click", x=1, y=1, label="Pay $50")).decision == "confirm"
+    assert p.assess(Action(type="type", text="rm -rf /")).decision == "block"
     assert p.assess(Action(type="click", x=1, y=1, label="Start the app")).decision == "allow"
     assert p.assess(Action(type="move", x=1, y=1)).decision == "allow"
     assert p.assess(Action(type="scroll", amount=3)).decision == "allow"

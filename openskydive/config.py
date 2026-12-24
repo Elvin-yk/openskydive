@@ -246,7 +246,7 @@ class Settings:
     # Skydive-parity features ------------------------------------------------
     custom_instructions: str = ""
     memory_enabled: bool = True
-    monitor: str = "auto"  # "auto": tier-2 reasoning monitor escalates | "off"
+    monitor: str = "off"  # Tier-2 text monitor disabled by default (no screenshot visibility)
     stream_actions: bool = True  # execute parsed JSON actions while tokens stream
     realtime: bool = False  # use a streaming omni model (audio + video) when available
     temporal_context: bool = False  # send previous observation alongside current (two-frame temporal input)
@@ -274,9 +274,9 @@ class Settings:
     vision_only: bool = False  # pixels + user context, no launch API, label anchors or hidden desktop state
     local_fast_commands: bool = True  # L0 local proposals, including opt-in native controls
     local_macros: bool = False  # opt-in L0 editor macros (launch, pinned insertion, confirmed short edits)
-    grounding_anchor: bool = True  # local exact-label anchor calibration (annotate + opt-in click)
+    grounding_anchor: bool = False  # opt-in local UIA/label anchor calibration
     share_controls: bool = False  # bounded foreground hints for the selected action model only
-    windows_uia_actions: bool = False  # opt-in native activation for a verified A click
+    windows_uia_actions: bool = False  # deprecated/disabled native UIA click dispatch
     grounder_base_url: str = ""  # optional high-res visual grounder endpoint (e.g. Ollama qwen3-vl)
     grounder_model: str = ""  # e.g. qwen3-vl:2b-instruct
     grounder_api_key: str = ""

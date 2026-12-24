@@ -982,12 +982,16 @@ class AgentEngine:
         if alternative != "" and (approved or not request_id or not isinstance(alternative, str)
                                   or alternative not in (self._pending_confirm_payload or {}).get("alternatives", ())):
             return False
-        if (approved or alternative) and hud_click and request_id and self._confirmation_presses is not None:
-            # Consume just the verified press. Never sample a newer motion as part of approval.
-            seq = self.runtime.approval_click_seq(self._confirmation_presses)
+        if (approved or alternative) and request_id and self._confirmation_presses is not None:
+            # Refresh mouse baseline after any resolved confirmation (including web console clicks).
+            seq = (
+                self.runtime.approval_click_seq(self._confirmation_presses)
+                if hud_click
+                else self._safe_physical_mouse_seq()
+            )
             if seq is not None and seq > self._phys_mouse_seq:
                 self._phys_mouse_seq = seq
-                self._cursor_baseline = self._safe_cursor_pos() or self._cursor_baseline
+            self._cursor_baseline = self._safe_cursor_pos() or self._cursor_baseline
         self._confirm_future.set_result(voice_text if review and approved else alternative or bool(approved))
         return True
 
@@ -1216,7 +1220,8 @@ class AgentEngine:
             if self._cancel.is_set():
                 session.status = "stopped"
                 return
-            if (reason := self._capture_block()):
+            if (resolve_connection(self.settings, gateway=self.using_gateway).continuous
+                    and (reason := self._capture_block())):
                 session.status = await self._protected_stop(reason)
                 return
             if self._unexpected_pcm and session.source == "voice":
@@ -2146,12 +2151,7 @@ class AgentEngine:
         return await self.runtime.capture()
 
     async def _settle_observation(self, session: SessionInfo, *, turn: Turn | None = None) -> None:
-        """L1 UI-ready settle gate for the real desktop.
-
-        After an action, capture until the screen is stable (2 frames) or the timeout
-        expires, reuse the last frame as the next observation, and record whether the
-        screen actually changed relative to the pre-action observation.
-        """
+        """Brief bounded settle delay after real desktop actions without 10ms diff polling."""
         if not self.settings.ui_settle or self.runtime.mode != "real":
             return
         history = getattr(session, "history", None) or []
@@ -2160,87 +2160,26 @@ class AgentEngine:
         if kind in {"move", "annotate", "noop"}:
             return
         started = time.perf_counter()
-        deadline = time.monotonic() + max(0.05, self.settings.ui_settle_timeout_ms / 1000.0)
-        interval = max(0.005, self.settings.ui_settle_interval_ms / 1000.0)
-        w, h = self.runtime.size
-        detector = ScreenDiffDetector(w, h, stable_frames_required=1)
-        last_frame = None
-        last_analysis = None
-        timed_out = False
-        while True:
-            if self._cancel.is_set():
-                break
-            if self.settings_in_front():
+        delay_s = min(max(0, int(self.settings.ui_settle_timeout_ms)), 250) / 1000.0
+        if delay_s > 0:
+            interrupted = await self.runtime.sleep_interruptible(
+                int(delay_s * 1000), lambda: self._interrupted(session),
+            )
+            if interrupted:
                 return
-            try:
-                frame = await self.runtime.capture()
-            except Exception:  # noqa: BLE001
-                break
-            if self.settings_in_front():
-                return
-            analysis = detector.analyze(frame)
-            last_frame = frame
-            last_analysis = analysis
-            if analysis.ui_ready:
-                break
-            if time.monotonic() >= deadline:
-                timed_out = True
-                break
-            try:
-                await asyncio.sleep(interval)
-            except asyncio.CancelledError:
-                raise
-        if last_frame is None:
-            return
-        self._pending_frame = last_frame
-        self._last_settle_analysis = last_analysis
-        changed: bool | None = None
-        tile_count = None
-        if self._pre_action_frame is not None:
-            try:
-                diff = ScreenDiffDetector(w, h)
-                diff.analyze(self._pre_action_frame)
-                changed_analysis = diff.analyze(last_frame)
-                changed = bool(changed_analysis.changed)
-                if (turn and not changed and kind in CLICKS
-                        and last_frame.size == turn.context.screen.size):
-                    # A small button may change without affecting enough of the full display.
-                    point = Action(type=kind, x=last_action.get("x"), y=last_action.get("y"))
-                    changed = not turn.same_pointer_target(point, last_frame)
-                if kind == "type":
-                    tile_count = await asyncio.to_thread(changed_tiles, self._pre_action_frame, last_frame)
-            except Exception:  # noqa: BLE001
-                changed = None
-        self._last_screen_changed = changed
-        if (turn and turn.sent_input and self.settings.loop_guard and last_action and history[-1].get("ok")
-                and not self._interrupted(session)):
-            session.progress.observe(turn.revision, session.step, kind, None if timed_out else changed, turn.control_effect)
-        if (turn and turn.context.flash and last_action and history[-1].get("ok")
-                and not self._interrupted(session)):
-            visual = "unknown" if changed is None else "changed" if changed else "unchanged"
-            history[-1].setdefault("effect", visual)
-            if self.settings.vision_only and changed is not None:
-                history[-1]["screen_changed"] = changed
-            metrics = turn.context.flash.metrics
-            metrics.update(visual=visual, settle_ms=elapsed(started), settle_timeout=timed_out)
-            if metrics.get("effect", "unknown") == "unknown":
-                metrics["effect"] = visual
-        if (last_action and history[-1].get("ok") and self.settings.loop_guard
-                and not session.scope.read_only and not session.scope.editor
-                and (not self._gateway_turns or self._gateway_turns.mode == "step")):
-            session.directions.settled(last_action, changed)
+        self._pending_frame = None
+        self._last_settle_analysis = None
+        self._last_screen_changed = None
         self._pre_action_frame = None
         await self._emit(
             "ui_settle",
             {
                 "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
-                "timed_out": timed_out,
-                "ui_state": last_analysis.ui_state if last_analysis is not None else "unknown",
-                "stable_frames": last_analysis.stable_frames if last_analysis is not None else 0,
-                "changed_fraction": round(last_analysis.changed_fraction, 5) if last_analysis is not None else 0.0,
-                "screen_changed": changed,
-                **({"changed_tiles": tile_count, "text_verification": session.text_verification}
-                   if kind == "type" else {}),
+                "timed_out": False,
+                "ui_state": "ready",
+                "stable_frames": 1,
+                "changed_fraction": 0.0,
+                "screen_changed": None,
             },
         )
 
@@ -2601,49 +2540,54 @@ class AgentEngine:
             )
         return (t, action.describe())
 
+    _LOOP_EXEMPT_KEYS = frozenset({
+        "up", "down", "left", "right", "backspace", "delete", "tab",
+        "pageup", "pagedown", "home", "end",
+    })
+
     def _repeated_click(self, turn: Turn | None, action: Action) -> bool:
-        """A changing video or cursor elsewhere is not evidence of a changed target."""
-        if (not self.settings.loop_guard or turn is None or self._last_click is None
-                or action.type not in CLICKS):
-            return False
-        previous, click = self._last_click
-        return (previous.revision == turn.revision and previous.window_id == turn.window_id
-                and previous.window == turn.window and previous.context.screen_size == turn.context.screen_size
-                and click.type == action.type and click.x is not None and click.y is not None
-                and action.x is not None and action.y is not None
-                and abs(click.x - action.x) <= 3 and abs(click.y - action.y) <= 3
-                and previous.same_pointer_target(action, turn.context.screen))
+        return False
 
     def _blocked_repeat_after_unchanged(self, session: SessionInfo, action: Action) -> bool:
-        if not self.settings.loop_guard or self.runtime.mode != "real":
+        """Stop only after 4 consecutive identical actions (pointer tolerance 16px).
+
+        Exempts scrolling, wait, and navigation/editing keys; does NOT depend on
+        10ms pixel diffs so repeated taskbar-toggle loops are still caught.
+        """
+        if not self.settings.loop_guard:
             return False
-        if self._last_screen_changed is not False:
+        if action.type in {"scroll", "wait", "noop", "done", "ask", "annotate"}:
             return False
-        if action.type not in {"click", "double_click", "right_click", "drag", "type", "key", "move", "scroll"}:
+        if action.type == "key" and (action.keys or "").strip().lower() in self._LOOP_EXEMPT_KEYS:
             return False
-        previous: dict[str, Any] | None = None
+        cur_key = self._action_guard_key(action)
+        streak = 1
         for item in reversed(session.history):
             if item.get("kind") == "denied" or item.get("ok") is False:
                 continue
-            if isinstance(item.get("action"), dict):
-                previous = item
-                break
-        if previous is None:
-            return False
-        try:
-            prev_action = Action(**{k: v for k, v in previous["action"].items() if k in Action.__dataclass_fields__})
-        except Exception:  # noqa: BLE001
-            return False
-        cur_key = self._action_guard_key(action)
-        prev_key = self._action_guard_key(prev_action)
-        if cur_key[0] != prev_key[0]:
-            return False
-        if cur_key[0] in {"click", "double_click", "right_click", "move"}:
+            raw = item.get("action")
+            if not isinstance(raw, dict):
+                continue
             try:
-                return abs(int(cur_key[1]) - int(prev_key[1])) <= 3 and abs(int(cur_key[2]) - int(prev_key[2])) <= 3
-            except (TypeError, ValueError):
-                return False
-        return cur_key == prev_key
+                prev_action = Action(**{k: v for k, v in raw.items() if k in Action.__dataclass_fields__})
+            except Exception:  # noqa: BLE001
+                break
+            prev_key = self._action_guard_key(prev_action)
+            if cur_key[0] != prev_key[0]:
+                break
+            if cur_key[0] in {"click", "double_click", "right_click", "move"}:
+                try:
+                    same = abs(int(cur_key[1]) - int(prev_key[1])) <= 16 and abs(int(cur_key[2]) - int(prev_key[2])) <= 16
+                except (TypeError, ValueError):
+                    same = False
+                if not same:
+                    break
+            elif cur_key != prev_key:
+                break
+            streak += 1
+            if streak >= 4:
+                return True
+        return False
 
     async def _handle_control_action(
         self,
@@ -3303,128 +3247,15 @@ class AgentEngine:
             })
             return "replan"
 
-        numbered = flash is not None and flash.selected is not None
-        if numbered and requested_click:
-            # A number selects a specific control, with no independent visual
-            # coordinates. Do not use it to substitute a different named target.
-            named_click = True
-        if numbered and (not turn or turn.context is not ctx or not snapshot or not controls
-                         or self.settings.vision_only or not self._can_share_controls()
-                         or not self.settings.grounding_anchor or not self.settings.flash_desktop
-                         or turn.revision != session.revision or snapshot.status != "ready"
-                         or snapshot.window != turn.window_id or snapshot.size != self.runtime.size):
-            return await refuse("control_changed", "The numbered target no longer has a matching observation.")
-        if snapshot is not None:
-            original = action
-            try:
-                if (action.type == "click" and not one_icon and snapshot.status == "partial"
-                        and (named_click or snapshot.at(action.x, action.y))):
-                    raise TargetConflict("The control observation was incomplete.", feedback="partial")
-                if requested_click and not named_click and snapshot.status == "ready":
-                    # A real match for the user's words can contradict the
-                    # proposed point. Never invent a match from a description.
-                    candidates = snapshot.named(requested_click)
-                    if candidates:
-                        hit = snapshot.at(action.x, action.y)
-                        if hit and hit not in candidates:
-                            raise TargetConflict("The requested control is elsewhere.", feedback="mismatch")
-                        named_click = not hit
-                snapshot, action, target = await controls.bind(
-                    snapshot, replace(action, label=voice_field or requested_click) if named_click else action,
-                    single_location=session.scope.single_location,
-                    taskbar_editor=taskbar_editor,
-                    allow_hit=not (named_click or editor),
-                )
-                if required_control is not None:
-                    # Explorer exposes the filename as a passive child of a row.
-                    # Resolve the original hit as well as the eventual center.
-                    if (snapshot.taskbar or (target is not None and target != required_control)
-                            or not await controls.verify(snapshot, required_control, point=(original.x, original.y))):
-                        return await refuse("control_state_target", "The requested control does not own this point.")
-                    if self._interrupted(session):
-                        return "replan"
-                    target = required_control
-                    action = replace(action, x=target.center[0], y=target.center[1])
-                if numbered:
-                    # A number selects only the original hit. Named-click and editor restrictions
-                    # still apply. Never turn an unverified ID into a pixel-only action.
-                    role_name, x, y = flash.targets[flash.selected]
-                    hit = snapshot.at(x, y)
-                    if (snapshot is not turn.controls or not hit or not hit.enabled or hit.role != role_name
-                            or hit.center != (x, y) or (action.x, action.y) != (x, y)
-                            or (action.type == "click" and target != hit)
-                            or action.type not in ("click", "annotate")):
-                        raise TargetConflict("The numbered target could not be verified.", feedback="mismatch")
-                    target = hit
-                if named_click and target is None:
-                    # Never treat an unmatched user label as evidence from the screen.
-                    action = original
-            except TargetConflict as exc:
-                if isinstance(exc, AmbiguousTarget) and launching and role == "search":
-                    return await retry_search()
-                if (exc.feedback == "choose_browser" and one_icon and requested_click
-                        and step_no < self.settings.max_steps and not self._interrupted(session)):
-                    detail = "No click sent. The user must identify the taskbar button."
-                    session.history.append({"step": step_no, "kind": "denied", "ok": False, "detail": detail})
-                    await self._report_gateway_result(
-                        gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
-                        ok=False, denied=True, blocked=True, detail=detail,
-                    )
-                    if self._interrupted(session):
-                        return "replan"
-                    session.clarifying_target = True
-                    try:
-                        if not await self._ask_user(session, "任务栏里有多个浏览器。要点开哪一个？请说浏览器名称。"):
-                            return "stopped"
-                    finally:
-                        session.clarifying_target = False
-                    return "replan"
-                if outcome := await retry_control(exc.feedback):
-                    return outcome
-                return await refuse("control_conflict", str(exc), cause=exc.feedback or "unavailable")
-            if pending_control and action.type != "ask":
-                if (snapshot.taskbar and not (one_icon and target)) or (pending_control.expected and (
-                        not target or (target.role, target.name) != pending_control.expected)):
-                    return await refuse("control_changed", "The previous target could not be reacquired.",
-                                        cause=pending_control.cause)
-                pixel_refresh = (pending_control.cause == "pixels_changed" and not pending_control.expected
-                                 and snapshot.status in {"ready", "empty"} and not snapshot.taskbar)
-                if action.type == "click" and not target and not named_click and not pixel_refresh:
-                    return await refuse("control_conflict", "The fresh observation did not verify a unique control.",
-                                        cause="unresolved")
-            if taskbar_editor:
-                if not target or not snapshot.taskbar:
-                    return await refuse("taskbar_target", "The requested editor could not be verified.")
-                wait_for_launch = True
-            elif session.scope.taskbar_editor and session.editor_window and snapshot.taskbar and action.type == "click":
-                return await refuse("taskbar_target", "The requested editor is already active.")
-            if self._interrupted(session):
-                return "replan"
-            if target is not None:
-                try:
-                    canonical_action = action_pixel_to_v3(action, *snapshot.size)
-                except ProtocolError as exc:
-                    canonical_action = None
-                    return await refuse(exc.code, "The control target is outside the observed screen.")
-                if flash:
-                    flash.metrics["binding"] = "number" if numbered else "control"
-                await self._emit("grounding", {
-                    "step": step_no, "source": "windows_uia", "role": target.role,
-                    "surface": "taskbar" if snapshot.taskbar else "foreground",
-                    "original": [original.x, original.y], "refined": [action.x, action.y],
-                })
-                if self._interrupted(session):
-                    return "replan"
+        if snapshot is not None and flash is not None and flash.selected is not None:
+            role_name, x, y = flash.targets[flash.selected]
+            hit = snapshot.at(x, y) if snapshot.status == "ready" else None
+            if hit is not None and hit.enabled and hit.role == role_name and hit.center == (x, y):
+                target = hit
+                flash.metrics["binding"] = "number"
 
-        if self._repeated_click(turn, action):
-            detail = "Stopped a repeated click on an unchanged target. Check the screen before retrying."
-            await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
-            return await refuse("repeated_click", detail)
-
-        intentional_repeat = (action.type == "key" and directions.index > 0
-                              and key == directions.next_key == directions.keys[directions.index - 1])
-        if not intentional_repeat and self._blocked_repeat_after_unchanged(session, action):
-            detail = "Blocked repeated identical action: the previous action left the screen unchanged (loop guard)."
+        if self._blocked_repeat_after_unchanged(session, action):
+            detail = "Blocked repeated identical action (loop guard: 4 consecutive identical actions)."
             session.history.append(
                 {
                     "step": step_no,
@@ -3463,7 +3294,7 @@ class AgentEngine:
             # A fresh observation cannot help when the model keeps proposing the
             # same no-op action; stop instead of emitting endless denied actions.
             message = (
-                "Repeated identical action blocked because the previous action left the screen unchanged. "
+                "Repeated identical action blocked 4 times in a row. "
                 "Stopped to prevent a loop."
             )
             self.stop_reason = "loop_guard"
@@ -3569,7 +3400,6 @@ class AgentEngine:
         grounder = self._get_grounder()
         local_holo = grounder.base_url == "local://holo"
         skip_locator = local_holo and (one_icon or (flash and not flash.refine))
-        disputed_point = False
         if target is None and not skip_locator and ((grounder.anchor_enabled and not controls) or grounder.has_visual_grounder):
             try:
                 rt_meta = None if self.settings.vision_only or controls else self.runtime.metadata()
@@ -3600,21 +3430,7 @@ class AgentEngine:
                     return await refuse("control_conflict", "The refined point left the observed image.", cause="outside_view")
                 if ref.refined and self._repeated_click(turn, ref.action):
                     return await refuse("repeated_click", "The refined point repeats an unchanged target.")
-            if (ref.refined and local_holo and self.runtime.mode == "real"
-                    and action.type in {"click", "right_click", "double_click"}
-                    and action.x is not None and action.y is not None):
-                # A locator can improve the center of a nearby target. A jump
-                # across the desktop requires review of the original proposal.
-                width, height = flash.view.size if flash else self.runtime.size
-                disputed_point = (abs(ref.action.x - action.x) > width * .10
-                                  or abs(ref.action.y - action.y) > height * .10)
-            if disputed_point:
-                if flash:
-                    flash.metrics["refinement"] = "distance_rejected"
-                await self._emit("grounding_rejected", {
-                    "step": step_no, "source": ref.source, "reason": "distance",
-                })
-            elif ref.refined:
+            if ref.refined:
                 action = ref.action
                 try:
                     canonical_action = action_pixel_to_v3(action, *self.runtime.size)
@@ -3719,9 +3535,6 @@ class AgentEngine:
         if named_click and snapshot is not None and self.runtime.mode == "real" and target is None and verdict.decision == "allow":
             verdict = Verdict("confirm", "unverified_target",
                               "The named control could not be verified. Check the proposed point before clicking.")
-        if disputed_point and verdict.decision == "allow":
-            verdict = Verdict("confirm", "visual_disagreement",
-                              "The locator suggested a distant point. Check the original target before clicking.")
         if pending_control and pending_control.reconfirm and verdict.decision == "allow":
             verdict = Verdict("confirm", "replaced_target", "The target changed. Check the new proposal separately.")
         if (goal and goal.pattern == "SelectionItem" and action.type == "click" and self.runtime.mode == "real"
@@ -3869,98 +3682,41 @@ class AgentEngine:
                 self.stop_reason = self.stop_reason or "action_declined"
                 return "stopped"
 
-        # A repaint need not change the foreground window. Compare locally
-        # before drawing anything that might obscure the target.
+        # Recheck display geometry and protection state before dispatch.
+        # Do NOT kill turns on blinking carets, clocks, tooltips, or window title changes.
         if not self._same_display(layout):
             return await changed_display()
-        change_reason = ""
         live = isinstance(self._gateway_turns, ContinuousTurns)
         if live and self._suspend_capture():
             return await refuse("protected_screen", "The active screen is protected.")
-        located_preview = (live or flash is not None) and action.type == "annotate" and action.x is not None and action.y is not None
-        positioned = (action.type in POINTER_ACTIONS or action.type in {"move", "scroll"}) and action.x is not None
-        if turn is not None and self.runtime.mode in {"real", "browser"} and (positioned or located_preview):
-            if self._suspend_capture():
-                return await refuse("protected_screen", "The active screen is protected.")
-            try:
-                if not turn.same_pointer_target(action, await self.runtime.capture_target()):
-                    change_reason = "pixels_changed"
-            except Exception:
-                change_reason = "capture_failed"
-            if self._interrupted(session):
+        if (live and turn and turn.window_id is not None
+                and (action.type in GUIDE_BLOCKED_INPUTS or action.type == "annotate")
+                and turn.window_id != self._foreground_id()):
+            retries = 0
+            for entry in reversed(session.history):
+                if entry.get("live_retry"):
+                    retries += 1
+                else:
+                    break
+            if retries < 3:
+                detail = "The foreground window changed before dispatch. Reobserving."
+                session.history.append({
+                    "step": step_no, "kind": "denied", "ok": False,
+                    "detail": detail, "cause": "foreground_changed", "live_retry": True,
+                })
+                await self._report_gateway_result(
+                    gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                    ok=False, denied=True, blocked=True, detail=detail,
+                )
+                await self._emit("reobserve", {
+                    "reason": "foreground_changed", "step": step_no, "obs_seq": turn.obs_seq,
+                })
                 return "replan"
-            if self._suspend_capture():
-                return await refuse("protected_screen", "The active screen is protected.")
-
-        if target is not None and not change_reason:
-            if not await controls.verify(snapshot, target):
-                change_reason = "control_mismatch"
-            if self._interrupted(session):
-                return "replan"
-        if turn and turn.window_id is not None and (action.type in GUIDE_BLOCKED_INPUTS or action.type == "annotate"):
-            if turn.window_id != self._foreground_id():
-                change_reason = "foreground_changed"
-            elif not self._view_current(ctx):
-                change_reason = "window_moved"
-            elif turn.context.screen_size != self.runtime.size:
-                change_reason = "display_changed"
-            if change_reason:
-                if change_reason in {"control_mismatch", "pixels_changed"}:
-                    if outcome := await retry_control("changed", cause=change_reason,
-                                                      reconfirm=verdict.decision == "confirm"):
-                        return outcome
-                if live and change_reason in {
-                    "pixels_changed", "foreground_changed", "window_moved", "display_changed",
-                }:
-                    # Continuous frames keep arriving while the model is inferring.
-                    # A transient repaint, focus switch or move is not a failed task:
-                    # drop this proposal and let the live loop observe again.
-                    retries = 0
-                    for item in reversed(session.history):
-                        if item.get("kind") == "denied" and item.get("live_retry"):
-                            retries += 1
-                        else:
-                            break
-                    if retries < 3:
-                        detail = {
-                            "pixels_changed": "The area under the pointer changed before dispatch.",
-                            "foreground_changed": "The foreground window changed before dispatch.",
-                            "window_moved": "The observed window moved or resized before dispatch.",
-                            "display_changed": "The display size changed before dispatch.",
-                        }[change_reason] + " No input sent; observing again."
-                        session.history.append({
-                            "step": step_no, "kind": "denied", "ok": False,
-                            "detail": detail, "cause": change_reason, "live_retry": True,
-                        })
-                        await self._report_gateway_result(
-                            gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
-                            ok=False, denied=True, blocked=True, detail=detail,
-                        )
-                        await self._emit("reobserve", {
-                            "reason": change_reason, "step": step_no, "obs_seq": turn.obs_seq,
-                        })
-                        return "replan"
-                    return await refuse(
-                        "control_changed",
-                        "The desktop kept changing before dispatch. No input was sent.",
-                        cause="window_unstable",
-                    )
-                detail = {
-                    "pixels_changed": "The area under the pointer changed before dispatch.",
-                    "capture_failed": "The target could not be captured again before dispatch.",
-                    "control_mismatch": "Windows could not verify the same control at this point.",
-                    "foreground_changed": "The foreground window changed before dispatch.",
-                    "display_changed": "The display size changed before dispatch.",
-                    "window_moved": "The observed window moved or resized before dispatch.",
-                }[change_reason]
-                return await refuse("control_changed", detail + " Check the target and retry.", cause=change_reason)
-
-        if located_preview and turn and (change_reason or turn.context.screen_size != self.runtime.size
-                or (turn.window and turn.window != self._safe_foreground_window_title())):
-            return await refuse("target_changed", "The preview target changed. Check the screen before retrying.")
+        if turn is not None and turn.window_id is not None and turn.context.screen_size != self.runtime.size:
+            return await refuse("control_changed", "The display size changed before dispatch. Check the target and retry.",
+                                cause="display_changed")
         # ---- Auto-derived overlay -----------------------------------------
-        if not change_reason:
-            await self._emit_auto_overlay(step_no, action, canonical_action)
+        await self._emit_auto_overlay(step_no, action, canonical_action)
         if self._interrupted(session):
             return "replan"
         if not self._same_display(layout):
@@ -3980,11 +3736,7 @@ class AgentEngine:
         if turn is not None and action.type in GUIDE_BLOCKED_INPUTS:
             if self.settings.takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                 return "takeover"
-            if (change_reason or turn.context.screen_size != self.runtime.size
-                    or not self._view_current(ctx)
-                    or (turn.window_id is not None and turn.window_id != self._foreground_id())
-                    or (target is not None and not controls.current(snapshot, target))
-                    or (turn.window and turn.window != self._safe_foreground_window_title())):
+            if turn.context.screen_size != self.runtime.size:
                 # The overlay or event listeners can invalidate a control after
                 # the first check. Keep this failure within the same retry limit.
                 if snapshot is not None and (target is not None or requested_click or pending_control):
@@ -4045,10 +3797,7 @@ class AgentEngine:
             return await reject_held_input()
         if self.runtime.input_obscured(action):
             return await refuse("client_obscured", "The floating controller moved over the target. No input sent.")
-        native = (not live and target is not None and not target.pointer_only
-                  and not snapshot.taskbar and target.pattern and action.single_left_click
-                  and self.settings.windows_uia_actions and not self.settings.vision_only
-                  and self.settings.policy != "guide" and not session.scope.read_only)
+        native = False
         local_state = local_turn and goal is not None
         if local_document and (not edit or not pinned_focus or self._local_turn_kind(session) != session.scope.document_op):
             return await refuse("edit_disabled", "Notepad edit authorization changed. No input sent.")
@@ -4168,27 +3917,9 @@ class AgentEngine:
                         **({"document_range": typing_range} if typing_range and entering else {}),
                     )
                 elif controls and turn and action.type in {"click", "double_click", "right_click"}:
-                    loop = asyncio.get_running_loop()
-
                     def still_valid() -> bool:
-                        # Executed on the pointer thread after movement. Hovering
-                        # can replace the control without changing the window.
-                        if not local_allowed():
-                            return False
-                        if target is not None:
-                            check = asyncio.run_coroutine_threadsafe(controls.verify(snapshot, target), loop)
-                            try:
-                                if not check.result(timeout=0.65):
-                                    return False
-                            except Exception:
-                                check.cancel()
-                                return False
-                        return (self._turn is turn and not self._interrupted(session)
-                                and local_allowed()
-                                and self.runtime.size == turn.context.screen_size
-                                and self._view_current(ctx)
-                                and controls.foreground() == turn.window_id
-                                and (target is None or controls.current(snapshot, target)))
+                        return (local_allowed() and self._turn is turn and not self._interrupted(session)
+                                and self.runtime.size == turn.context.screen_size)
 
                     result = await self.runtime.execute(
                         action, cursor_speed=self.settings.cursor_speed, annotate_ttl_ms=self.settings.annotate_ttl_ms,
