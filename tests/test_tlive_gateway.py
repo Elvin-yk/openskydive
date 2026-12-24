@@ -61,3 +61,150 @@ def test_tlive_adapter_canonicalizes_model_key_aliases():
         await session.close()
 
     asyncio.run(run())
+
+
+def test_compact_v2_type_click_fences_and_canonical_keys():
+    from openskydive.compact_v2 import parse_compact_plans_v2
+
+    p = parse_compact_plans_v2("type FOO=bar")[0].action
+    assert p.type == "type" and p.text == "FOO=bar"
+
+    c = parse_compact_plans_v2("click 100 200 id=btn1")[0].action
+    assert c.type == "click" and (c.x, c.y) == (100, 200) and c.label == "id=btn1"
+
+    k = parse_compact_plans_v2("key Ctrl + Shift + S")[0].action
+    assert k.keys == "ctrl+shift+s"
+    kw = parse_compact_plans_v2("key win+r")[0].action
+    assert kw.keys == "meta+r"
+
+    fenced = parse_compact_plans_v2("Here is the next step:\n```text\nclick 50 60 Save\n```\nDone.")
+    assert len(fenced) == 1 and fenced[0].action.type == "click" and fenced[0].action.label == "Save"
+
+
+def test_sanitize_model_action_and_extract_json_object():
+    import pytest
+    from openskydive.protocol.errors import COORDINATE_OUT_OF_RANGE, ProtocolError
+    from openskydive.protocol.client_v2 import extract_json_object, sanitize_model_action
+
+    raw_text = 'Sure!\n```json\n{"type": "click", "x": 500.0, "y": 1003,}\n```'
+    assert extract_json_object(raw_text) == '{"type": "click", "x": 500.0, "y": 1003}'
+
+    cleaned = sanitize_model_action({
+        "type": "click", "x": -4, "y": 1005.0, "reasoning": "x", "label": None, "extra_ignored": None,
+    })
+    assert cleaned == {"type": "click", "x": 0, "y": 1000}
+
+    with pytest.raises(ProtocolError) as exc_lo:
+        sanitize_model_action({"type": "click", "x": -6, "y": 10})
+    assert exc_lo.value.code == COORDINATE_OUT_OF_RANGE
+    with pytest.raises(ProtocolError) as exc_hi:
+        sanitize_model_action({"type": "click", "x": 10, "y": 1006})
+    assert exc_hi.value.code == COORDINATE_OUT_OF_RANGE
+
+
+def test_desktop_stream_strips_none_optional_fields():
+    from openskydive.providers.desktop_stream import validate_desktop_step
+
+    out = validate_desktop_step({"type": "click", "x": 100, "y": 200, "label": None, "text": None}, vision_only=False)
+    assert out == {"type": "click", "x": 100, "y": 200}
+
+
+def test_tlive_forwards_user_messages_and_emits_invalid_action():
+    import asyncio
+    from openskydive.gateway.adapters import SessionConfig, TurnRequest
+    from openskydive.protocol import INVALID_ACTION, FramePacket
+
+    seen = {}
+
+    class CapturingRuntime:
+        calibrator = None
+
+        def generate(self, **kwargs):
+            seen.update(kwargs)
+            return {"text": "bad", "actions": [], "parse_ok": False, "parse_error": "oops", "token_ids": [1]}
+
+    async def run():
+        adapter = TLiveOmniAdapter(model_id="dummy", checkpoint_dir=None, load_in_4bit=False)
+        adapter._runtime = CapturingRuntime()
+        session = await adapter.open(SessionConfig(session_id="s_msg", mode="realtime", task="Open app"))
+        frame = FramePacket(
+            session_id="s_msg", frame_seq=1, capture_ts_ms=1, mime="image/jpeg",
+            width=64, height=36, screen_width=640, screen_height=360, data=b"jpeg",
+        )
+        events = [
+            ev async for ev in session.infer(
+                TurnRequest(
+                    session_id="s_msg", turn_id="t1", obs_seq=1, step=1, frame=frame,
+                    user_messages=["switch to dark mode"],
+                )
+            )
+        ]
+        assert seen["user_messages"] == ["switch to dark mode"]
+        errs = [ev for ev in events if ev.kind == "error"]
+        assert len(errs) == 1 and errs[0].data["code"] == INVALID_ACTION
+        await session.close()
+
+    asyncio.run(run())
+
+
+def test_step_adapter_retries_once_on_invalid_action():
+    import asyncio
+    from openskydive.gateway.adapters import SessionConfig, TurnRequest, _StepAdapterSession
+    from openskydive.protocol import INVALID_ACTION, FramePacket
+    from openskydive.providers.base import Provider
+
+    class FlakyProvider(Provider):
+        name = "flaky"
+        streaming = True
+
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        async def stream_raw(self, ctx):
+            self.calls += 1
+            if self.calls == 1:
+                yield "not json"
+            else:
+                yield '{"action": {"type": "done", "text": "recovered"}}'
+
+    class AlwaysBadProvider(Provider):
+        name = "always-bad"
+        streaming = True
+
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        async def stream_raw(self, ctx):
+            self.calls += 1
+            yield "still not json"
+
+    async def run():
+        frame = FramePacket(
+            session_id="s_r", frame_seq=1, capture_ts_ms=1, mime="image/jpeg",
+            width=64, height=36, screen_width=640, screen_height=360, data=b"jpeg",
+        )
+        # Note: use minimal real JPEG bytes so FramePacket.to_pil() succeeds.
+        import io
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 36), (0, 0, 0)).save(buf, format="JPEG")
+        frame = FramePacket(
+            session_id="s_r", frame_seq=1, capture_ts_ms=1, mime="image/jpeg",
+            width=64, height=36, screen_width=640, screen_height=360, data=buf.getvalue(),
+        )
+        flaky = FlakyProvider()
+        sess = _StepAdapterSession(SessionConfig(session_id="s_r", mode="step", task="t"), flaky)
+        events = [ev async for ev in sess.infer(TurnRequest(session_id="s_r", turn_id="t1", obs_seq=1, step=1, frame=frame))]
+        assert flaky.calls == 2
+        assert any(ev.kind == "action" and ev.data["action"]["type"] == "done" for ev in events)
+
+        bad = AlwaysBadProvider()
+        sess2 = _StepAdapterSession(SessionConfig(session_id="s_r", mode="step", task="t"), bad)
+        events2 = [ev async for ev in sess2.infer(TurnRequest(session_id="s_r", turn_id="t2", obs_seq=1, step=1, frame=frame))]
+        assert bad.calls == 2
+        errs = [ev for ev in events2 if ev.kind == "error"]
+        assert len(errs) == 1 and errs[0].data["code"] == INVALID_ACTION
+
+    asyncio.run(run())

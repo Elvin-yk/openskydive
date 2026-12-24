@@ -175,7 +175,7 @@ def test_hd_only_changes_a_requested_real_normalized_marker(mode, output, enable
     client = create_provider(Settings(
         provider="openai", model="synthetic", openai_hd_points=enabled,
         openai_tool_calling=output == "tools", openai_json_format="pixel" if output == "tools" else output,
-    )).l3
+    ))
     messages = client._build_tool_messages(ctx) if output == "tools" else client._payload(ctx)["messages"]
     urls = [block["image_url"]["url"] for block in messages[-1]["content"] if block["type"] == "image_url"]
     assert len(urls) == 1

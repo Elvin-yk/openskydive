@@ -22,9 +22,10 @@ from typing import Any, AsyncIterator
 
 from ..actions import Action
 from ..compact_v2 import encode_action_compact_v2
-from ..protocol.client_v2 import canonicalize_model_action_keys
+from ..protocol.client_v2 import canonicalize_model_action_keys, sanitize_model_action
 from ..protocol import (
     COORDINATE_SPACE,
+    INVALID_ACTION,
     MODEL_UNAVAILABLE,
     TERMINAL_ACTION_TYPES,
     FramePacket,
@@ -165,6 +166,7 @@ class _TLiveRuntime:
         screen_size: tuple[int, int],
         frame_bytes: bytes,
         history_lines: list[str],
+        user_messages: list[str] | None = None,
         max_new_tokens: int | None = None,
     ) -> dict[str, Any]:
         self.ensure_loaded()
@@ -173,6 +175,10 @@ class _TLiveRuntime:
         instructions_text = str(instructions or "").strip()
         if instructions_text:
             task_text = f"{task_text}\n{instructions_text}" if task_text else instructions_text
+        for msg in list(user_messages or []):
+            cleaned = str(msg or "").strip()
+            if cleaned:
+                task_text = f"{task_text}\nUser follow-up: {cleaned}" if task_text else cleaned
         if not task_text:
             task_text = "Continue the task from the screenshot."
         w, h = int(screen_size[0]), int(screen_size[1])
@@ -228,6 +234,7 @@ class _TLiveOmniSession(AdapterSession):
                     screen_size=(screen_w, screen_h),
                     frame_bytes=frame.data,
                     history_lines=history_lines,
+                    user_messages=list(req.user_messages or []),
                 )
                 loop.call_soon_threadsafe(queue.put_nowait, ("done", res))
             except Exception as exc:  # noqa: BLE001
@@ -290,19 +297,20 @@ class _TLiveOmniSession(AdapterSession):
             yield AdapterEvent(
                 "error",
                 {
-                    "code": MODEL_UNAVAILABLE,
+                    "code": INVALID_ACTION,
                     "message": f"TLive-Omni output did not parse: {result.get('parse_error') or raw_text[:160]}",
-                    "retryable": False,
+                    "retryable": True,
                 },
             )
             return
         # Closed-loop re-observation: emit strictly one action per turn.
         try:
-            norm_action = validate_v3_action(canonicalize_model_action_keys(actions[0]))
+            sanitized = sanitize_model_action(canonicalize_model_action_keys(actions[0]))
+            norm_action = validate_v3_action(sanitized)
         except Exception as exc:  # noqa: BLE001
             yield AdapterEvent(
                 "error",
-                {"code": MODEL_UNAVAILABLE, "message": f"invalid action: {exc}", "retryable": False},
+                {"code": INVALID_ACTION, "message": f"invalid action: {exc}", "retryable": True},
             )
             return
         event_data: dict[str, Any] = {

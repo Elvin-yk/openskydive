@@ -15,6 +15,8 @@ import re
 from typing import Any
 
 from .actions import Action, ActionError, ParsedPlan, normalize_action
+from .protocol.actions_v2 import canonicalize_key_chord
+from .protocol.errors import ProtocolError
 
 _COMMAND_ALIASES = {
     "open_app": "open_app",
@@ -275,9 +277,22 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
     if cmd in _CLICK_COMMANDS:
         if len(tokens) < 2:
             raise ActionError(f"{cmd} requires X Y")
-        opts, remainder = _leading_options(tokens[2:])
-        label = " ".join(remainder).strip() or "ui element"
-        data: dict[str, Any] = {"type": cmd, "x": _parse_int(tokens[0]), "y": _parse_int(tokens[1]), "label": label}
+        known_click_opts = {"button", "count", "click_count", "speed", "hold_ms", "label"}
+        opts: dict[str, str] = {}
+        remainder: list[str] = []
+        parsing_opts = True
+        for tok in tokens[2:]:
+            if parsing_opts and "=" in tok and not tok.startswith("="):
+                k, _, v = tok.partition("=")
+                k_clean = k.strip()
+                if k_clean in known_click_opts:
+                    opts[k_clean] = v
+                    continue
+            parsing_opts = False
+            remainder.append(tok)
+        label = opts.pop("label", None)
+        label_text = _unescape_text(label) if label is not None else (" ".join(remainder).strip() or "ui element")
+        data: dict[str, Any] = {"type": cmd, "x": _parse_int(tokens[0]), "y": _parse_int(tokens[1]), "label": label_text}
         if cmd == "click":
             if "button" in opts:
                 data["button"] = opts["button"]
@@ -386,11 +401,20 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         return normalize_action(data, width, height)
 
     if cmd == "type":
-        opts, remainder = _leading_options(tokens)
+        known_type_opts = {"mode", "interval_ms", "text"}
+        opts: dict[str, str] = {}
+        idx = 0
+        while idx < len(tokens) and "=" in tokens[idx] and not tokens[idx].startswith("="):
+            k, _, v = tokens[idx].partition("=")
+            if k.strip() not in known_type_opts:
+                break
+            opts[k.strip()] = v
+            idx += 1
+        remainder = tokens[idx:]
         if "text" in opts:
-            text = opts["text"]
+            text = _unescape_text(opts["text"])
         elif not opts:
-            # Preserve literal text including leading whitespace after the command.
+            # Preserve literal text including leading whitespace and arbitrary KEY=VALUE pairs.
             text = _unescape_text(rest)
         else:
             text = _unescape_text(" ".join(remainder))
@@ -407,6 +431,10 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         keys, opts = _key_chord_and_options(tokens)
         if not keys:
             raise ActionError("key requires KEYS")
+        try:
+            keys = canonicalize_key_chord(keys)
+        except ProtocolError:
+            pass
         data = {"type": "key", "keys": keys}
         if "hold_ms" in opts:
             data["hold_ms"] = _parse_int(opts["hold_ms"])
@@ -418,10 +446,19 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         keys, _ = _key_chord_and_options(tokens)
         if not keys:
             raise ActionError("key_down requires KEYS")
+        try:
+            keys = canonicalize_key_chord(keys)
+        except ProtocolError:
+            pass
         return normalize_action({"type": "key_down", "keys": keys}, width, height)
 
     if cmd == "key_up":
         keys, _ = _key_chord_and_options(tokens) if tokens else ("", {})
+        if keys:
+            try:
+                keys = canonicalize_key_chord(keys)
+            except ProtocolError:
+                pass
         return normalize_action({"type": "key_up", "keys": keys or None}, width, height)
 
     if cmd in {"wait", "sleep"}:
@@ -783,11 +820,16 @@ def parse_compact_plans_v2(text: str, width: int | None = 1280, height: int | No
     if stripped.startswith("```"):
         stripped = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", stripped)
         stripped = re.sub(r"\s*```$", "", stripped)
-    lines = [line for line in stripped.splitlines() if line.strip()]
+    lines = [line for line in stripped.splitlines() if line.strip() and not line.strip().startswith("```")]
     plans: list[ParsedPlan] = []
     response_confidence: float | None = None
     for idx, line in enumerate(lines):
         raw, confidence = _split_confidence(line)
+        head_token = raw.split(None, 1)[0].lower().rstrip(":") if raw else ""
+        if (head_token not in _COMMAND_ALIASES and not raw.startswith(("#", "think:", "thought:", "//", "{"))
+                and not any(ch.isdigit() for ch in raw)):
+            # Tolerate benign prose commentary lines around compact commands.
+            continue
         if confidence is not None:
             if response_confidence is not None:
                 raise ActionError("only one response-level confidence is allowed per inference")

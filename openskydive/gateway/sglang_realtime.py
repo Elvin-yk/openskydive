@@ -62,6 +62,7 @@ from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
     INTERNAL,
+    INVALID_ACTION,
     MODEL_UNAVAILABLE,
     TERMINAL_ACTION_TYPES,
     FramePacket,
@@ -1513,7 +1514,7 @@ class SGLangRealtimeSession(AdapterSession):
             yield AdapterEvent(
                 "error",
                 {
-                    "code": INTERNAL,
+                    "code": INVALID_ACTION,
                     "message": "SGLang returned no executable action"
                     + (f": {'; '.join(parse_errors[:2])}" if parse_errors else ""),
                     "retryable": True,

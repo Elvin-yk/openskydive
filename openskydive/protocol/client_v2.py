@@ -1610,6 +1610,73 @@ def parse_response_v2(
     raise ProtocolError(UNSUPPORTED_PROFILE, f"Unsupported output format {fmt!r}")
 
 
+_BENIGN_EXTRA_MODEL_FIELDS = frozenset({"reasoning", "explanation", "thought", "observation", "description"})
+_NORM_COORD_FIELDS = frozenset({"x", "y", "to_x", "to_y"})
+
+
+def extract_json_object(text: str) -> str | None:
+    """Strip markdown fences/trailing commas and return the first balanced JSON object."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    cleaned = text.strip()
+    fence = re.search(r"```(?:json)?\s*(.*?)```", cleaned, re.DOTALL | re.IGNORECASE)
+    if fence:
+        cleaned = fence.group(1).strip()
+    start = cleaned.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_str = False
+    escaped = False
+    for idx in range(start, len(cleaned)):
+        ch = cleaned[idx]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                candidate = cleaned[start : idx + 1]
+                return re.sub(r",(\s*[}\]])", r"\1", candidate)
+    return None
+
+
+def sanitize_model_action(raw: dict[str, Any]) -> dict[str, Any]:
+    """Tolerant adapter-boundary cleanup before strict wire ``validate_v3_action``."""
+    if not isinstance(raw, dict):
+        raise ProtocolError(INVALID_ACTION, "Model action must be a JSON object")
+    out: dict[str, Any] = {}
+    for key, val in raw.items():
+        if val is None or key in _BENIGN_EXTRA_MODEL_FIELDS:
+            continue
+        if key in _NORM_COORD_FIELDS and isinstance(val, (int, float)) and not isinstance(val, bool):
+            if not math.isfinite(val):
+                raise ProtocolError(INVALID_ACTION, f"Coordinate {key!r} must be finite")
+            ival = int(round(val))
+            if -5 <= ival < 0:
+                ival = 0
+            elif 1000 < ival <= 1005:
+                ival = 1000
+            elif ival < -5 or ival > 1005:
+                raise ProtocolError(COORDINATE_OUT_OF_RANGE, f"Coordinate {key!r}={val!r} outside [-5, 1005]")
+            out[key] = ival
+            continue
+        if isinstance(val, float) and math.isfinite(val) and val.is_integer():
+            out[key] = int(val)
+            continue
+        out[key] = val
+    return canonicalize_model_action_keys(out)
+
+
 def canonicalize_response(
     response: Any,
     profile: Any,
@@ -1634,9 +1701,11 @@ __all__ = [
     "canonicalize_model_action_keys",
     "canonicalize_response",
     "default_client_capabilities",
+    "extract_json_object",
     "negotiate_profile",
     "parse_model_profile",
     "parse_response_v2",
+    "sanitize_model_action",
     "validate_client_capabilities",
     "validate_model_profile",
 ]

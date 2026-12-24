@@ -41,8 +41,10 @@ class UnexpectedDesktopFields(ProviderError):
 
 def validate_desktop_step(step: Any, *, vision_only: bool) -> dict[str, Any]:
     """Return an inclusive-coordinate step with a canonical key chord."""
+    if isinstance(step, dict):
+        step = {k: v for k, v in step.items() if v is not None}
     if (not isinstance(step, dict) or step.keys() - _FIELDS or not isinstance(step.get("type"), str)
-            or step["type"] == "noop" or any(value is None for value in step.values())):
+            or step["type"] == "noop"):
         raise ProviderError("Invalid desktop step.")
     if vision_only and step.get("type") == "open_app":
         raise ProviderError("Screen-only mode does not permit launching apps directly.")
