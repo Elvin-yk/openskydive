@@ -173,7 +173,40 @@ def parse_instruction_response(raw: str) -> tuple[str | None, list[str]]:
 
 
 class VlmClient:
-    """Lazy local Qwen2.5-VL client (4-bit NF4 on CUDA)."""
+    """Local Qwen-VL inference. The drawing pipeline retains its NF4 loader."""
+
+    @classmethod
+    def for_descriptions(cls, directory: Path, device: str) -> VlmClient:
+        """Only load operator-selected local Transformers weights and built-in code."""
+        if not directory.is_dir():
+            raise PipelineError("--vlm-model needs an existing local Qwen-VL directory")
+        try:
+            import torch
+            import transformers
+        except ImportError as exc:
+            raise PipelineError("Local descriptions need torch and transformers") from exc
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        if device.startswith("cuda") and not torch.cuda.is_available():
+            raise PipelineError("CUDA unavailable for local descriptions")
+        options = dict(local_files_only=True, trust_remote_code=False)
+        config = transformers.AutoConfig.from_pretrained(directory, **options)
+        kind = {"qwen2_5_vl": "Qwen2_5_VLForConditionalGeneration",
+                "qwen3_vl": "Qwen3VLForConditionalGeneration"}.get(config.model_type)
+        if not kind or not hasattr(transformers, kind):
+            raise PipelineError("Use a supported Qwen2.5-VL or Qwen3-VL checkpoint and Transformers version")
+        self = cls.__new__(cls)
+        self.torch, self.device = torch, device
+        self.model_name = config.model_type
+        try:
+            self.processor = transformers.AutoProcessor.from_pretrained(directory, **options)
+        except ImportError as exc:
+            raise PipelineError("Local Qwen-VL descriptions need compatible torch, torchvision and transformers") from exc
+        dtype = torch.float32 if device == "cpu" else torch.float16
+        self.model = getattr(transformers, kind).from_pretrained(
+            directory, local_files_only=True, use_safetensors=True, torch_dtype=dtype,
+        ).to(device).eval()
+        return self
 
     def __init__(self, cfg: PipelineConfig) -> None:
         try:

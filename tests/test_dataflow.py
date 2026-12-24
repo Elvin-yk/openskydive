@@ -2,11 +2,13 @@ import shutil
 import subprocess
 import sys
 import wave
+import zipfile
 
 import pytest
 from PIL import Image, ImageDraw
 
-from training.dataflow import build, jobs, worker
+from training.check_eval_isolation import audit_isolation, intermediate_refs, resolve_row_images
+from training.dataflow import build, jobs, sequences, worker
 from training.dataflow.__main__ import entry, import_video, pin, run_pipeline
 
 
@@ -129,6 +131,44 @@ def test_existing_video_operator_and_pin(tmp_path):
     jobs.save(tmp_path / "local.json", cfg)
     pin(tmp_path / "local.json", tmp_path / "pinned.json")
     assert jobs.read(tmp_path / "pinned.json") == jobs.read(m)
+
+
+@pytest.mark.parametrize("kind", ["next_actions", "low_level_ink"])
+def test_specialist_chunks_preserve_their_actual_observations(tmp_path, kind):
+    config = fixture(tmp_path)
+    base, manifest = tmp_path / "base.json", tmp_path / "import.json"
+    jobs.save(base, dict(config, items=[], frozen=[], targets="drawing_ink=1"))
+    shutil.copyfile(tmp_path / "heldout.jsonl", tmp_path / "eval.jsonl")
+    first = "1.png"
+    if kind == "next_actions":
+        with Image.open(tmp_path / first) as im:
+            im.transpose(Image.Transpose.FLIP_LEFT_RIGHT).save(tmp_path / "3.png")
+        actions = [dict(type="ink", tool="pen", points=[[i, 40], [255, 120]]) for i in (34, 50, 60)]
+        meta = dict(obs_images=[first, "2.png", "3.png"], member_single_ids=["a", "b", "c"])
+    else:
+        actions = [dict(type="ink_down", tool="pen", x=34, y=40), dict(type="append", points=[[60, 50]]),
+                   dict(type="ink_up", x=255, y=120)]
+        meta = dict(obs_images=[first], source_single_id="stroke")
+    row = dict(id="drawing-c0001", task_id="drawing", instruction="Draw", screen_size=[1280, 720],
+               image=first, coord_space="norm1000", target_kind="chunk", chunk_kind=kind,
+               target=dict(actions=actions), meta=meta)
+    build.write_rows(tmp_path / "train.jsonl", [row])
+    import_video(tmp_path, base, manifest, "drawing_ink", "example", "chunk")
+    dest = tmp_path / "preview"
+    assert run_pipeline(manifest, tmp_path / "run", dest)["mixed"] == 1
+    mixed = next(build.lines(dest / "train.jsonl"))
+    assert mixed["chunk_kind"] == kind and mixed["target"]["actions"] == actions
+    assert [worker.digest(dest / ref) for ref in intermediate_refs(mixed)] == [
+        worker.digest(tmp_path / name) for name in meta["obs_images"][1:]]
+    assert "obs_images" not in mixed["meta"]
+    if kind == "next_actions":
+        assert mixed["meta"]["member_single_ids"] == ["a", "b", "c"]
+        meta["obs_images"] = [first]
+        build.write_rows(tmp_path / "train.jsonl", [row])
+        with pytest.raises(ValueError, match="chunk observations"):
+            import_video(tmp_path, base, tmp_path / "missing.json", "drawing_ink", "example", "chunk")
+    else:
+        assert mixed["meta"]["source_single_id"] == "stroke"
 
 
 def _desktop_draft(tmp_path):
@@ -258,9 +298,212 @@ def test_time_aligned_video_and_causality(tmp_path):
         worker.process(dict(spec=dict(spec, before_s=0.9)), dict(video=video, events=log), "cpu")
 
 
-def test_reviewed_build_and_gate(tmp_path):
+def _ordered_draft(root, *, separate_last=True):
+    pytest.importorskip("cv2")
+    from training.video_pipeline.desktop import Options, run as draft
+
+    config = fixture(root)
+    base = root / "base.json"
+    jobs.save(base, dict(config, items=[]))
+    for i in (3, 4):
+        image = Image.new("RGB", (1280, 720), "black")
+        ImageDraw.Draw(image).ellipse((30, 40, 120 + 50 * i, 150), fill="white")
+        image.save(root / f"{i}.png")
+    labels, folder = root / "steps.jsonl", root / "steps"
+    build.write_rows(labels, [
+        dict(id=f"raw{i}", task_id="second" if separate_last and i == 4 else "first",
+             image=f"{i}.png", instruction="Open a saved task", application="Firefox", step=i,
+             target=dict(action=dict(type="click", x=i * 100, y=40)))
+        for i in range(1, 5)
+    ])
+    assert draft(Options(labels, folder, device="cpu", ocr="off", label_space="pixel"))["counts"]["train"] == 4
+    return folder, base, root / "auto.json"
+
+
+def _ordered_plan(root):
+    folder, base, manifest = _ordered_draft(root)
+    stats = import_video(folder, base, manifest, "auto", "fixture_public_source", "auto")
+    assert stats == dict(imported=2, triples=1, singles=1, actions=4)
+    return jobs.read(manifest)
+
+
+def test_speech_matches_only_surviving_desktop_responses(tmp_path):
+    folder, base, manifest = _ordered_draft(tmp_path)
+    from training.video_pipeline import descriptions, speech
+
+    descriptions.describe(folder, "en", model=None, device="cpu", include_typed_text=False)
+    import_video(folder, base, manifest, "auto", "fixture_public_source", "auto")
+    preview = tmp_path / "preview"
+    run_pipeline(manifest, tmp_path / "work", preview)
+    group, single = sorted(build.lines(preview / "train.jsonl"), key=lambda x: x["target_kind"])
+    assert group["target_kind"] == "chunk" and single["target_kind"] == "single"
+    # A subset may be selected by the mixer. Never put excluded members back.
+    build.write_rows(preview / "train.jsonl", [group])
+    out = tmp_path / "speech"
+    assert speech.export(folder, out, dataset=preview)["samples"] == 1
+    row, = build.lines(out / "samples.jsonl")
+    assert [s["id"] for s in row["steps"]] == group["meta"]["member_single_ids"]
+    assert row["description"] == " ".join(s["description"] for s in row["steps"])
+    assert row["target"] == group["target"] and row["pending_review"]
+    assert list((out / "images").iterdir()) == [out / row["image"]]
+    assert not (out / "chunk-evidence").exists()
+    evidence = preview / intermediate_refs(group)[0]
+    original = evidence.read_bytes()
+    evidence.write_bytes(original[:-1])
+    with pytest.raises(ValueError, match="intermediate evidence"):
+        speech.export(folder, tmp_path / "stale", dataset=preview)
+    evidence.write_bytes(original)
+    group["meta"]["steps"][1] += 1
+    build.write_rows(preview / "train.jsonl", [group])
+    with pytest.raises(ValueError, match="sequence or timing"):
+        speech.export(folder, tmp_path / "stale", dataset=preview)
+    group["meta"]["steps"][1] -= 1
+    group["meta"]["member_single_ids"].reverse()
+    build.write_rows(preview / "train.jsonl", [group])
+    with pytest.raises(ValueError, match="order"):
+        speech.export(folder, tmp_path / "stale", dataset=preview)
+
+
+@pytest.mark.parametrize("reason", ["image", "base_task_id"])
+def test_only_middle_step_matches_frozen_set(tmp_path, reason):
+    folder, base, manifest = _ordered_draft(tmp_path, separate_last=False)
+    first, second, _, _ = build.lines(folder / "train.jsonl")
+    held = tmp_path / "reserved.jsonl"
+    if reason == "image":
+        other = tmp_path / "other.png"
+        with Image.open(folder / second["image"]) as im:
+            im.save(other, compress_level=0)
+        assert worker.digest(other) != worker.digest(folder / second["image"])
+        reserved = dict(id="unrelated", task="other", image=str(other))
+    else:
+        reserved = dict(id="raw2", task="other", image=str(tmp_path / "0.png"))
+    build.write_rows(held, [reserved])
+    jobs.save(base, dict(jobs.read(base), frozen=[entry(held)]))
+    assert import_video(folder, base, manifest, "auto", "test", "auto")["triples"] == 1
+    dest = tmp_path / "preview"
+    result = run_pipeline(manifest, tmp_path / "run", dest)
+    assert result["mixed"] == 0
+    assert reason in jobs.read(dest / "intake.json")["excluded"][first["episode_id"]]
+
+
+def test_desktop_sequence_breaks_and_remainders(tmp_path):
+    folder, _, _ = _ordered_draft(tmp_path, separate_last=False)
+    rows = list(build.lines(folder / "train.jsonl"))
+    assert [len(g) for g in sequences.groups(rows)] == [3, 1]
+    a, b, c = rows[:3]
+    for change in (
+        dict(step=4), dict(episode_id="another"), dict(task_id="another"),
+        dict(platform="Chrome"), dict(category="os"), dict(prev_image=None), dict(history=[]),
+        dict(meta=dict(b["meta"], history_ids=[])), dict(image=a["image"]),
+        dict(meta=dict(b["meta"], source_sha256="changed")),
+        dict(target=dict(action=dict(type="done"))),
+    ):
+        assert [len(g) for g in sequences.groups([a, dict(b, **change), c])] == [1, 1, 1]
+
+
+def test_direct_mixer_keeps_desktop_episodes_together_in_either_order(tmp_path):
+    folder, _, _ = _ordered_draft(tmp_path)
+    rows = list(build.lines(folder / "train.jsonl"))
+    reserved = tmp_path / "reserved.jsonl"
+    build.write_rows(reserved, [dict(id="held", task="different", image=str(folder / rows[2]["image"]))])
+    for i, order in enumerate((rows, reversed(rows))):
+        build.write_rows(folder / "train.jsonl", order)
+        dest = tmp_path / f"mixed-{i}"
+        options = build.mixer.MixOptions(out=dest, video_datasets=[str(folder)], frozen_evals=[reserved])
+        code, report, isolation = build.mixer.build_mixture(options)
+        assert code == 0 and isolation["ok"]
+        assert [r["source_id"] for r in build.lines(dest / "train.jsonl")] == [rows[3]["id"]]
+        assert report["eval_filter"]["by_dimension"]["image"] == 1
+        assert report["eval_filter"]["by_dimension"]["related_episode"] == 2
+        assert report["eval_filter"]["removed"] == 3
+
+
+def test_remixing_a_triple_needs_both_original_intermediates(tmp_path):
+    folder, base, manifest = _ordered_draft(tmp_path, separate_last=False)
+    import_video(folder, base, manifest, "auto", "example", "auto")
+    preview = tmp_path / "preview"
+    assert run_pipeline(manifest, tmp_path / "jobs", preview)["mixed"] == 2
+    rows = list(build.lines(preview / "train.jsonl"))
+    chunk = next(r for r in rows if r["target_kind"] == "chunk")
+    middle = preview / intermediate_refs(chunk)[0]
+    overlap = tmp_path / "overlap.jsonl"
+    build.write_rows(overlap, [dict(id="test", task="another", image=str(middle))])
+
+    def remix(name, frozen):
+        dest = tmp_path / name
+        opts = build.mixer.MixOptions(out=dest, legacy_datasets=[str(preview / "train.jsonl")],
+                                      frozen_evals=[frozen])
+        code, report, isolation = build.mixer.build_mixture(opts)
+        assert code == 0 and isolation["ok"]
+        return list(build.lines(dest / "train.jsonl")), report
+
+    clean, _ = remix("clean", tmp_path / "heldout.jsonl")
+    assert len(clean) == 2 and any(len(r["meta"].get("obs_images", [])) == 3 for r in clean)
+    filtered, report = remix("reserved", overlap)
+    assert not filtered and report["eval_filter"]["by_dimension"]["related_episode"] == 1
+    shutil.copyfile(tmp_path / "0.png", middle)
+    invalid, report = remix("invalid", tmp_path / "heldout.jsonl")
+    assert not invalid
+    assert report["dropped"] == {"chunk_observation_hash_mismatch": 1, "incomplete_desktop_episode": 1}
+
+
+def test_sequence_rechecks_pins_and_binds_review(tmp_path):
+    cfg = _ordered_plan(tmp_path)
+    m, work = run(tmp_path, cfg)
+    first = cfg["items"][0]
+    job = jobs.read(work / "plan.json")["jobs"][0]
+    assert set(job["inputs"]) == {"image"} and "sequence" not in job
+    with zipfile.ZipFile(work / "jobs/local" / (worker.sha(worker.packed(job)) + ".zip")) as z:
+        assert set(z.namelist()) == {"job.json", "image"}
+    review, rows = build.collect(m, work)
+    assert review[0]["status"] == "pending"
+    assert set(review[0]["observations"]) == {"image", "step_2", "step_3"}
+    assert review[0]["binding"] != worker.sha(worker.packed(review[0]["result"]))
+    assert rows[0]["target"]["actions"] == first["spec"]["actions"]
+    assert rows[0]["history"] == [] and rows[0]["prev_image"] is None
+    obs = first["sequence"]["observations"][0]
+    shutil.copyfile(tmp_path / "4.png", obs["path"])
+    with pytest.raises(ValueError, match="changed input"):
+        run_pipeline(m, work, tmp_path / "preview")
+    obs["sha256"] = worker.digest(tmp_path / "4.png")
+    jobs.save(m, cfg)
+    new = tmp_path / "new"
+    jobs.prepare(m, new)
+    jobs.local(new)
+    updated, _ = build.collect(m, new)
+    assert updated[0]["job"] == review[0]["job"]
+    assert updated[0]["binding"] != review[0]["binding"]
+
+
+def test_resumed_metrics_recheck_bytes_and_reported_pixels(tmp_path, monkeypatch):
+    m, work = run(tmp_path, fixture(tmp_path))
+    original = worker.metrics
+    calls = []
+
+    def measured(data, device):
+        calls.append(worker.sha(data))
+        return original(data, device)
+
+    monkeypatch.setattr(worker, "metrics", measured)
+    assert run_pipeline(m, work, tmp_path / "second")["resumed"] == 2
+    assert len(calls) == 2
+    cache = {}
+    job = jobs.read(work / "plan.json")["jobs"][0]
+    result, images = jobs.unpack(work, job, _metrics=cache)
+    with pytest.raises(ValueError, match="media changed"):
+        jobs.cpu_metrics(b"swapped", result["images"]["image"], cache)
+    result["stats"]["image"]["rgb_sha256"] = "0" * 64
+    with zipfile.ZipFile(work / "results" / (result["job"] + ".zip"), "w") as z:
+        z.writestr("result.json", worker.packed(result))
+        z.writestr("image", images["image"])
+    with pytest.raises(ValueError, match="wrong observation"):
+        jobs.unpack(work, job, _metrics=cache)
+
+
+@pytest.mark.parametrize("desktop", [False, True])
+def test_reviewed_build_and_gate(tmp_path, desktop):
     # Isolated test evidence only. Never write outside pytest's temporary directory.
-    cfg = fixture(tmp_path)
+    cfg = _ordered_plan(tmp_path) if desktop else fixture(tmp_path)
     m, out = run(tmp_path, cfg)
     review, _ = build.collect(m, out)
     for r in review:
@@ -284,6 +527,11 @@ def test_reviewed_build_and_gate(tmp_path):
                               train_sha256=worker.digest(dest / "train.jsonl"))
     path = dest / "spec.json"
     jobs.save(path, spec)
+    if desktop:
+        blocked = build.gate.verify_release(path, package_dir=dest)
+        assert "chunk_observation_outside_allowed_roots" in {b["code"] for b in blocked["blockers"]}
+        spec["allowed_image_roots"].append("chunk-evidence")
+        jobs.save(path, spec)
     try:
         assert build.release(dest, path)["verified"]
     except ValueError:
@@ -292,6 +540,24 @@ def test_reviewed_build_and_gate(tmp_path):
         raise
     assert build.gate.verify_release_manifest(dest / "release.json")["ok"]
     assert build.export(dest, tmp_path / "out.zip")["files"] == 4
+    if desktop:
+        rows = list(build.lines(dest / "train.jsonl"))
+        chunk = next(r for r in rows if r["target_kind"] == "chunk")
+        refs = intermediate_refs(chunk)
+        assert len(refs) == 2 and "obs_images" not in chunk["meta"]
+        assert {worker.digest(dest / ref) for ref in refs} == set(chunk["meta"]["intermediate_sha256"])
+        with zipfile.ZipFile(tmp_path / "out.zip") as z:
+            assert not any(f.startswith("chunk-evidence") for f in z.namelist())
+            assert b"chunk-evidence" not in z.read("train.jsonl") + z.read("rlcd_pairs.jsonl")
+            assert not set(chunk["meta"]["intermediate_sha256"]) & {worker.sha(z.read(f)) for f in z.namelist()}
+        middle = dest / refs[0]
+        audit = audit_isolation(rows, [dict(id="another", image=str(middle), task="other")],
+                                resolve_images=lambda r: resolve_row_images(r, roots=[dest]))
+        assert audit["overlap_counts"]["image"] == 1 and not audit["ok"]
+        shutil.copyfile(tmp_path / "4.png", middle)
+        report = build.gate.verify_release(path, package_dir=dest)
+        assert "chunk_observation_hash_mismatch" in {b["code"] for b in report["blockers"]}
+        assert not build.gate.verify_release_manifest(dest / "release.json")["ok"]
     (dest / "train.jsonl").write_bytes(b"")
     assert not build.gate.verify_release_manifest(dest / "release.json")["ok"]
     with pytest.raises(ValueError):

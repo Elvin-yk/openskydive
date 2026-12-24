@@ -14,6 +14,27 @@ Rejecting a proposed action ends the task. A hard block also stops execution. Ea
 | `strict` | Require confirmation for clicks, drags, typing, key presses, and launches. Movement and scrolling do not prompt for every action. |
 | `balanced` | Request confirmation based on risk rules. Ordinary inputs may execute immediately. |
 | `permissive` | Relax some checks on sending data and system operations. Some blocks and confirmations remain. Do not rely on this mode for unattended operation. |
+| `off` | **UNSAFE explicit opt-in.** Disables safety confirmations, blocks (including catastrophic commands), the optional monitor, mouse-takeover and focus guards, the anti-loop guard, and safety-related confirmation prompts. Actions execute directly. Use only in an authorized, controlled environment. |
+
+### Unsafe `off` policy
+
+`off` is never selected by default. Missing or invalid policy values from older configs normalize to `balanced`, keeping current protected behavior. The daemon reports the active mode as `policy` and `safety_guards_enabled` in `/api/status`, `/api/health`, task `state` events and `safety` events; safety events under `off` use `decision: "allow"` and `category: "disabled"`. Changing the policy still requires stopping the active task.
+
+Disabled by `off`:
+
+- `SafetyPolicy` confirmations and blocks: risk categories, sensitive-app prompts, strict/permissive checks, typed risky commands, catastrophic command blocks, system-shortcut prompts and the policy's vision-only `open_app` block. Every action is allowed.
+- Tier-2 reasoning monitor escalation. No monitor provider is constructed or called.
+- `takeover_guard` mouse-takeover pause/abort and `focus_guard` / `focus_guard_windows` input guards and custom protected-title capture blocks.
+- `loop_guard` repeated-action / unchanged-screen protection.
+- Safety-related confirmation prompts: speech/native-audio checks, unverified-target checks, protected-document confirmation, dictation text review (the original transcript is used), local Notepad edit approval and model-requested `confirm`/`review` checkpoints are auto-approved without emitting `confirm_request`.
+
+Still enforced under `off`:
+
+- `guide` remains a separate read-only policy, mutually exclusive with `off`. Choosing `off` does not enable Guide; choosing `guide` still downgrades every desktop input to an annotation.
+- Explicit read-only/no-action wording in a task still narrows `TaskScope` (for example “do not click”); task-scope refusals and read-only Guide marker protection still apply.
+- Target/control/focus/caret verification, held-input conflicts, overlay occlusion, display/layout checks, action schema validation, `max_steps`, token budget and emergency Stop.
+- The hard foreground guard for OpenSkydive settings/configuration documents (`config.json`), the client's own console/settings windows and preview pausing remain enforced as a data-boundary protection. Only the configurable focus input guard and `focus_guard_windows` keywords are disabled.
+- `vision_only` still restricts planning inputs and disables local shortcuts and control assistance; only its `SafetyPolicy` launch block is bypassed by `off`.
 
 - `vision_only` limits planning inputs and disables local shortcuts and launchers. The client may still use local information for focus protection and risk checks. Select Guide separately if you need read-only behavior.
 - On Windows, Direct, Step and Continuous can use foreground UI Automation controls for local verification. When there is no reliable match, a proposed pixel action can still reach policy review. Use Guide to inspect a target without sending input. The native control option is off by default and limited to A. It never authorizes an action on its own. If activation times out or state cannot be confirmed, inspect the application before starting another task.
@@ -55,7 +76,7 @@ Rejecting a proposed action ends the task. A hard block also stops execution. Ea
 | Screenshots, goals, history, corrections, and enabled memories | Configured inference service. A separate visual grounder may receive screenshots or crops. | Review each endpoint and close sensitive windows. Capture is not guaranteed to be limited to one app. |
 | Continuous video | The continuous profile sends changed frames and periodic heartbeats to the selected policy gateway. | Enabling the microphone also enables screen transmission before and between tasks. Stop or close it before switching to a sensitive window. Pause and protected foreground checks cannot detect every sensitive area. Disconnect closes the session and disables replay. |
 | Microphone audio | The [local daemon](../openskydive/server.py) proxies to gateway ASR, an independent STT service, or a native audio endpoint. | [Presets](ROUTES.md) show the first recipient. Continuous native speech and Realtime compatibility send audio to the gateway. Independent streaming ASR uses its own endpoint and token. Only the final text reaches the policy in that mode. The model may run externally. A supports keyboard-only input, transcript review, or explicit whole-clip uploads. The console does not use browser speech recognition. |
-| Target context, actions, and partial history | Local risk checks and optional monitor provider | Vision-only mode does not block all outbound connections. |
+| Target context, actions, and partial history | Local risk checks and optional monitor provider | Vision-only mode does not block all outbound connections. Under policy `off`, local risk checks and the optional monitor are disabled entirely. |
 | Optional Windows control hints | Same action recipient as the current screenshot. A gateway may forward requests to other services. | Off by default. Filtered names can still reveal sensitive content. Screen labels are untrusted. The client sends at most 48 foreground roles, names and centers. It excludes field values, taskbar snapshots, native IDs and the full tree. A model can repeat visible information in its output. |
 | Focus evidence and bounded insertion readback | Windows client only. The event log receives a verdict and timing. | Disable control assistance or enable vision-only to skip UI Automation. The native focus check remains active. Normal screenshots, tasks and action records can still contain the text. |
 | Approved local Notepad edit | Windows client only. Read the current short document after confirmation to locate one exact match and compare each result. | Requires L0, compound macros and control assistance. Limited to 512 UTF-16 units. No readback text is logged. The user's request and proposed input are still ordinary task and action data. |

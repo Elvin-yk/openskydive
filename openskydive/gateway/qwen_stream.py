@@ -12,7 +12,7 @@ from typing import Any, Callable
 
 from ..protocol import FramePacket
 from .adapters import AdapterCapabilities, AdapterSession, InferenceAdapter, SessionConfig, TurnRequest
-from .qwen_policy import Decision, action_words, choose_action
+from .qwen_policy import KEYS, Decision, action_words, choose_action
 from .qwen_stream_model import PromptCache, QwenStreamModel, VisualBlock
 from .visual_session import VisualSession
 
@@ -41,9 +41,20 @@ class QwenStreamAdapter(InferenceAdapter):
         self._queue = asyncio.Lock()
 
     def capabilities(self) -> AdapterCapabilities:
+        words = set(self.words)
+        supported: set[str] = set()
+        if words & set(KEYS):
+            supported.add("key")
+        for word, action_type in (
+            ("Click", "click"), ("Type", "type"), ("Scroll", "scroll"),
+            ("Wait", "wait"), ("Done", "done"), ("Ask", "ask"),
+        ):
+            if word in words:
+                supported.add(action_type)
         return AdapterCapabilities(modes=("step", "realtime"), audio=False, live_vision=True,
                                    temporal_frames=1, max_fps=30,
-                                   max_frame_width=1920 if self.pixels >= 1920 * 1080 else 1280)
+                                   max_frame_width=1920 if self.pixels >= 1920 * 1080 else 1280,
+                                   actions=tuple(supported))
 
     def _call(self, fn: Callable, *args: Any) -> Any:
         # Cancelling an asyncio task cannot stop a running CUDA call. Keep this

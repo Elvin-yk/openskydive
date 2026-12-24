@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import sys
 import tempfile
 import threading
@@ -22,15 +23,28 @@ from typing import Any, AsyncIterator
 
 from ..actions import Action
 from ..compact_v2 import encode_action_compact_v2
-from ..protocol.client_v2 import canonicalize_model_action_keys, sanitize_model_action
+from ..protocol.client_v2 import (
+    canonicalize_action_v2,
+    canonicalize_model_action_keys,
+    default_client_capabilities,
+    negotiate_profile,
+    sanitize_model_action,
+)
 from ..protocol import (
     COORDINATE_SPACE,
     INVALID_ACTION,
     MODEL_UNAVAILABLE,
     TERMINAL_ACTION_TYPES,
     FramePacket,
+    ProtocolError,
     action_pixel_to_v3,
     validate_v3_action,
+)
+from ..protocol.errors import (
+    INVALID_CONFIDENCE,
+    MALFORMED_OUTPUT,
+    TOO_MANY_ACTIONS,
+    UNSUPPORTED_PROFILE,
 )
 from .adapters import (
     AdapterCapabilities,
@@ -167,6 +181,7 @@ class _TLiveRuntime:
         frame_bytes: bytes,
         history_lines: list[str],
         user_messages: list[str] | None = None,
+        os_platform: str | None = None,
         max_new_tokens: int | None = None,
     ) -> dict[str, Any]:
         self.ensure_loaded()
@@ -194,6 +209,8 @@ class _TLiveRuntime:
                 "target_kind": "single",
                 "chunk_len": 1,
             }
+            if os_platform:
+                record["os"] = str(os_platform)
             with self._lock:
                 res = self.bundle.generate(
                     record,
@@ -209,6 +226,24 @@ class _TLiveOmniSession(AdapterSession):
         self.runtime = runtime
         self._latest_frame: FramePacket | None = None
         self._active_cancels: dict[str, threading.Event] = {}
+        self._v2_profile: dict[str, Any] | None = None
+        metadata = cfg.metadata or {}
+        if metadata.get("model_profile") is not None:
+            caps = metadata.get("client_capabilities")
+            self._v2_profile = negotiate_profile(
+                metadata["model_profile"],
+                default_client_capabilities() if caps is None else caps,
+            )
+            if self._v2_profile["format"] != "compact":
+                raise ProtocolError(
+                    UNSUPPORTED_PROFILE,
+                    "TLive-Omni adapter emits compact model output only",
+                )
+            if self._v2_profile["coord_space"] != "norm1000":
+                raise ProtocolError(
+                    UNSUPPORTED_PROFILE,
+                    "TLive-Omni adapter emits norm1000 model output only",
+                )
 
     async def push_frame(self, frame: FramePacket) -> None:
         self._latest_frame = frame
@@ -228,6 +263,11 @@ class _TLiveOmniSession(AdapterSession):
 
         def _worker() -> None:
             try:
+                client_os = (
+                    (req.metadata or {}).get("client_platform")
+                    or (self.cfg.metadata or {}).get("client_platform")
+                    or sys.platform
+                )
                 res = self.runtime.generate(
                     task=self.cfg.task,
                     instructions=self.cfg.instructions,
@@ -235,6 +275,7 @@ class _TLiveOmniSession(AdapterSession):
                     frame_bytes=frame.data,
                     history_lines=history_lines,
                     user_messages=list(req.user_messages or []),
+                    os_platform=str(client_os) if client_os else None,
                 )
                 loop.call_soon_threadsafe(queue.put_nowait, ("done", res))
             except Exception as exc:  # noqa: BLE001
@@ -272,17 +313,43 @@ class _TLiveOmniSession(AdapterSession):
         actions = list(result.get("actions") or [])
         parse_ok = bool(result.get("parse_ok"))
         confidence = result.get("raw_confidence")
-        if isinstance(confidence, (int, float)) and not isinstance(confidence, bool):
+        if confidence is not None:
+            if (
+                isinstance(confidence, bool)
+                or not isinstance(confidence, (int, float))
+                or not math.isfinite(float(confidence))
+                or not 0.0 <= float(confidence) <= 100.0
+            ):
+                yield AdapterEvent(
+                    "error",
+                    {
+                        "code": INVALID_CONFIDENCE,
+                        "message": "TLive-Omni produced an invalid confidence scalar",
+                        "retryable": False,
+                    },
+                )
+                return
             confidence = float(confidence)
             if self.runtime.calibrator is not None:
                 try:
                     # LengthCalibrator.calibrate() returns a [0, 1] joint probability;
-                    # the protocol confidence scalar is 0..100.
-                    confidence = float(self.runtime.calibrator.calibrate(confidence, 1)) * 100.0
+                    # the protocol confidence scalar is 0..100 and describes the
+                    # complete model response (len(actions) actions).
+                    confidence = float(
+                        self.runtime.calibrator.calibrate(confidence, max(1, len(actions)))
+                    ) * 100.0
                 except Exception:  # noqa: BLE001
                     pass
-        else:
-            confidence = None
+            if not math.isfinite(confidence) or not 0.0 <= confidence <= 100.0:
+                yield AdapterEvent(
+                    "error",
+                    {
+                        "code": INVALID_CONFIDENCE,
+                        "message": "TLive-Omni confidence calibration returned an invalid scalar",
+                        "retryable": False,
+                    },
+                )
+                return
         output_tokens = len(result.get("token_ids") or [])
         logger.info(
             "TLive-Omni step %d: parse_ok=%s actions=%d conf=%s out_tok=%d text=%r",
@@ -303,20 +370,56 @@ class _TLiveOmniSession(AdapterSession):
                 },
             )
             return
-        # Closed-loop re-observation: emit strictly one action per turn.
+        if (
+            self._v2_profile is not None
+            and confidence is not None
+            and self._v2_profile.get("accept_confidence") is False
+        ):
+            yield AdapterEvent(
+                "error",
+                {
+                    "code": MALFORMED_OUTPUT,
+                    "message": "confidence was not accepted by the negotiated profile",
+                    "retryable": False,
+                },
+            )
+            return
+        # Closed-loop re-observation: emit strictly one action per turn, but
+        # validate the complete emitted sequence against the negotiated profile.
         try:
-            sanitized = sanitize_model_action(canonicalize_model_action_keys(actions[0]))
-            norm_action = validate_v3_action(sanitized)
+            if self._v2_profile is not None:
+                if len(actions) > self._v2_profile["max_actions"]:
+                    raise ProtocolError(
+                        TOO_MANY_ACTIONS,
+                        f"TLive-Omni emitted {len(actions)} actions; negotiated max_actions is "
+                        f"{self._v2_profile['max_actions']}",
+                    )
+                canonical = [
+                    canonicalize_action_v2(
+                        sanitize_model_action(canonicalize_model_action_keys(action)), self._v2_profile
+                    )
+                    for action in actions
+                ]
+            else:
+                canonical = [
+                    validate_v3_action(sanitize_model_action(canonicalize_model_action_keys(action)))
+                    for action in actions
+                ]
+        except ProtocolError as exc:
+            yield AdapterEvent("error", exc.to_error_dict())
+            return
         except Exception as exc:  # noqa: BLE001
             yield AdapterEvent(
                 "error",
                 {"code": INVALID_ACTION, "message": f"invalid action: {exc}", "retryable": True},
             )
             return
+        norm_action = canonical[0]
         event_data: dict[str, Any] = {
             "action": norm_action,
             "thought": str(result.get("thought") or ""),
             "message": "",
+            "response_action_count": len(canonical),
         }
         if confidence is not None:
             event_data["confidence"] = confidence

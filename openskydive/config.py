@@ -99,7 +99,9 @@ def direct_providers(*, virtual: bool = False) -> dict[str, dict[str, str]]:
     return {k: dict(PROVIDER_DEFAULTS[k]) for k in DIRECT_PROVIDERS if virtual or k != "mock"}
 
 
-POLICIES = ("strict", "balanced", "permissive", "guide")
+# "off" is an explicit unsafe opt-in that disables the safety layer. It is
+# never selected by default or by normalization of legacy/invalid configs.
+POLICIES = ("strict", "balanced", "permissive", "guide", "off")
 MUTATING_ACTIONS = {"click", "double_click", "right_click", "drag", "type", "key"}
 GATEWAY_DEFAULT_WS_PATH = "/gateway/v1/ws"
 GATEWAY_DEFAULT_HEALTH_PATH = "/gateway/v1/health"
@@ -225,7 +227,7 @@ class Settings:
     base_url: str = ""
     api_key: str = ""
     api_key_env: str = ""
-    policy: str = "balanced"
+    policy: str = "balanced"  # strict | balanced | permissive | guide | off (unsafe: no safety guards)
     fps: int = 4
     max_steps: int = 40
     step_delay_ms: int = 40
@@ -411,6 +413,30 @@ class Settings:
         self._control_destination = destination
 
     @property
+    def safety_guards_enabled(self) -> bool:
+        """False only for the explicit unsafe ``policy='off'`` opt-in.
+
+        Default policies and legacy configs that fall back to ``balanced`` keep
+        every safety confirmation, block, monitor and guard enabled.
+        """
+        return self.policy != "off"
+
+    @property
+    def active_takeover_guard(self) -> bool:
+        """Runtime-effective mouse takeover guard (inert under policy='off')."""
+        return self.safety_guards_enabled and self.takeover_guard
+
+    @property
+    def active_focus_guard(self) -> bool:
+        """Runtime-effective focus guard (inert under policy='off')."""
+        return self.safety_guards_enabled and self.focus_guard
+
+    @property
+    def active_loop_guard(self) -> bool:
+        """Runtime-effective anti-loop guard (inert under policy='off')."""
+        return self.safety_guards_enabled and self.loop_guard
+
+    @property
     def holo_nf4(self) -> bool:
         if self.holo_precision == "auto":
             return os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1"
@@ -517,6 +543,7 @@ class Settings:
     def public_dict(self, *, gateway_mode: bool | None = None) -> dict[str, Any]:
         """Serializable view safe to send to the browser (all secrets masked)."""
         data = asdict(self)
+        data["safety_guards_enabled"] = self.safety_guards_enabled
         data["share_controls"] = self.controls_shared
         data["api_key"] = ""
         data["l2_api_key"] = ""

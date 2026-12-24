@@ -33,12 +33,19 @@ img{width:100%;display:block;border-radius:5px}#stage{position:relative;margin:1
 <aside>
 <strong id="method"></strong>
 <p id="hint"></p>
-<label for="button">Point correction</label>
+<p id="description" hidden></p>
+<label for="button">Action type</label>
 <select id="button">
   <option value="click">Click</option><option value="right_click">Right click</option>
   <option value="double_click">Double click</option><option value="move">Move pointer</option>
+  <option value="type">Type text</option><option value="key">Key or shortcut</option>
+  <option value="json">Other action (JSON)</option>
 </select>
-<small>Click the main image to set a new point.</small>
+<small id="tip"></small>
+<div id="keyboard" hidden>
+  <label for="value" id="valueLabel"></label>
+  <textarea id="value" rows="2" spellcheck="false"></textarea>
+</div>
 <label for="category">Scene</label><select id="category"></select>
 <label for="task">Instruction</label><textarea id="task" rows="3" placeholder="What should the agent do?"></textarea>
 <label for="action">Action · norm1000</label><textarea id="action" rows="7" spellcheck="false"></textarea>
@@ -58,11 +65,30 @@ let index = 0;
 for (const name of ["os", "browser", "office", "drawing", "daily"]) {
   el("category").add(new Option(name, name));
 }
+const pointTypes = new Set(["click", "right_click", "double_click", "move"]);
+function readAction() {
+  try { return JSON.parse(el("action").value); } catch { return null; }
+}
+function setMode(kind, action) {
+  const point = pointTypes.has(kind), keyboard = kind==="type" || kind==="key";
+  el("button").value = point || keyboard ? kind : "json";
+  el("keyboard").hidden = !keyboard;
+  el("overlay").style.cursor = point ? "crosshair" : "default";
+  el("valueLabel").textContent = kind==="type" ? "Exact text" : "Key or shortcut";
+  el("value").value = keyboard ? (kind==="type" ? action?.text : action?.keys) ?? "" : "";
+  el("tip").textContent = point ? "Click the main image to set a new point."
+    : kind==="type" ? "Enter only text confirmed by the source."
+    : kind==="key" ? "Use one key or shortcut, such as enter or ctrl+s."
+    : "Edit the structured action below.";
+}
+function writeAction(action) {
+  el("action").value = action ? JSON.stringify(action,null,2) : "";
+  overlay();
+}
 function overlay() {
   const svg = el("overlay");
   svg.replaceChildren();
-  let a;
-  try { a = JSON.parse(el("action").value); } catch { return; }
+  const a = readAction();
   if (!a) return;
   const [w,h] = rows[index].screen_size;
   svg.setAttribute("viewBox", "0 0 " + w + " " + h);
@@ -93,14 +119,23 @@ function render() {
   el("counter").textContent = (index+1) + " / " + rows.length;
   el("status").textContent = d ? d.decision : "Pending";
   el("method").textContent = r.meta.operator.replaceAll("_"," ");
-  el("hint").textContent = ["visible_pointer","pointer_and_change"].includes(r.meta.operator)
-    ? "The pointer reveals a location only. Verify the button, action and instruction."
-    : "Check the original observation and any later evidence before approving.";
+  el("accept").textContent = r.action ? "Approve" : "Add label";
+  if (!r.action) {
+    el("hint").textContent = "No action inferred. Add a verified action and instruction, or leave this pending.";
+  } else if (["visible_pointer","pointer_and_change"].includes(r.meta.operator)) {
+    el("hint").textContent = "The pointer reveals a location only. Verify the button, action and instruction.";
+  } else {
+    el("hint").textContent = "Check the original observation and any later evidence before approving.";
+  }
+  const caption = el("description");
+  caption.hidden = !r.description;
+  const kind = r.description_source==="visual_change" ? "Observed change" : "Proposed description";
+  caption.textContent = kind + " · " + (r.description ?? "") + " · Check against the original evidence.";
   el("category").value = d?.category ?? r.category;
   el("task").value = d?.instruction ?? r.instruction;
   const a = d?.action ?? r.action;
-  el("button").value = Array.from(el("button").options).some(o => o.value===a?.type) ? a.type : "click";
-  el("action").value = a ? JSON.stringify(a,null,2) : "";
+  setMode(a?.type ?? "click", a);
+  writeAction(a);
   el("observation").src = r.image;
   el("stage").style.width = Math.min(r.screen_size[0], r.screen_size[0]*800/r.screen_size[1]) + "px";
   el("source").textContent = "Observation · " + r.screen_size.join(" × ") +
@@ -115,17 +150,17 @@ function render() {
     f.append(image,caption); el("evidence").append(f);
   });
   el("alert").textContent = "";
-  overlay();
 }
 function record(approve) {
   const r = rows[index];
   const d = {id:r.id, decision:"reject"};
   if (approve) {
-    let a;
-    try { a = JSON.parse(el("action").value); } catch {}
+    const a = readAction();
     d.instruction = el("task").value.trim();
     d.category = el("category").value;
-    if (!a || typeof a.type !== "string" || !d.instruction) {
+    if (!a || typeof a.type !== "string" || !a.type.trim() || !d.instruction
+        || (a.type==="type" && (typeof a.text!=="string" || !a.text.length))
+        || (a.type==="key" && (typeof a.keys!=="string" || !/^[^\s+]+(\+[^\s+]+)*$/.test(a.keys)))) {
       el("alert").textContent = "Supply an instruction and a JSON action before approving.";
       return;
     }
@@ -139,20 +174,37 @@ function record(approve) {
   render();
 }
 el("overlay").onclick = event => {
+  const type = el("button").value;
+  if (!pointTypes.has(type)) return;
   const b = event.currentTarget.getBoundingClientRect();
-  const coord = v => Math.round(1000*Math.min(1,Math.max(0,v)));
-  el("action").value = JSON.stringify({type:el("button").value,x:coord((event.clientX-b.left)/b.width),
-                                       y:coord((event.clientY-b.top)/b.height)}, null, 2);
-  overlay();
+  const [w,h] = rows[index].screen_size;
+  // Map the clicked CSS pixel center onto the source grid. Match Python's round-to-even.
+  function coord(offset, display, extent) {
+    if (extent<=1) return 0;
+    const pixel = Math.max(0,Math.min(extent-1,Math.floor((offset+.5)*extent/display)));
+    const n = pixel*1000/(extent-1);
+    return n%1===.5 && Math.floor(n)%2===0 ? Math.floor(n) : Math.round(n);
+  }
+  writeAction({type,x:coord(event.clientX-b.left,b.width,w),y:coord(event.clientY-b.top,b.height,h)});
 };
 el("button").onchange = () => {
-  let a;
-  try { a = JSON.parse(el("action").value); } catch { return; }
-  if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) return;
-  el("action").value = JSON.stringify({type:el("button").value,x:a.x,y:a.y},null,2);
+  const type = el("button").value, a = readAction();
+  setMode(type,null);
+  if (type==="json") return;
+  const reuse = pointTypes.has(type) && pointTypes.has(a?.type) && Number.isFinite(a.x) && Number.isFinite(a.y);
+  writeAction(reuse ? {type,x:a.x,y:a.y} : null);
+};
+el("value").oninput = () => {
+  const type = el("button").value, value = el("value").value;
+  const action = type==="type" ? {type,text:value}
+    : {type,keys:value.toLowerCase().split("+").map(k=>k.trim()).join("+")};
+  writeAction(value ? action : null);
+};
+el("action").oninput = () => {
+  const a = readAction();
+  setMode(a?.type ?? "json",a);
   overlay();
 };
-el("action").oninput = overlay;
 el("prev").onclick = () => { index--; render(); };
 el("next").onclick = () => { index++; render(); };
 el("accept").onclick = () => record(true);

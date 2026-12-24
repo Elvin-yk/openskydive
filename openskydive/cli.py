@@ -14,7 +14,7 @@ from typing import Any
 from . import __version__
 from .backends import create_runtime, runtime_capabilities
 from .backends.base import close_runtime
-from .config import DIRECT_PROVIDERS, PROVIDER_DEFAULTS, Settings, db_path, load_settings, save_settings
+from .config import DIRECT_PROVIDERS, POLICIES, PROVIDER_DEFAULTS, Settings, db_path, load_settings, save_settings
 from .routing import resolve_connection
 from .store import Store
 
@@ -26,7 +26,10 @@ def _add_common_provider_args(p: argparse.ArgumentParser, *, gateway: bool = Fal
     p.add_argument("--base-url", help="Provider base URL (OpenAI-compatible servers, proxies...)")
     p.add_argument("--api-key", help="Provider API key override for this run (prefer env vars)")
     p.add_argument("--api-key-env", help="Read a key from this variable, including for custom endpoints")
-    p.add_argument("--policy", choices=["strict", "balanced", "permissive", "guide"], help="Safety confirmation policy")
+    p.add_argument(
+        "--policy", choices=list(POLICIES),
+        help="Safety confirmation policy ('off' is UNSAFE: disables all safety guards)",
+    )
     p.add_argument("--fps", type=int, help="Screen stream frames per second (1-30)")
 
 
@@ -205,6 +208,8 @@ async def _run_server(args: argparse.Namespace) -> int:
                 f"  desktop : {mode}" + (" (virtual demo desktop)" if mode == "virtual" else " (isolated page)" if mode == "browser" else " (live screen)"),
                 f"  provider: {settings.provider} · {settings.effective_model}",
                 f"  safety  : {settings.policy} policy · monitor={settings.monitor}",
+                *(["  WARNING : policy 'off' disables ALL safety guards; desktop actions run without confirmation."]
+                  if not settings.safety_guards_enabled else []),
                 "",
                 "  Stop a task with the Stop button, Esc twice, or moving the mouse (real desktop).",
                 "  Press Ctrl+C to quit.",
@@ -392,6 +397,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             print(f"  hint            : export {env or 'OPENAI_API_KEY'}=... or paste a key in the web console Settings")
     print("\nSafety:")
     print(f"  policy          : {settings.policy}")
+    if not settings.safety_guards_enabled:
+        print("  warning         : policy 'off' disables ALL safety guards (unsafe).")
     print(f"  reasoning monitor: {settings.monitor}")
     print("\nStorage:")
     print(f"  data directory  : {Path(db_path()).parent}")

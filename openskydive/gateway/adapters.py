@@ -33,6 +33,7 @@ from ..protocol import (
 from ..providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream
 from ..providers.factory import create_provider
 from ..providers.mock import MockProvider
+from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES, canonical_action_subset
 from ..protocol.client_v2 import default_client_capabilities, negotiate_profile, parse_response_v2, sanitize_model_action
 from .continuous import ContinuousInput
 
@@ -52,6 +53,12 @@ class AdapterCapabilities:
     action_schema: str = "openskydive.actions.v3"
     max_actions: int = 3
     confidence: bool = True
+    # Canonical action types this adapter can actually emit/validate.  Gateway
+    # capability negotiation advertises only this subset.
+    actions: tuple[str, ...] | None = CANONICAL_ACTION_TYPES
+
+    def __post_init__(self) -> None:
+        self.actions = canonical_action_subset(self.actions)
 
 
 @dataclass
@@ -663,6 +670,13 @@ class AdapterRegistry:
 
     def max_temporal_frames(self) -> int:
         return max((a.capabilities().temporal_frames for a in self._adapters), default=1)
+
+    def supported_actions(self) -> list[str]:
+        """Union of action types actually implemented by registered adapters."""
+        wanted: set[str] = set()
+        for adapter in self._adapters:
+            wanted.update(canonical_action_subset(getattr(adapter.capabilities(), "actions", None)))
+        return list(canonical_action_subset(wanted))
 
     def resolve(
         self,

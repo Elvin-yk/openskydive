@@ -2270,19 +2270,125 @@ last independently verified package for rollback. If the code is reverted,
 exclude recoded sources until an equivalent check has run. No desktop
 runtime, permission or action protocol changes are required.
 
-## D174 — 2026-12-24 — Remove pre-model dictation and macro blockers and decouple streaming ASR
+## D174 — 2026-12-23 — Import recorded desktop steps and review causal triples
+
+**Evidence.** At 6628f82 the desktop importer rejected all 340 records in the
+two example training manifests. The source category was interpreted as a scene
+and the action was nested under `target`. Of these rows, 206 describe individual
+steps. The rest are alternative windows over those steps. The batch coordinator
+only imported desktop singles. The release policy requires three-action rows too.
+
+**Decision.** Accept structured single targets and explicit source units. Keep
+source categories distinct from the five scenes. Report supplied windows
+separately and rebuild only from individual steps. Retain the single-action
+mode. Allow an explicit automatic mode to group three consecutive, linked
+steps of one task, emitting remaining steps as singles. Every group gets its
+own review binding. Stop at a gap, a terminal action, an application or task
+change, uncertain timing or an unverified sequence. Keep the first observation
+and its past as the only model input. Bind intermediate observations locally
+for review, frozen-set checks and independent release verification under
+[D093](#d093--2026-12-22--carry-video-review-and-isolation-checks-through-v2-training)
+and [D173](#d173--2026-12-23--compare-decoded-observations-across-training-and-evaluation).
+
+For logged desktop video, count adjacency in recorded events. Two native
+frames represent different durations at 5 and 60 fps. Require increasing
+native frame indices, an observation strictly between events, and the
+existing time and spatial bounds. Keep the sampled-frame limit for specialist
+visual extraction. Never form a sequence from unlabelled video proposals.
+
+**Trade-offs and rollback.** Non-overlapping groups reduce the number of
+responses and avoid competing targets for the same input. Keep the original
+labels and per-step drafts. Pin a new manifest and review the actual grouped
+responses. To revert, use the single-action mode and the last verified
+package. Never infer coordinate units from their magnitude, issue approvals
+from grouping, or relax the release policy to admit an incomplete mixture.
+No runtime, data destination or action protocol changes.
+
+## D175 — 2026-12-23 — Keep desktop episodes together during direct mixing
+
+**Evidence.** In a four-step synthetic browser session, the second observation
+matched an independent holdout after PNG re-encoding. The coordinator removed
+both responses. A direct remix of the staged rows removed the triple but kept
+the last action, whose history still described all three earlier steps.
+
+**Decision.** Apply the coordinator's episode boundary to direct imports of
+ordered desktop drafts and their staged mixtures. A holdout hit anywhere
+excludes earlier and later responses with the same source and episode. Count
+the extra exclusions under `related_episode` so the number of direct matches
+stays visible. Missing or invalid input evidence blocks the other members of
+that episode as `incomplete_desktop_episode`. Keep independent screenshots
+and unrelated sources separate. This extends the checks in
+[D174](#d174--2026-12-23--import-recorded-desktop-steps-and-review-causal-triples).
+
+**Trade-offs and rollback.** Dropping only a matching row would preserve
+more labels while retaining its dependent history. Rebuild affected drafts
+from the original recordings and keep the last verified package for rollback.
+If direct filtering is reverted, use the coordinator for these sources.
+
+## D176 — 2026-12-23 — Offer bounded manual labelling for unresolved screen changes
+
+**Evidence.** A two-second synthetic browser search with four logged inputs
+yielded four correct draft actions with the log. Without the log or a visible
+pointer, five of eight sampled windows showed changes that could not establish
+an action. One of the five consisted of small compression artifacts. The other
+four included a focus change, text appearing, a results update and navigation.
+
+**Decision.** An optional per-video limit can retain ambiguous local changes
+in the existing private review queue. Require a persistent component at least
+as large as the existing control detector's minimum. Keep static frames,
+unverified motion, drawing windows and rejected canvas regions out of this
+queue. Save no inferred action. A reviewer must supply an explicit, valid
+action and instruction before a single-action draft can be produced.
+Record the observation window separately from logged event times. The normal
+review and release checks still apply.
+
+**Trade-offs and rollback.** A visual change alone cannot establish the
+gesture, text or keys used. Avoid guessing these from the difference mask.
+Use original input logs when available. The optional queue costs local storage
+and manual inspection time. Set the limit to zero or omit it to revert to the
+original behavior. No change to action semantics or automatic admission.
+
+## D177 — 2026-12-24 — Keep action descriptions and spoken instructions distinct
+
+**Accepted for offline experiments.** A desktop step often has a task and an
+action but no description. The same task can span a search, typing, a key
+press and selection. Repeating the task cannot explain each step. Giving a
+policy the description of its target would disclose the answer.
+
+Keep the original v2 rows and actions unchanged. Opt in to a private sidecar
+with one description per step. Use the structured action for the verb. A
+local Qwen-VL model may identify the pointed control from the observation.
+Later frames may describe an unresolved change for human review only.
+No generated text supplies an action, task, success signal or approval.
+Hide literal typed content in rule descriptions unless explicitly requested.
+
+Bind speech requests to exact text. Narration stays separate from model
+inputs. Only speech of the original instruction can populate the input
+audio field in a separate, pending multimodal preview. Validate alignment
+after filtering or grouping. Keep raw media, weights and synthetic voices
+out of the repository and the existing v2 release. Never infer a recording
+timestamp from synthesized speech duration.
+
+**Evaluation and rollback.** Compare rules and local model descriptions
+against held-out human labels for control names, errors, privacy and cost.
+Check speech by listening and reviewing its transcript. Require a separate
+release decision before using audio for training. Disable descriptions and
+omit speech export to recover the original desktop workflow. No migration
+of historical manifests or review decisions is needed.
+
+## D178 — 2026-12-24 — Remove pre-model dictation and macro blockers and decouple streaming ASR
 
 **Supersedes:** [D094](#d094--2026-12-22--review-uncertain-dictation-before-a-planning), [D095](#d095--2026-12-22--hold-a-possible-form-constraint-before-an-idle-endpoint), [D098](#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document), [D133](#d133--2026-12-23--stop-on-an-unbound-spoken-document-edit), [D153](#d153--2026-12-23--withhold-unbound-spoken-edits-and-selections-across-script-variants), [D154](#d154--2026-12-23--offer-a-draft-on-pre-input-spoken-target-abstention), [D155](#d155--2026-12-23--measure-file-transcription-after-hud-endpoint-detection), [D156](#d156--2026-12-23--hold-superseding-file-transcripts-and-incomplete-form-constraints), [D157](#d157--2026-12-23--preserve-a-mid-command-pause-on-a-file-transcription), [D158](#d158--2026-12-23--withhold-a-damaged-document-operation-before-planning), [D164](#d164--2026-12-23--verify-two-local-notepad-steps-with-a-fresh-observation), [D167](#d167--2026-12-23--let-users-name-notepad-in-a-rejected-speech-draft).
 
 **Evidence.** An audit of the runtime and 138 historical sessions in `openskydive.db`, plus real-desktop testing, showed that pre-model dictation parsers, compound launch-and-type macros, Notepad edit gates, and `send_message` dictation locks frequently rejected or held valid typed and spoken commands before they ever reached the vision model. In addition, `capture_block_reason()` matched `"openskydive" in title` even when `owned is None`, blocking ordinary browser tabs and repository windows. `gateway/streaming_asr.py` imported `client/dictation.py` to pause ASR on form/Notepad heuristics.
 
-**Decision.** Remove `_prepare_dictation`, `_local_notepad_edit`, `_start_on_settings`, `send_message` dictation gates, `_SPOKEN_LAUNCH_ALIASES`, and `open+type` compound macro expansion (`154f78f`). Fall back to the VLM when a pre-input L0 shortcut fails. Remove the `owned is None and "openskydive" in name` false positive in `openskydive/client/documents.py` and keep `"desktop control"` in `_PRIVATE_UI` (see D175) so OpenSkydive's own control window stays protected without blocking unrelated windows. Decouple `openskydive/gateway/streaming_asr.py` from `client/dictation.py`, and remove the `"keep"` disposition and `canDraftNotepad` flag from the HUD client. Keep `openskydive/client/dictation.py` on disk for benchmark and test imports outside the live runtime.
+**Decision.** Remove `_prepare_dictation`, `_local_notepad_edit`, `_start_on_settings`, `send_message` dictation gates, `_SPOKEN_LAUNCH_ALIASES`, and `open+type` compound macro expansion (`154f78f`). Fall back to the VLM when a pre-input L0 shortcut fails. Remove the `owned is None and "openskydive" in name` false positive in `openskydive/client/documents.py` and keep `"desktop control"` in `_PRIVATE_UI` (see D179) so OpenSkydive's own control window stays protected without blocking unrelated windows. Decouple `openskydive/gateway/streaming_asr.py` from `client/dictation.py`, and remove the `"keep"` disposition and `canDraftNotepad` flag from the HUD client. Keep `openskydive/client/dictation.py` on disk for benchmark and test imports outside the live runtime.
 
 **Alternatives and trade-offs.** Retaining the heuristic gates behind opt-in flags would preserve maintenance complexity and conflicting control paths for failures that a vision model can resolve directly from the screen. Removing them trades deterministic Notepad-specific shortcuts for predictable delivery of user commands to the model. Hard safety checks and user confirmations remain active after proposal generation.
 
 **Migration and rollback.** Existing `config.json` files remain readable without schema changes. To roll back, revert commit `154f78f`.
 
-## D175 — 2026-12-24 — Remove post-model UIA/pixel blockers, slim TaskScope, and disconnect dead acceleration hooks
+## D179 — 2026-12-24 — Remove post-model UIA/pixel blockers, slim TaskScope, and disconnect dead acceleration hooks
 
 **Supersedes:** [D058](#d058--2026-12-17--bind-a-single-named-click-to-the-users-target), [D061](#d061--2026-12-17--bind-unique-hits-and-recover-before-dispatch), [D107](#d107--2026-12-22--recheck-pointer-targets-before-ordinary-input), [D108](#d108--2026-12-22--stop-on-uncertain-input-and-stalled-pointer-progress), [D109](#d109--2026-12-22--bind-single-selection-and-checkbox-requests-to-the-intended-state), [D132](#d132--2026-12-23--preserve-explicit-control-constraints-in-final-transcripts), [D134](#d134--2026-12-23--bind-a-spoken-file-selection-to-a-verified-point-or-an-explicit-review), [D146](#d146--2026-12-23--separate-unverified-desktop-control-claims-from-completion), [D147](#d147--2026-12-23--propose-an-exact-foreground-state-locally-with-native-activation-enabled), [D148](#d148--2026-12-23--choose-a-guarded-pointer-before-activating-classic-windows-list-items), [D149](#d149--2026-12-23--reject-conflicting-holo-row-labels-and-read-selected-text-without-the-goal), [D150](#d150--2026-12-23--enlarge-small-holo-step-frames-for-named-row-localization), [D160](#d160--2026-12-23--verify-named-controls-on-an-isolated-browser-by-explicit-opt-in), [D168](#d168--2026-12-23--budget-one-bounded-state-read-after-a-windows-click).
 
@@ -2292,9 +2398,9 @@ runtime, permission or action protocol changes are required.
 
 **Alternatives and trade-offs.** Relaxing each UIA and pixel check individually would keep fragile heuristic coupling between model proposals and OS accessibility trees. Removing them from the hot path reduces false aborts and keeps closed-loop safety anchored on one state-changing action per observation, hard catastrophic blocks, takeover detection, and user confirmation.
 
-**Migration and rollback.** Legacy `config.json` fields (`monitor`, `grounding_anchor`, `browser_form_checks`) remain parseable; invalid `monitor` values normalize to `"off"` with warning logs for unknown providers or corrupt config files (D176). Roll back via reverting `89f5746` and `23ccf51` in reverse order.
+**Migration and rollback.** Legacy `config.json` fields (`monitor`, `grounding_anchor`, `browser_form_checks`) remain parseable; invalid `monitor` values normalize to `"off"` with warning logs for unknown providers or corrupt config files (D180). Roll back via reverting `89f5746` and `23ccf51` in reverse order.
 
-## D176 — 2026-12-24 — Tolerant adapter-boundary model decoding, strict wire norm1000, and clean CLI/config wiring
+## D180 — 2026-12-24 — Tolerant adapter-boundary model decoding, strict wire norm1000, and clean CLI/config wiring
 
 **Evidence.** Small syntax variations from local VLM adapters—such as markdown code fences, trailing commas, `None` optional fields, float-encoded integers, `=` characters inside `type` payloads or click labels, key aliases (`win+r`, `Ctrl + Shift + S`), and 1-to-5-unit boundary rounding at `0`/`1000`—caused immediate turn failures without retrying. Meanwhile, `cli._run_gateway()` mutated process-global `os.environ` to pass CLI flags to adapters, failed to wire `tlive-omni` options (`--adapter`, `--no-4bit`, `--image-max-pixels`), printed a misleading `vllm l2 url` banner when no L2 adapter was registered, `config.py` silently swallowed corrupt `config.json` and unknown providers, and `desktop/src/shared/connection.ts` reported `voiceRoute="shared"` when direct `base_url` was blank.
 
@@ -2304,7 +2410,7 @@ runtime, permission or action protocol changes are required.
 
 **Migration and rollback.** No wire schema version change; older clients and strict wire tests remain compatible. Legacy `OPENSKYDIVE_*` env vars remain respected as fallbacks when `GatewayAdapterOptions` fields are `None`. Roll back by reverting `12d34fd` and `3cc4b88`.
 
-## D177 — 2026-12-24 — Steerable full-duplex continuous speech interruption and pinned frame ring
+## D181 — 2026-12-24 — Steerable full-duplex continuous speech interruption and pinned frame ring
 
 **Supersedes:** [D161](#d161--2026-12-23--bind-early-speech-corrections-to-their-original-request).
 

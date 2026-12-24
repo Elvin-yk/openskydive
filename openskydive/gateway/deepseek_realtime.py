@@ -250,7 +250,7 @@ def _coerce_norm1000_dict(raw: dict[str, Any]) -> dict[str, Any]:
             cleaned.setdefault("x", pair[0])
             cleaned.setdefault("y", pair[1])
 
-    if raw_type == "key" and cleaned.get("keys"):
+    if raw_type in {"key", "key_down", "key_up"} and cleaned.get("keys"):
         keys = cleaned["keys"]
         if isinstance(keys, (list, tuple)):
             keys = "+".join(str(k) for k in keys)

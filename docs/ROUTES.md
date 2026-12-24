@@ -23,7 +23,7 @@ Missing or ambiguous targets stop the task. Disable native activation
 to use the model for these proposals. Classic lists and list items with
 an unknown framework use a guarded pointer even when activation is enabled.
 
-Legacy `browser_form_checks` and Notepad dictation/edit macros were removed from the live runtime in [D174](DECISIONS.md#d174--2026-12-24--remove-pre-model-dictation-and-macro-blockers-and-decouple-streaming-asr) and [D175](DECISIONS.md#d175--2026-12-24--remove-post-model-uiapixel-blockers-slim-taskscope-and-disconnect-dead-acceleration-hooks); pre-input L0 shortcuts now fall back to the vision model on failure instead of blocking or expanding compound macros. Old config keys remain readable for compatibility.
+Legacy `browser_form_checks` and Notepad dictation/edit macros were removed from the live runtime in [D178](DECISIONS.md#d178--2026-12-24--remove-pre-model-dictation-and-macro-blockers-and-decouple-streaming-asr) and [D179](DECISIONS.md#d179--2026-12-24--remove-post-model-uiapixel-blockers-slim-taskscope-and-disconnect-dead-acceleration-hooks); pre-input L0 shortcuts now fall back to the vision model on failure instead of blocking or expanding compound macros. Old config keys remain readable for compatibility.
 
 ### Direct protocol checks
 
@@ -153,6 +153,14 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 **Where waiting occurs.** A and Realtime compatibility create a task-bound session. Continuous stream negotiates an empty session and sends frames immediately on authorized activation. Native speech can refresh the multimodal prefix before the endpoint. In both architectures ASR partials update captions or trigger emergency stop. Final transcripts can start tasks or wait for user review. Only a complete goal can request a proposal.
 
 **Prototype references.** [Full-duplex vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/full_duplex_api/) requires a model plugin and `session_mode: duplex`. The current local vLLM path uses ordinary HTTP requests. [MiniCPM-o](https://github.com/OpenBMB/MiniCPM-o-Demo/blob/main/docs-app/content/docs/en/architecture/duplex.md) alternates `streaming_prefill` and `streaming_generate` with audiovisual input grouped by second. Measure the delay from the model's minimum processing unit separately from client chunk size. These references guide interface experiments without selecting a training base or adding a product entry point.
+
+**Offline training data.** The [desktop description and speech commands](../training/video_pipeline/README.md#descriptions-and-speech)
+run independently of the live drivers. Description rules run locally.
+An explicitly chosen Qwen-VL directory enables local inference. Speech
+planning writes files only. Rendering can import supplied WAVs or send the
+selected text, voice and model to an explicit loopback speech service.
+The operator must verify the service itself stays local. The preview
+does not record a microphone or transmit a screenshot.
 
 ## Caching and streaming
 

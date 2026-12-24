@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>OpenSkydive · Speech review</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f4f5;color:#152e37;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1480px;margin:auto;padding:clamp(16px,3vw,44px)}
+header,nav,.line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{margin-bottom:24px}h1{font-size:24px;letter-spacing:-.7px;margin:0}
+h2{font-size:18px;margin:0}small,figcaption,p{font-size:13px;color:#50656e;margin:0;overflow-wrap:anywhere}
+.tag{font-weight:600;background:#fff0d1;color:#805312;border-radius:6px;padding:4px 9px;font-size:13px}
+button,textarea{font:inherit;background:white;color:inherit;border:1px solid #b8c7ce;border-radius:8px;padding:9px 15px}
+button{cursor:pointer;font-weight:600}button:disabled{opacity:.48;cursor:default}button:hover:enabled{border-color:#00725b}
+button:focus-visible,textarea:focus{outline:3px solid #25ab9a66}
+#save{margin-left:auto;background:#006858;color:white;border:0}
+article{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(325px,1fr);gap:18px;align-items:start}
+section,aside{background:white;border:1px solid #d6e0e4;border-radius:14px;padding:20px;min-width:0}
+nav{justify-content:space-between;margin-bottom:15px;font-variant-numeric:tabular-nums}
+figure{margin:0}img{display:block;width:100%;border:1px solid #e4eaed;border-radius:6px}
+#frame{position:relative;overflow:hidden;border-radius:6px}
+#point{position:absolute;transform:translate(-50%,-50%);width:24px;height:24px;border:3px solid #e83531;
+  border-radius:50%;box-shadow:0 0 0 2px white,inset 0 0 0 2px white;pointer-events:none}
+figcaption{margin-top:10px}#scene{margin-left:auto;color:#006858;font-weight:600}
+#task{margin:10px 0;color:#193943;font-size:16px}#steps{display:grid;gap:14px;margin-block:18px}
+label{display:grid;gap:6px;font-size:13px;color:#48616a;font-variant-numeric:tabular-nums}
+textarea{resize:vertical;width:100%;font-size:16px;line-height:1.5;color:#102933;padding:9px 11px}
+textarea:read-only{resize:none;background:#f2f6f7;border-color:transparent}
+audio{width:100%}#message{color:#805312;margin:6px 0}#edits{font-size:13px}
+@media(max-width:900px){article{grid-template-columns:minmax(0,1fr)}section,aside{padding:14px}}
+</style>
+<main>
+<header>
+  <h1>Speech review</h1><span class="tag">Pending review</span>
+  <button id="save" disabled>Export edits</button><span id="edits"></span>
+</header>
+<article>
+<section>
+  <nav><button id="prev">← Previous</button><strong id="counter"></strong><button id="next">Next →</button></nav>
+  <figure><div id="frame"><img id="shot" alt="Observation before the first action"><span id="point" hidden></span></div>
+    <figcaption id="caption"></figcaption></figure>
+</section>
+<aside>
+  <div class="line"><h2 id="kind"></h2><span id="scene"></span></div>
+  <p id="task"></p><div id="steps"></div>
+  <audio id="clip" controls preload="metadata" hidden></audio>
+  <p id="message" role="status"></p><small id="help"></small>
+</aside>
+</article>
+</main>
+<script type="application/json" id="data">__SAMPLES__</script>
+<script>
+"use strict";
+const get = id => document.getElementById(id);
+const samples = JSON.parse(get("data").textContent);
+const edits = new Map();
+let index = 0;
+for (const r of samples) for (const step of r.steps) {
+  if (step.original_description != null) edits.set(step.id, {
+    id:step.id, binding:step.binding, description:step.description
+  });
+}
+function update() {
+  const r = samples[index];
+  const invalid = [...edits.values()].some(x => !x.description || /[\r\n\t]/.test(x.description));
+  get("save").disabled = !edits.size || invalid;
+  get("edits").textContent = invalid ? "Use one non-empty line per step" : edits.size + " edited";
+  const stale = r.steps.some(s => (edits.get(s.id)?.description ?? s.original_description ?? s.description) !== s.description);
+  const path = r.audio || r.narration_audio;
+  get("clip").hidden = !path || stale;
+  if (stale) get("clip").pause();
+  get("message").textContent = stale ? "Export your edits and render the revised text." :
+    path ? "Synthetic speech · Check every word against the text." : "Text plan · No audio attached yet.";
+}
+function render() {
+  const r = samples[index], spoken = r.speech_field === "instruction";
+  const clip = get("clip");
+  clip.pause();
+  clip.removeAttribute("src");
+  if (r.audio || r.narration_audio) clip.src = r.audio || r.narration_audio;
+  clip.load();
+  get("save").hidden = get("edits").hidden = spoken;
+  get("prev").disabled = index === 0;
+  get("next").disabled = index === samples.length - 1;
+  get("counter").textContent = (index+1) + " / " + samples.length;
+  get("shot").src = r.image;
+  const point = r.steps[0].point_norm1000;
+  get("point").hidden = !point;
+  if (point) {
+    get("point").style.left = point[0]/10 + "%";
+    get("point").style.top = point[1]/10 + "%";
+  }
+  get("caption").textContent = (r.instruction ? "Labelled draft" : "Unconfirmed visual suggestion") +
+    " · Observation before " + (r.steps.length === 1 ? "the action" : "the first action") +
+    (point ? " · The ring marks its target" : "");
+  get("kind").textContent = spoken ? "Spoken task" : "Action narration";
+  get("scene").textContent = r.category;
+  get("task").textContent = r.instruction || "";
+  get("steps").replaceChildren();
+  for (const step of r.steps) {
+    const label = document.createElement("label"), text = document.createElement("textarea");
+    const when = step.timestamp_source === "visual_window" ? "window ends " : "";
+    const time = step.timestamp_s == null ? "" : " · " + when + step.timestamp_s.toFixed(2) + " s";
+    label.textContent = "Step " + step.step + time + " · " + step.action_type + " · " + step.description_source;
+    text.rows = 2; text.maxLength = 160; text.readOnly = spoken;
+    const original = step.original_description ?? step.description;
+    text.value = edits.get(step.id)?.description ?? original;
+    text.oninput = () => {
+      const description = text.value.trim();
+      if (description === original) edits.delete(step.id);
+      else edits.set(step.id,{id:step.id,binding:step.binding,description});
+      update();
+    };
+    label.append(text); get("steps").append(label);
+  }
+  get("help").textContent = spoken ? "Only the original task is spoken. Action descriptions are shown for context." :
+    "Edit descriptions here. Export before closing. Edits cannot change an action or approve a sample.";
+  update();
+}
+get("save").onclick = () => {
+  const content = [...edits.values()].map(x => JSON.stringify(x)).join("\n") + "\n";
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([content],{type:"application/x-ndjson"}));
+  link.download = "description-edits.jsonl"; link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href),5000);
+};
+get("prev").onclick = () => { index--; render(); };
+get("next").onclick = () => { index++; render(); };
+render();
+</script>
+</html>

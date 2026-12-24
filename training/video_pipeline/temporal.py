@@ -32,7 +32,10 @@ def _centroid(row: dict[str, Any]) -> tuple[float, float] | None:
     return (sum(xs) / len(xs), sum(ys) / len(ys))
 
 
-def can_chain(cfg: PipelineConfig | type[PipelineConfig], prev: dict[str, Any], cur: dict[str, Any]) -> bool:
+def can_chain(
+    cfg: PipelineConfig | type[PipelineConfig], prev: dict[str, Any], cur: dict[str, Any],
+    *, logged_events: bool = False,
+) -> bool:
     """Causal adjacency gate for cross-frame MTP chunks."""
     try:
         t_prev, t_cur = float(prev["meta"]["timestamp_s"]), float(cur["meta"]["timestamp_s"])
@@ -43,7 +46,29 @@ def can_chain(cfg: PipelineConfig | type[PipelineConfig], prev: dict[str, Any], 
     dt = t_cur - t_prev
     if not 0 < dt <= cfg.chunk_max_dt_s:
         return False
-    if f_cur <= f_prev or (f_cur - f_prev) > cfg.chunk_max_frame_gap:
+    if f_cur <= f_prev:
+        return False
+    if logged_events:
+        # Event-labelled desktop imports use native PTS, not the extraction sample rate.
+        a_meta, b_meta = prev["meta"], cur["meta"]
+        if not all(
+            m.get("media_kind") == "video" and m.get("operator") == "input_label"
+            and m.get("action_source") == "supplied_label" and type(m["obs_frame_index"]) is int
+            and m["obs_frame_index"] >= 0 and m.get("source_sha256")
+            for m in (a_meta, b_meta)
+        ):
+            return False
+        if (any(a_meta.get(k) != b_meta.get(k) for k in ("source_sha256", "category", "application_id"))
+                or any(prev.get(k) != cur.get(k) for k in ("task", "platform", "domain", "screen_size"))
+                or cur.get("prev_image") != prev.get("image")):
+            return False
+        try:
+            a, b = float(a_meta["obs_timestamp_s"]), float(b_meta["obs_timestamp_s"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return False
+        if not (0 <= a < t_prev < b < t_cur):
+            return False
+    elif (f_cur - f_prev) > cfg.chunk_max_frame_gap:
         return False
     try:
         c1 = _centroid(prev)

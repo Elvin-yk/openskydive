@@ -25,7 +25,7 @@ from ..action_codec_v2 import (
     decode_chunk_v2,
     parse_confidence_tokens,
 )
-from ..actions import ActionError
+from ..actions import TYPE_ALIASES, ActionError
 from ..compact_v2 import parse_compact_plans_v2
 from .actions_v2 import canonicalize_key_chord
 from .actions_v3 import CANONICAL_ACTION_SET, CANONICAL_ACTION_TYPES, validate_v3_action
@@ -78,12 +78,15 @@ _CLIENT_CAPABILITY_FIELDS = {
 _CLAMP_POLICIES = ("reject", "clamp")
 
 _LEGACY_ACTION_TYPE_ALIASES = {
+    **TYPE_ALIASES,
+    # Explicit legacy spellings documented by the v2 protocol.
     "left_click": "click",
     "hotkey": "key",
     "text": "type",
 }
 _LEGACY_ANNOTATE_SHAPE_ALIASES = {
     "box": "rect",
+    "rectangle": "rect",
 }
 _LEGACY_TOOL_ALIASES = {
     "pen1": "pen",
@@ -1366,8 +1369,21 @@ def _preprocess_compact_line(
     if not stripped:
         return line
     low = stripped.lower()
-    if low.startswith(("#", "think:", "thought:", "//", "```")):
+    if low.startswith(("#", "think:", "thought:", "//")):
         return line
+    fence_prefix = ""
+    if low.startswith("```"):
+        # Support a fenced block whose opening fence and first command share a line.
+        fence = re.match(r"(\s*```[A-Za-z0-9_-]*[ \t]+)(\S.*)", line, re.S)
+        if not fence:
+            return line
+        fence_prefix, content = fence.group(1), fence.group(2)
+        stripped = content.strip()
+        if not stripped:
+            return line
+        low = stripped.lower()
+        if low.startswith(("#", "think:", "thought:", "//")):
+            return line
     match = _COMPACT_CONF_SUFFIX_RE.search(stripped)
     if match is not None:
         cmd_text = stripped[: match.start()].rstrip()
@@ -1380,7 +1396,7 @@ def _preprocess_compact_line(
     new_cmd = _transform_compact_command(cmd_text, coord_space, frame, do_clamp)
     if new_cmd is None:
         return line
-    return new_cmd + suffix
+    return fence_prefix + new_cmd + suffix
 
 
 def _preprocess_compact_text(

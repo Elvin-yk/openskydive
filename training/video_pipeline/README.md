@@ -79,6 +79,143 @@ unverified movement are counted separately. A window is not an input event.
 The importer makes single-action drafts and never infers typed text or hotkeys
 from changed pixels. Use event labels for exact input semantics.
 
+If there is no log, optionally keep a limited number of unresolved changes
+per recording for a human to label. The default is zero.
+
+```shell
+python -m training.video_pipeline --input session.mp4 --review-missed 12 --out manual
+```
+
+This adds up to 12 distinct earlier observations in recording order.
+The limit applies only to extra manual labels. Existing proposals keep their
+normal review path. A persistent component must meet the same minimum area
+and dimensions as a visible control. Drawing windows, motion-only failures
+and static windows stay out of this queue. The report counts these extra
+windows in `counts.unresolved_windows` and blank actions in
+`review_actions.needs_label`. For these records `meta.timestamp_source` is
+`visual_window`. The first changed frame marks the end of an observation
+interval. It does not establish an exact event time.
+
+Open `manual/review.html`. Choose a point action and click the observation,
+enter confirmed text with **Type text**, or enter a single key or chord
+with **Key or shortcut**. Check the JSON before choosing **Add label**.
+You can reject the example or leave it pending. An empty action
+cannot be approved. Export decisions and reuse the original `review.jsonl`
+as described above. These manual video labels remain single actions.
+
+### Descriptions and speech
+
+Each stage is optional. Use a new private output directory for each command.
+The first command below needs only a video. The second uses timed actions.
+
+```bash
+python -m training.video_pipeline --input screen.mp4 --review-missed 12 --describe zh --out visual
+python -m training.video_pipeline --input screen.mp4 --events events.jsonl --label-space pixel --describe zh --out labelled
+```
+
+`--describe zh` or `--describe en` adds `descriptions.jsonl` alongside
+unchanged v2 and review rows. Join by `id`. Each description records its
+source, step, observation and event times where available, and the original
+image and row digests. Review suggestions also appear in `review.html`.
+When exporting decisions, pass `--describe` again to describe the corrected
+actions. Never reuse speech for an old proposal without rechecking the text.
+
+- The default rules use the structured verb, direction and key chord.
+  For points, use an explicit control role in the supplied label or a
+  coarse screen region. Ordinary typed content and single character keys
+  are omitted. Use `--include-typed-text` only on redacted inputs.
+  This masks the description only. The task, screenshots, action target
+  and history can still contain private text.
+- For local visual classification, install `python -m pip install -e ".[dev,qwen-stream]"`
+  with a compatible PyTorch build. Add `--vlm-model /models/Qwen3-VL-2B-Instruct`
+  and optionally `--device cuda:0`. Use a trusted local
+  [Qwen3-VL](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct) or
+  [Qwen2.5-VL](https://huggingface.co/docs/transformers/en/model_doc/qwen2_5_vl)
+  Transformers directory with safetensors. There is no automatic download.
+  The model sees a marked copy of the current image and selects a control
+  role. An unrecognized answer falls back to the screen region and increments
+  `target_fallback`. A model load or inference error stops that run.
+- For an unresolved review window the model may categorize the change
+  using later verification frames. This cannot supply an action, task or
+  utterance. An unknown change stays blank. Check any model proposals
+  manually, particularly links, small buttons, tabs and dense lists.
+
+#### Plan and render
+
+```bash
+python -m training.video_pipeline.speech --input visual --proposals --out listen-plan
+python -m training.video_pipeline.speech --input labelled --out narration-plan
+python -m training.video_pipeline.speech --input labelled --field instruction --out instruction-plan
+```
+
+Without a renderer these commands create a local text plan.
+`--proposals` selects only pending suggestions with an action. It writes
+`proposal`, never a target or an instruction clip. When no action is
+available, label the relevant windows in the private review page first.
+For mixed singles and triples, add `--dataset preview-ordered` from the
+[batch coordinator](../dataflow/README.md#optional-speech-after-mixing)
+to both planning and rendering. Keep the source folder and intermediate
+evidence intact. The exporter checks member order, actions, task, history,
+timing and images before rendering.
+
+Open the resulting `listen.html` in a browser. Compare the original
+observation, step descriptions and any rendered clips. A ring marks the
+first target for pointer actions, leaving the source PNG unchanged. In description
+mode, edit individual phrases and choose **Export edits**. For a triple,
+review the original individual observations before changing the text.
+Apply the edits when preparing a new plan and when rendering it.
+
+```bash
+python -m training.video_pipeline.speech --input labelled --edits description-edits.jsonl --out corrected-plan
+```
+
+Each edit is tied to one original step, image and description. Unknown,
+stale or duplicate edits stop the export. Rewording generates a new speech
+request ID. It cannot edit an instruction, change an action or approve data.
+Keep the original descriptions file intact.
+
+Choose the text according to the experiment.
+
+| Field | Spoken content | File reference in a rendered sample |
+| --- | --- | --- |
+| `description` (default) | The operation, such as “Click the search box.” | `narration_audio` for checking the target. Keep it out of the policy prompt. |
+| `instruction` | The original task, such as “Find my notes.” | `audio` for a spoken-input experiment. Omit task text from the audio prompt. |
+
+Inspect `speech-requests.jsonl` before synthesis. Each distinct text,
+language and field combination gets one stable filename. For a file-based
+workflow, render each approved line with Sound using an authorized voice
+and save the corresponding PCM16 WAV under that filename. Keep different
+voices in separate directories. Only send approved text to an external
+service. To import the results, repeat the same options with `--wav-dir`.
+
+```bash
+python -m training.video_pipeline.speech --input labelled --wav-dir rendered --out narrated
+```
+
+For an explicitly selected local speech server, use its model and voice
+identifiers instead of a WAV directory.
+
+```bash
+python -m training.video_pipeline.speech --input labelled --out narrated-local --tts-url http://127.0.0.1:8809/v1/audio/speech --tts-model MODEL --voice VOICE
+```
+
+The optional HTTP client posts only `model`, `voice`, `input` and
+`response_format="wav"` to a literal loopback address. It ignores proxies,
+rejects redirects and requires a 200 response. Verify the server's own
+data handling before use. No service starts automatically. Either method
+accepts non-silent mono or stereo PCM16 WAVs, 8–96 kHz, 0.08–60 seconds,
+up to 16 MiB. It stores mono 16 kHz PCM16, duration and SHA-256. A missing
+clip or failed render leaves no published directory. Listen to the output
+to check the spoken words. A matching filename and valid WAV cannot
+establish transcript accuracy.
+
+`samples.jsonl` is a **private pending preview**. Each labelled row includes
+the original task, decision-time images, v2 target and ordered descriptions.
+Synthesis produces independent clips. Clip duration is separate from video
+time. These commands do not transcribe the recording, clone voices, change
+the trainer or add any new data to the formal release. Omit `--describe`
+and skip speech export to keep the existing pipeline.
+
 ### Supplying actions
 
 `--events` takes one JSON object per line for a single media file. Video
@@ -96,13 +233,34 @@ rejected. Native timestamp alignment is independent of `--fps`.
 For multiple screenshots, pass `--input labels.jsonl`. Image paths are relative
 to the manifest directory. Omit the action for an instruction-only screenshot.
 Use `episode_id` or `task_id` plus `step` for ordered observations. Contiguous
-steps retain up to eight earlier actions. A task change, gap or exclusion breaks
-history. Explicit pending, rejected, non-corpus and failed labels stay excluded.
+steps retain up to eight earlier actions. A task change, terminal action, gap
+or exclusion breaks history. Explicit pending, rejected, non-corpus and failed
+labels stay excluded.
 
 ```jsonl
 {"image":"files.png","category":"os","instruction":"Open Downloads","coord_space":"norm1000","action":{"type":"double_click","x":120,"y":340}}
 {"image_path":"sheet.png","category":"office","instruction":"Select the total","box_coordinates":[400,180,101,41]}
+{"image":"orders.png","task_id":"orders","step":1,"platform":"Firefox","task":"Find an order","target_kind":"single","target":{"action":{"type":"click","x":220,"y":80},"coord_space":"pixel"}}
 ```
+
+The importer also reads a single action nested under `target.action`.
+Supply just one action representation. Encoded targets must round-trip.
+For these rows, only the five desktop scenes have category priority.
+Other source categories leave routing to the application, platform and
+available scene cues. For a manifest with known, uniform units, pass
+`--label-space pixel` or `--label-space norm1000`. A conflicting declaration
+rejects that row. A positioned action without declared units appears under
+`missing_coord_space`. Never infer units from the range of the coordinates.
+
+```shell
+python -m training.video_pipeline --input training/data/videocua_sample/train.jsonl --label-space pixel --device cpu --ocr off --out ../videocua-draft
+```
+
+The example manifest includes overlapping targets. The importer counts
+`target_kind: chunk` rows under `counts.skipped_prebuilt_chunks` and reads
+the individual steps once. For ordered labels, the [batch coordinator](../dataflow/README.md#desktop-drafts)
+can rebuild non-overlapping triples with `--domain auto --kind auto`.
+Use the specialist import for a source consisting only of validated chunks.
 
 Positioned actions require `pixel` or `norm1000` units. Coordinates are relative
 to the full image. The box form uses pixel `[left, top, width, height]` and a

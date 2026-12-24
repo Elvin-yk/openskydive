@@ -24,6 +24,7 @@ from aiohttp import WSMsgType, web
 from .. import __version__
 from ..config import Settings, load_settings
 from ..control_hints import observation_metadata
+from ..protocol.actions_v3 import CANONICAL_ACTION_SET, canonical_action_subset
 from ..protocol import (
     ACTIONS_V3_SCHEMA_VERSION,
     AUDIO_CHANNELS,
@@ -47,6 +48,7 @@ from ..protocol import (
     SESSION_EXPIRED,
     STALE_OBSERVATION,
     TURN_IN_PROGRESS,
+    UNSUPPORTED_ACTION,
     UNSUPPORTED_CAPABILITY,
     FramePacket,
     ProtocolError,
@@ -86,6 +88,7 @@ class GatewaySessionState:
     adapter_index: int = 0
     adapter_session: AdapterSession | None = None
     capabilities: dict[str, Any] = field(default_factory=dict)
+    client_actions: set[str] | None = None
     created_at: float = field(default_factory=time.monotonic)
     last_activity: float = field(default_factory=time.monotonic)
     closed: bool = False
@@ -334,6 +337,8 @@ class GatewayServer:
 
         conn_id = f"c_{uuid.uuid4().hex[:10]}"
         welcomed = False
+        client_platform: str | None = None
+        client_actions: set[str] | None = None
         attached_sessions: dict[str, GatewaySessionState] = {}
         active_audio_session_id: str | None = None
 
@@ -382,6 +387,34 @@ class GatewayServer:
                         await self._send_raw(ws, ProtocolError(BAD_MESSAGE, "First message must be 'hello'").to_payload())
                         continue
                     try:
+                        client_info = data.get("client")
+                        if isinstance(client_info, dict) and client_info.get("platform"):
+                            client_platform = str(client_info["platform"]).strip().lower() or None
+                        caps = data.get("capabilities")
+                        raw_actions = caps.get("actions") if isinstance(caps, dict) else None
+                        if raw_actions is not None:
+                            if not isinstance(raw_actions, list) or any(
+                                not isinstance(item, str) for item in raw_actions
+                            ):
+                                raise ProtocolError(
+                                    BAD_MESSAGE,
+                                    "hello capabilities.actions must be an array of action type strings",
+                                )
+                            if len(set(raw_actions)) != len(raw_actions):
+                                raise ProtocolError(
+                                    BAD_MESSAGE, "hello capabilities.actions contains duplicate action types"
+                                )
+                            if not raw_actions:
+                                raise ProtocolError(
+                                    UNSUPPORTED_CAPABILITY, "hello capabilities.actions must be non-empty"
+                                )
+                            unknown = sorted(set(raw_actions) - CANONICAL_ACTION_SET)
+                            if unknown:
+                                raise ProtocolError(
+                                    UNSUPPORTED_CAPABILITY,
+                                    "Unsupported action type(s) in hello capabilities: " + ", ".join(unknown),
+                                )
+                            client_actions = set(raw_actions)
                         welcomed, resumed = await self._handle_hello(ws, conn_id, principal, data)
                         if resumed is not None:
                             attached_sessions[resumed.session_id] = resumed
@@ -391,7 +424,10 @@ class GatewayServer:
 
                 try:
                     if mtype == "session.create":
-                        sess = await self._handle_session_create(ws, principal, data)
+                        sess = await self._handle_session_create(
+                            ws, principal, data, client_platform=client_platform,
+                            client_actions=client_actions,
+                        )
                         attached_sessions[sess.session_id] = sess
                     elif mtype == "frame":
                         sess = self._resolve_session(data.get("session_id"), attached_sessions, ws)
@@ -538,6 +574,7 @@ class GatewayServer:
                 welcome = build_welcome(
                     conn_id, modes=self.registry.supported_modes(),
                     temporal_frames=self.registry.max_temporal_frames(), heartbeat_ms=self.heartbeat_ms,
+                    actions=self.registry.supported_actions(),
                     resumed_session_id=sess.session_id, replayed_events=len(replay),
                 )
                 await ws.send_str(json.dumps(welcome, ensure_ascii=False))
@@ -598,13 +635,26 @@ class GatewayServer:
                 modes=self.registry.supported_modes(),
                 temporal_frames=self.registry.max_temporal_frames(),
                 heartbeat_ms=self.heartbeat_ms,
+                actions=self.registry.supported_actions(),
             ),
         )
         return True, None
 
     @staticmethod
-    def _negotiate_caps(adapter: InferenceAdapter, requirements: dict[str, Any]) -> dict[str, Any]:
+    def _negotiate_caps(
+        adapter: InferenceAdapter,
+        requirements: dict[str, Any],
+        client_actions: set[str] | None = None,
+    ) -> dict[str, Any]:
         caps = adapter.capabilities()
+        actions = canonical_action_subset(getattr(caps, "actions", None))
+        if client_actions is not None:
+            actions = tuple(name for name in actions if name in client_actions)
+        if not actions:
+            raise ProtocolError(
+                UNSUPPORTED_CAPABILITY,
+                "No common action types between the client and the selected adapter",
+            )
         return {
             "streaming_actions": bool(caps.streaming_actions and requirements.get("streaming_actions", True)),
             "temporal_frames": min(
@@ -615,6 +665,7 @@ class GatewayServer:
             "max_frame_width": caps.max_frame_width,
             "coordinate_space": caps.coordinate_space,
             "action_schema": ACTIONS_V3_SCHEMA_VERSION,
+            "actions": list(actions),
             "max_actions": int(getattr(caps, "max_actions", 3)),
             "confidence": bool(getattr(caps, "confidence", True)),
         }
@@ -624,6 +675,9 @@ class GatewayServer:
         ws: web.WebSocketResponse,
         principal: str,
         data: dict[str, Any],
+        *,
+        client_platform: str | None = None,
+        client_actions: set[str] | None = None,
     ) -> GatewaySessionState:
         request_id = str(data.get("request_id") or f"r_{uuid.uuid4().hex[:8]}")
         mode = str(data.get("mode") or "step").strip().lower()
@@ -634,6 +688,8 @@ class GatewayServer:
         profile = str(data.get("profile") or "auto")
         requirements = data.get("requirements") if isinstance(data.get("requirements"), dict) else {}
         metadata = observation_metadata(data.get("metadata"))
+        if client_platform and "client_platform" not in metadata:
+            metadata["client_platform"] = client_platform
         live = profile == "continuous"
         if live:
             if (requirements.get("continuous") != CONTINUOUS_EXTENSION or mode != "realtime"
@@ -663,7 +719,12 @@ class GatewayServer:
             requirements=dict(requirements),
             metadata=dict(metadata),
         )
-        negotiated_caps = self._negotiate_caps(primary, requirements)
+        try:
+            negotiated_caps = self._negotiate_caps(primary, requirements, client_actions)
+        except ProtocolError as exc:
+            if exc.request_id is None:
+                exc.request_id = request_id
+            raise
         if live:
             async def progress(values: dict[str, Any]) -> None:
                 target = self.sessions.get(sid)
@@ -698,6 +759,7 @@ class GatewayServer:
             adapter_index=0,
             adapter_session=adapter_session,
             capabilities=negotiated_caps,
+            client_actions=client_actions,
             live=cfg if live else None,
             ws=ws,
             on_overflow=self._on_overflow,
@@ -847,6 +909,14 @@ class GatewayServer:
                             # Later proposals need a fresh post-action observation.
                             continue
                         validated_action = validate_v3_action(ev.data.get("action"))
+                        allowed_actions = sess.capabilities.get("actions")
+                        if isinstance(allowed_actions, list) and validated_action["type"] not in allowed_actions:
+                            raise ProtocolError(
+                                UNSUPPORTED_ACTION,
+                                f"Action type '{validated_action['type']}' is outside the negotiated "
+                                "client/adapter capability set",
+                                turn_id=req.turn_id,
+                            )
                         action_id = f"a_{uuid.uuid4().hex[:12]}"
                         payload = {
                             "type": "action",
@@ -939,7 +1009,9 @@ class GatewayServer:
                             )
                             return
                         sess.route = next_adapter.route
-                        sess.capabilities = self._negotiate_caps(next_adapter, sess.requirements)
+                        sess.capabilities = self._negotiate_caps(
+                            next_adapter, sess.requirements, sess.client_actions
+                        )
                         sess.adapter_session = new_adapter_sess
                         await sess.emit_event(
                             {
@@ -1157,6 +1229,8 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
                 "version": __version__,
                 "protocol": GATEWAY_SUBPROTOCOL,
                 "modes": gateway.registry.supported_modes() if gateway.registry.adapters else [],
+                "action_schema": ACTIONS_V3_SCHEMA_VERSION,
+                "actions": gateway.registry.supported_actions(),
                 "active_sessions": gateway.active_sessions,
                 "active_audio_requests": active_audio_requests,
                 "live_vision": any(a.capabilities().live_vision for a in gateway.registry.adapters),

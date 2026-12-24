@@ -41,13 +41,30 @@ def osworld_action(raw: dict) -> dict:
     raise ValueError("unsupported or stateful OSWorld action")
 
 
-def normalize_label(label: dict, width: int, height: int) -> dict:
+class MissingCoordinateSpace(ValueError):
+    """The source must declare units before positional labels can be used."""
+
+
+def normalize_label(label: dict, width: int, height: int, *, label_space: str | None = None) -> dict:
     """Require the original frame size and explicit units for positioned labels."""
     for name in ("image_size", "screen_size"):
         if name in label and label[name] != [width, height]:
             raise ValueError("image size mismatch")
     raw = label.get("action")
-    space = label.get("coord_space")
+    target = label.get("target", {})
+    if (not isinstance(target, dict) or label.get("target_kind", "single") != "single"
+            or "actions" in target or "actions" in label):
+        raise ValueError("expected one action")
+    if "target" in label:
+        if "action" in label or "box_coordinates" in label or "action" not in target:
+            raise ValueError("ambiguous action source")
+        if "action_tokens" in label or "compact_v2" in label or "compact" in target:
+            validate_roundtrips(label)
+        raw = target["action"]
+    declared = [s for s in (label_space, label.get("coord_space"), target.get("coord_space")) if s is not None]
+    if any(s not in ("pixel", "norm1000") or s != declared[0] for s in declared):
+        raise ValueError("invalid or conflicting coordinate spaces")
+    space = declared[0] if declared else None
     if "box_coordinates" in label:
         if raw is not None or label.get("box_type", "bbox") != "bbox" or space not in (None, "pixel"):
             raise ValueError("ambiguous box label")
@@ -69,7 +86,7 @@ def normalize_label(label: dict, width: int, height: int) -> dict:
     if space != "pixel":
         if space is None and not ({"x", "y", "to_x", "to_y", "path", "points", "radius", "dx", "dy"} & raw.keys()):
             return validate_v3_action(raw)
-        raise ValueError("missing or unknown coordinate space")
+        raise MissingCoordinateSpace("declare pixel or norm1000 units")
     # Keep all fields. In particular a misspelled button or count must not
     # silently turn a different action into a default left click.
     fields = {("drawing_id" if k == "id" else k): v for k, v in raw.items()}

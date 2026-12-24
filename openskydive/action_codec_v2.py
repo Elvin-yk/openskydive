@@ -324,10 +324,14 @@ def decode_chunk_v2(tokens: Iterable[str], width: int = 1280, height: int = 800)
     groups: list[list[str]] = [[]]
     for tok in body:
         if tok == "<|act_sep|>":
+            if not groups[-1]:
+                raise ActionError("chunk contains an empty action group")
             groups.append([])
         else:
             groups[-1].append(tok)
-    return [decode_action_v2(group, width, height) for group in groups if group]
+    if not groups[-1]:
+        raise ActionError("chunk contains an empty action group")
+    return [decode_action_v2(group, width, height) for group in groups]
 
 
 __all__ = [

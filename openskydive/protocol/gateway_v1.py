@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from .. import __version__
-from .actions_v3 import ACTIONS_SCHEMA_VERSION, CANONICAL_ACTION_TYPES, COORDINATE_SPACE
+from .actions_v3 import ACTIONS_SCHEMA_VERSION, COORDINATE_SPACE, canonical_action_subset
 from .vision_v1 import (
     AUDIO_CHANNELS,
     AUDIO_CODEC_PCM16,
@@ -38,12 +38,13 @@ def build_hello(
     max_width: int = DEFAULT_MAX_WIDTH,
     resume: dict[str, Any] | None = None,
     audio: bool = True,
+    actions: list[str] | None = None,
 ) -> dict[str, Any]:
     plat = client_platform or platform.system().lower() or "unknown"
     caps: dict[str, Any] = {
         "coordinate_space": COORDINATE_SPACE,
         "action_schema": ACTIONS_SCHEMA_VERSION,
-        "actions": list(CANONICAL_ACTION_TYPES),
+        "actions": list(canonical_action_subset(actions)),
         "max_actions": 3,
         "confidence": True,
         "video": {"formats": ["image/jpeg", "image/webp"], "max_width": max_width},
@@ -73,6 +74,7 @@ def build_welcome(
     streaming_actions: bool = True,
     max_fps: int = 15,
     heartbeat_ms: int = DEFAULT_HEARTBEAT_MS,
+    actions: list[str] | None = None,
     resumed_session_id: str | None = None,
     replayed_events: int = 0,
 ) -> dict[str, Any]:
@@ -90,7 +92,7 @@ def build_welcome(
         "capabilities": {
             "coordinate_space": COORDINATE_SPACE,
             "action_schema": ACTIONS_SCHEMA_VERSION,
-            "actions": list(CANONICAL_ACTION_TYPES),
+            "actions": list(canonical_action_subset(actions)),
             "max_actions": 3,
             "confidence": True,
             "modes": modes or ["step", "realtime"],

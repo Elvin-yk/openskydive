@@ -126,7 +126,9 @@ def test_gateway_only_receives_images_and_delivered_inputs():
                 assert result["status"] == "done" and len(seen) == 2
                 assert rt.desktop.active_app == "notes" and not rt.desktop.notes_text
                 for ctx in seen:
-                    assert ctx.metadata == {"mode": "virtual", "vision_only": True}
+                    assert {k: v for k, v in ctx.metadata.items() if k != "client_platform"} == {
+                        "mode": "virtual", "vision_only": True,
+                    }
                 assert len(seen[-1].history) == 1
                 assert "detail" not in seen[-1].history[0]
             finally:

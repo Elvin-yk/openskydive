@@ -123,8 +123,13 @@ class HoloVisualAdapter(InferenceAdapter):
         raise NotImplementedError
 
     def capabilities(self) -> AdapterCapabilities:
-        return AdapterCapabilities(modes=("step", "realtime"), live_vision=True, streaming_actions=False,
-                                   temporal_frames=1, max_frame_width=1920, max_fps=4)
+        # The constrained visual policy can only propose these action types;
+        # never advertise the rest of the v3 surface for this adapter.
+        return AdapterCapabilities(
+            modes=("step", "realtime"), live_vision=True, streaming_actions=False,
+            temporal_frames=1, max_frame_width=1920, max_fps=4,
+            actions=("click", "type", "key", "annotate", "ask", "done"),
+        )
 
     async def _verify(self, http: aiohttp.ClientSession) -> None:
         try:

@@ -65,15 +65,81 @@ task, episode, history, timing and operator. New desktop drafts retain digests
 of the original base task IDs so the same task with a different screenshot
 and wording still matches a holdout. Re-import older drafts from their source
 manifests to recover this check. The coordinator reads `train.jsonl` and
-the referenced observations in `images/`. It does not generate action triples
-or promote pending reviews. To add another folder, use `data/with-desktop.json`
+the referenced observations in `images/`. Pending proposals stay out of both
+import modes. To add another folder, use `data/with-desktop.json`
 as the next base and give the new manifest a fresh name in the same directory.
+
+### Review non-overlapping triples
+
+Choose `--kind single` for independent responses. For ordered desktop drafts,
+select `--kind auto` on a fresh pinned base. Avoid importing both modes for
+the same source.
+
+```shell
+python -m training.dataflow import-video labelled data/base-pinned.json data/ordered.json --domain auto --source session --kind auto
+python -m training.dataflow run data/ordered.json work-ordered preview-ordered
+```
+
+The coordinator reads the original order. Three linked observations from the
+same task and application can form one response. Each later step must have a
+distinct image, the previous observation and matching action history. A gap,
+terminal action, scene change or broken link ends the run. Unmatched steps
+remain singles. Four linked steps yield one triple and one single. The import
+reports `actions`, `triples`, `singles` and `imported` response counts.
+
+For video, only supplied action logs qualify. Each new observation must fall
+strictly between adjacent events. Native frame indices must increase. The time
+and distance limits still apply. The sampled-frame gap limit remains in effect
+for the visual extraction operators. A specialist `--kind chunk` import needs
+the three original `meta.obs_images` for `next_actions`. A `low_level_ink`
+response describes one stroke and uses a single observation.
+
+Inspect `work-ordered/review.jsonl` before signing off. The binding covers the
+whole response, member IDs and ordered image digests. The worker receives the
+first observation and any earlier context. The coordinator checks both later
+observations against the holdouts, even on resume. An overlap blocks the
+entire episode. Edited evidence requires a new pinned manifest and fresh review.
+
+For a staged build containing `chunk-evidence/`, explicitly include that
+directory alongside `images` in the release spec's `allowed_image_roots`.
+Keep it local for the independent verifier. The exported training ZIP has
+only the referenced current and previous images. `meta.intermediate_sha256`
+retains the two hashes for audit. To repeat the audit or remix a staged build,
+use the original coordinator directory with its evidence.
+
+Direct mixing of ordered desktop drafts and remixed staging files also
+excludes related responses from the same source episode. See
+`eval_filter.by_dimension.related_episode` for rows removed due to a match
+elsewhere in the episode. A failed conversion or invalid evidence can leave
+the remaining rows under `dropped.incomplete_desktop_episode`.
+
+### Optional speech after mixing
+
+Keep the original desktop draft with `descriptions.jsonl`. After mixing,
+use the [speech exporter](../video_pipeline/README.md#descriptions-and-speech)
+with that draft and the filtered preview from the same source.
+
+```bash
+python -m training.video_pipeline.speech --input labelled --dataset preview-ordered --out voice-plan
+```
+
+It follows the surviving response IDs and ordered member IDs. Three
+descriptions form one utterance for a triple. Only the current and previous
+input images are copied. Use `--field instruction` for spoken task inputs.
+Review materials are local and absent from worker payloads and release ZIPs.
+The exporter rejects unknown members, so use a dedicated desktop preview
+for the given draft. Neither a voice plan nor a rendered clip grants training
+permission.
+
+### Local pools and reuse
 
 The default pool is `local`. To use both local CPU and CUDA workers, add
 `"local_cuda":{"device":"cuda","slots":1}` to `pools` before pinning and pass
 `--local-pool local --local-pool local_cuda` to `import-video`. Choose
 `--device` separately for recognition. A worker processing a labelled still
-does not repeat OCR or infer its action.
+does not repeat OCR or infer its action. The coordinator shares locally
+computed image metrics and pixel hashes by content digest within a run.
+Each new run verifies the files again. The cache retains no decoded screens.
 
 Check `preview/intake.json` for excluded episodes. Both the mixer and the
 independent release check detect identical file bytes or identical dimensions

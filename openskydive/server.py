@@ -25,7 +25,7 @@ from .backends.base import close_runtime, encode_jpeg
 from .client import list_recordings
 from .client.asr import LocalASR, LocalASRError, probe_stream, selects_local_asr, speech_session
 from .config import (
-    Settings, db_path, direct_providers, gateway_stt_url, gateway_stt_ws_url, load_settings,
+    POLICIES, Settings, db_path, direct_providers, gateway_stt_url, gateway_stt_ws_url, load_settings,
     normalize_gateway_url, save_settings,
 )
 from .gateway import GatewayServer, build_default_registry, mount_gateway
@@ -523,6 +523,10 @@ def create_app(
             raise ValueError("Recording requires an explicit boolean.")
         if "provider" in patch and str(patch["provider"]) not in choices:
             raise ValueError("Choose a supported direct provider or use a gateway.")
+        if "policy" in patch and (
+            not isinstance(patch["policy"], str) or patch["policy"] not in POLICIES
+        ):
+            raise ValueError("Choose a supported safety policy.")
         if "codex_fast" in patch and not isinstance(patch["codex_fast"], bool):
             raise ValueError("Codex Fast requires a boolean.")
         if "windows_uia_actions" in patch and not isinstance(patch["windows_uia_actions"], bool):
@@ -1038,6 +1042,7 @@ def create_app(
         return web.json_response({
             "ok": True, "version": __version__, "gateway_mode": engine.using_gateway,
             "runtime": runtime.mode, "vision_only": settings.vision_only,
+            "policy": settings.policy, "safety_guards_enabled": settings.safety_guards_enabled,
         })
 
     async def set_recording(enabled: object) -> web.Response:

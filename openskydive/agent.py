@@ -153,6 +153,7 @@ class AgentEngine:
         self.broadcaster = broadcaster
         self._provider_override = provider
         self._codex_server: CodexAppServer | None = None
+        self._monitor_provider: Provider | None = None
         del monitor_provider, clarification_planner
         self._gateway_override = gateway_client
         self._recordings_dir = recordings_dir
@@ -256,6 +257,8 @@ class AgentEngine:
             "stop_reason": self.stop_reason,
             "runtime": self.runtime.mode,
             "vision_only": self.settings.vision_only,
+            "policy": self.settings.policy,
+            "safety_guards_enabled": self.settings.safety_guards_enabled,
             "screen": list(self.runtime.size),
             "provider": "gateway" if gateway_mode else (self._provider.name if self.active and self._provider else self.settings.provider),
             "model": (self._gateway.route if self._gateway else self.settings.gateway_profile) if gateway_mode else self.settings.effective_model,
@@ -414,6 +417,7 @@ class AgentEngine:
                         self.settings.gateway_url,
                         profile=route.profile,
                         token=self.settings.gateway_token,
+                        supported_action_types=self.runtime.supported_actions(),
                     )
                     self._gateway_client_key = key
                 self._gateway = self._gateway_client
@@ -627,7 +631,7 @@ class AgentEngine:
         # The pointer used to submit an answer belongs to the question. Take
         # this sample before waking the runner so later movement still pauses.
         if (self.state == "waiting_user" and self._ownership == "agent"
-                and self.settings.takeover_guard and self.runtime.mode == "real"
+                and self.settings.active_takeover_guard and self.runtime.mode == "real"
                 and not self._safe_mouse_button_down()):
             self._phys_mouse_seq = self._safe_physical_mouse_seq()
             self._cursor_baseline = self._safe_cursor_pos() or self._cursor_baseline
@@ -664,6 +668,7 @@ class AgentEngine:
     def _new_live_client(self) -> GatewayClient:
         return self._gateway_override or GatewayClient.continuous(
             self.settings.gateway_url, token=self.settings.gateway_token,
+            supported_action_types=self.runtime.supported_actions(),
         )
 
     def _capture_block(self, *, preview: bool = False) -> str:
@@ -679,7 +684,11 @@ class AgentEngine:
             and not (self._continuous and self._continuous.listening)
             and self._recorder is None and not self.settings.record_trajectory
         )
-        return capture_block_reason(title, owned, self.settings.focus_guard_windows, local_read_only=local_read_only)
+        # Custom focus-guard title keywords are part of the safety layer and
+        # become inert under policy='off'. The hard settings/config document
+        # guard in capture_block_reason remains enforced.
+        keywords = self.settings.focus_guard_windows if self.settings.safety_guards_enabled else ""
+        return capture_block_reason(title, owned, keywords, local_read_only=local_read_only)
 
     def _suspend_capture(self) -> bool:
         return bool(self._capture_block())
@@ -997,7 +1006,7 @@ class AgentEngine:
         )
         if not plans:
             return None
-        if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
+        if self.settings.active_takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
         is_mid_session = override_text is not None
         tier_info = {
@@ -1090,6 +1099,7 @@ class AgentEngine:
                     "model": self.settings.gateway_profile if self._gateway is not None else self.settings.effective_model,
                     "gateway_mode": self._gateway is not None,
                     "policy": self.settings.policy,
+                    "safety_guards_enabled": self.settings.safety_guards_enabled,
                     "recording": self._recorder is not None,
                 },
             )
@@ -1272,7 +1282,7 @@ class AgentEngine:
                     "hint": "Raise 'Max steps' in Settings if this task legitimately needs more actions.",
                 })
                 return "error"
-            if session.step and self.settings.takeover_guard and self.runtime.mode == "real":
+            if session.step and self.settings.active_takeover_guard and self.runtime.mode == "real":
                 pos = self._detect_mouse_takeover(self._cursor_baseline)
                 if pos is not None:
                     await self._wait_for_mouse_idle(session, pos)
@@ -1442,7 +1452,7 @@ class AgentEngine:
         if window_id is not None or layout is not None:
             # A settle frame predates the window and display checked above.
             self._pending_frame = None
-        if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
+        if self.settings.active_takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
         use_flash = not local and not self.using_gateway and self.settings.flash_desktop
         bounds = self._foreground_bounds() if use_flash else None
@@ -2320,7 +2330,7 @@ class AgentEngine:
         Exempts scrolling, wait, and navigation/editing keys; does NOT depend on
         10ms pixel diffs so repeated taskbar-toggle loops are still caught.
         """
-        if not self.settings.loop_guard:
+        if not self.settings.active_loop_guard:
             return False
         if action.type in {"scroll", "wait", "noop", "done", "ask", "annotate"}:
             return False
@@ -2804,7 +2814,7 @@ class AgentEngine:
 
         # ---- Safety review ------------------------------------------------
         marker: GuideMarker | None = None
-        if self.settings.loop_guard and action.type == "annotate":
+        if self.settings.active_loop_guard and action.type == "annotate":
             surface = (turn.window_id, turn.window, turn.context.screen_size) if turn else (self.runtime.size,)
             marker = GuideMarker.from_action(action, surface)
             if any(previous.matches(marker) for previous in session.guide_markers):
@@ -2875,6 +2885,8 @@ class AgentEngine:
                 "decision": verdict.decision,
                 "category": verdict.category,
                 "reason": verdict.reason,
+                "policy": self.settings.policy,
+                "safety_guards_enabled": self.settings.safety_guards_enabled,
                 "tiers": trace,
             },
         )
@@ -3029,7 +3041,7 @@ class AgentEngine:
         if not self._same_display(layout):
             return await changed_display()
         if turn is not None and action.type in GUIDE_BLOCKED_INPUTS:
-            if self.settings.takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
+            if self.settings.active_takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                 return "takeover"
             if turn.context.screen_size != self.runtime.size:
                 # The overlay or event listeners can invalidate a control after
@@ -3053,7 +3065,7 @@ class AgentEngine:
         # always allowing OS-level app-launch and window-switch hotkeys (Win/Meta, Alt+Tab, etc.).
         focus_blocked_detail: str | None = None
         if (
-            self.settings.focus_guard
+            self.settings.active_focus_guard
             and self.runtime.mode == "real"
             and action.type in {"type", "key", "key_down"}
         ):
@@ -3112,7 +3124,7 @@ class AgentEngine:
                 if action.type in GUIDE_BLOCKED_INPUTS and turn is not None:
                     turn.sent_input = True
                 use_takeover_abort = (
-                    self.settings.takeover_guard
+                    self.settings.active_takeover_guard
                     and self.runtime.mode == "real"
                     and bool(getattr(self.runtime, "supports_takeover_abort", False))
                 )
@@ -3142,7 +3154,7 @@ class AgentEngine:
                         return (all(window) and self._turn is turn and not self._interrupted(session)
                                 and controls.foreground() == window
                                 and not self.settings_in_front()
-                                and (not self.settings.takeover_guard
+                                and (not self.settings.active_takeover_guard
                                      or self._detect_mouse_takeover(self._cursor_baseline) is None))
 
                     result = await self.runtime.execute(
@@ -3195,7 +3207,7 @@ class AgentEngine:
         if (
             not is_mouse_takeover
             and result.ok
-            and self.settings.takeover_guard
+            and self.settings.active_takeover_guard
             and self.runtime.mode == "real"
             and action.type in {"click", "double_click", "right_click", "move", "drag", "scroll"}
         ):
@@ -3357,6 +3369,15 @@ class AgentEngine:
         return await self._wait_for_confirmation(session, confirm_payload)
 
     async def _wait_for_confirmation(self, session: SessionInfo, confirm_payload: dict[str, Any]) -> bool | str | None:
+        if not self.settings.safety_guards_enabled:
+            # Explicit unsafe opt-in: auto-approve safety confirmations without
+            # emitting a confirm_request. A dictation text review keeps the
+            # original transcript, matching an unchanged approval.
+            if self._cancel.is_set():
+                return None
+            if confirm_payload.get("category") == "voice_text":
+                return confirm_payload.get("voice_text")
+            return True
         revision = session.revision
         if not await self._release_owned_inputs() or self._cancel.is_set() or revision != session.revision:
             return None
@@ -3371,7 +3392,7 @@ class AgentEngine:
                 {"state": "waiting_confirmation", "session_id": session.id, "reason": confirm_payload["reason"]},
             )
             if not self._confirm_future.done():
-                if (self.settings.takeover_guard and self.runtime.mode == "real"
+                if (self.settings.active_takeover_guard and self.runtime.mode == "real"
                         and self._detect_mouse_takeover(self._cursor_baseline) is None):
                     self._confirmation_presses = self.runtime.pointer_press_count()
                 self._pending_confirm_payload = confirm_payload
@@ -3447,7 +3468,7 @@ class AgentEngine:
             return ""
 
     def _watch_mouse(self) -> bool:
-        return self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is not None
+        return self.settings.active_takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is not None
 
     def _detect_mouse_takeover(
         self,

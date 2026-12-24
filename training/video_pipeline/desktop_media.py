@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import time
 from typing import Iterator
 
 import cv2
@@ -17,9 +18,23 @@ from PIL import Image, ImageOps
 
 from training.v2_data_mixer import _review_exclusions
 from training.v2_labels import has_negative_outcome, has_review_blocker
+from . import CATEGORIES
 
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 VIDEOS = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v"}
+
+
+def publish(stage: Path, out: Path) -> None:
+    """A newly closed file can briefly prevent renaming its directory on Windows."""
+    for delay in (0.05, 0.15, 0.35):
+        try:
+            stage.rename(out)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in (5, 32) or out.exists():
+                raise
+            time.sleep(delay)
+    stage.rename(out)
 
 
 class UnreadableVideo(ValueError):
@@ -60,7 +75,9 @@ class Item:
     def unlabelled(self) -> bool:
         if self.label is None:
             return True
-        return self.kind in ("image", "sequence") and not {"action", "box_coordinates", "target"} & self.label.keys()
+        return self.kind in ("image", "sequence") and not (
+            {"action", "actions", "box_coordinates", "target", "target_kind"} & self.label.keys()
+        )
 
 
 def digest(path: Path) -> str:
@@ -133,6 +150,10 @@ def manifest(path: Path, source: str) -> Iterator[Item]:
             kind = "trajectory"
         else:
             name, kind = row.get("image", row.get("image_path")), "image"
+            if isinstance(row.get("target"), dict):
+                # Older dataset categories describe tasks or sources, not necessarily scenes.
+                if label.get("category") not in CATEGORIES:
+                    label.pop("category", None)
         item = Item(source, number, kind, label=label)
         if kind == "image" and "step" in label and ("episode_id" in label or "task_id" in label):
             group = label.get("episode_id", label.get("task_id"))
@@ -147,6 +168,11 @@ def manifest(path: Path, source: str) -> Iterator[Item]:
             item.error = "source_excluded"
         elif header and has_negative_outcome(header):
             item.error = "negative_outcome"
+        elif has_negative_outcome(row):
+            item.error = "negative_outcome"
+        elif header is None and row.get("target_kind") == "chunk":
+            # Derived targets may overlap the singles. Never treat them as new events.
+            item.error = "prebuilt_chunk"
         elif not item.error:
             try:
                 item.frame = local_image(base, name)

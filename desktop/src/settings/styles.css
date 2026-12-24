@@ -148,6 +148,16 @@ section { padding: 16px 18px; border: 1px solid var(--border); border-radius: 12
 .test { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ok { color: #76e4c2; }
 .error { color: #ffa6a0; }
+.safety-warning {
+  padding: 10px 12px;
+  border: 1px solid #a13b45;
+  border-radius: 8px;
+  background: #321921;
+  color: #ffd7d2;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.safety-warning strong { color: #ff9b93; }
 .toggle { display: flex; gap: 9px; align-items: center; cursor: pointer; font-size: 12.5px; color: #dce6f2; }
 .toggle input { width: 15px; height: 15px; accent-color: var(--accent); margin: 0; flex: none; }
 .toggle input:enabled { cursor: pointer; }
