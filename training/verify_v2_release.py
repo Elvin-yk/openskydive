@@ -171,6 +171,20 @@ ALLOWED_DOMAINS = (
     "game_action",
 )
 
+REPLAY_QA_SCHEMA_VIEW = "openskydive.replay_qa.v1"
+GENERAL_QA_RECORD_TYPE = "general_qa"
+REPLAY_ALLOWED_LICENSES = ("CC-BY-4.0", "MIT", "Apache-2.0", "CC0-1.0")
+_REPLAY_LICENSE_LOOKUP = {item.lower(): item for item in REPLAY_ALLOWED_LICENSES}
+REPLAY_FORBIDDEN_ACTION_KEYS = (
+    "target",
+    "actions",
+    "action",
+    "compact_v2",
+    "action_tokens",
+    "target_actions",
+    "target_structured",
+)
+
 APPROVED_STATUSES = {"approved", "release_ready", "verified", "cleared"}
 ALLOWED_PROVENANCE_KINDS = {
     "public_dataset",
@@ -299,6 +313,10 @@ DEFAULT_POLICY = {
     "required_domains": None,
     "allow_missing_target_domains": [],
     "max_domain_share_deviation": None,
+    "min_replay_sample_share": None,
+    "min_replay_token_share": None,
+    "max_replay_sample_share": None,
+    "max_replay_token_share": None,
 }
 _MISSING = object()
 
@@ -366,6 +384,99 @@ def _get_dotted(row: Mapping[str, Any], dotted: str) -> Any:
 
 def _normalise_scalar_text(value: Any) -> str:
     return "" if value is None else str(value).strip()
+
+
+def is_general_qa_row(row: Mapping[str, Any]) -> bool:
+    """Return True for validated replay general-QA rows (never action targets)."""
+    if not isinstance(row, Mapping):
+        return False
+    return (
+        str(row.get("record_type") or "").strip().lower() == GENERAL_QA_RECORD_TYPE
+        and str(row.get("schema_view") or "").strip() == REPLAY_QA_SCHEMA_VIEW
+    )
+
+
+def looks_like_replay_row(row: Mapping[str, Any]) -> bool:
+    """Detect both valid replay rows and malformed replay rows for strict checks."""
+    if not isinstance(row, Mapping):
+        return False
+    if is_general_qa_row(row):
+        return True
+    meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+    return (
+        str(row.get("target_kind") or "").strip().lower() == GENERAL_QA_RECORD_TYPE
+        or str(row.get("record_type") or "").strip().lower()
+        in {GENERAL_QA_RECORD_TYPE, "replay_qa"}
+        or str(row.get("schema_view") or "").strip() == REPLAY_QA_SCHEMA_VIEW
+        or meta.get("is_replay") is True
+        or meta.get("not_action_target") is True
+    )
+
+
+def _approx_token_count(text: Any) -> int:
+    value = str(text or "")
+    if not value.strip():
+        return 0
+    chunks = re.findall(r"[A-Za-z]+|\d|[^\sA-Za-z\d]", value)
+    return max(1, int(math.ceil(len(chunks) * 0.9)))
+
+
+def _replay_answer_tokens_est(row: Mapping[str, Any]) -> int:
+    meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+    est = meta.get("answer_tokens_est")
+    if isinstance(est, int) and not isinstance(est, bool) and est > 0:
+        return int(est)
+    answer = str(row.get("answer") or "").strip()
+    if not answer:
+        return 1
+    return _approx_token_count(answer) + 1
+
+
+def _action_token_cost(token_strings: Sequence[Any]) -> int:
+    cost = 0
+    for token in token_strings:
+        text = str(token)
+        if text.startswith("<|") and text.endswith("|>"):
+            cost += 1
+        else:
+            cost += max(1, int(math.ceil(len(text) / 4)))
+    return cost
+
+
+def _action_row_tokens_est(row: Mapping[str, Any], output_format: str = "") -> int:
+    tokens = row.get("action_tokens")
+    if isinstance(tokens, list) and tokens:
+        return _action_token_cost(tokens) + 1
+    target = row.get("target") if isinstance(row.get("target"), Mapping) else {}
+    text = row.get("compact_v2") or target.get("compact") or ""
+    fmt = str(output_format or "").strip().lower()
+    if fmt == "compact" and text:
+        return _approx_token_count(text) + 1
+    try:
+        from openskydive.action_codec_v2 import COORD_BINS, encode_chunk_v2
+        from openskydive.actions import normalize_action
+
+        actions = target.get("actions")
+        if not isinstance(actions, list) or not actions:
+            single = target.get("action")
+            actions = [single] if isinstance(single, Mapping) else []
+        if actions:
+            normalized = [
+                normalize_action(dict(action), COORD_BINS, COORD_BINS)
+                for action in actions
+            ]
+            return (
+                _action_token_cost(encode_chunk_v2(normalized, COORD_BINS, COORD_BINS))
+                + 1
+            )
+    except Exception:
+        pass
+    if not text:
+        return 0
+    count = _approx_token_count(text)
+    if fmt == "compact":
+        return count + 1
+    return max(1, int(round(count * 0.63))) + 1
 
 
 def _normalise_path_text(value: Any) -> str:
@@ -977,6 +1088,7 @@ class ReleaseVerifier:
         self.row_prev_hashes: dict[str, str] = {}
         self.row_actions: dict[str, list[dict[str, Any]]] = {}
         self.row_action_sigs: dict[str, str] = {}
+        self.replay_ids: set[str] = set()
         self.review_mode: str = "line_by_line_human_review"
         self.metrics: dict[str, Any] | None = None
         self._metrics_cache: dict[str, Any] | None = None
@@ -1001,6 +1113,7 @@ class ReleaseVerifier:
                 "dataset_audit": {},
                 "confidence_labels": {},
                 "policy": {},
+                "replay": {},
             },
             "files": {},
             "image_files": [],
@@ -1261,6 +1374,37 @@ class ReleaseVerifier:
                 out["max_domain_share_deviation"] = None
             else:
                 out["max_domain_share_deviation"] = mdv
+        for key in (
+            "min_replay_sample_share",
+            "min_replay_token_share",
+            "max_replay_sample_share",
+            "max_replay_token_share",
+        ):
+            val = out.get(key)
+            if val is None:
+                continue
+            num = _number(val)
+            if num is None or num < 0 or num > 1:
+                self.log.add(
+                    "invalid_policy",
+                    f"policy.{key} must be a number in [0, 1] or null",
+                    example=key,
+                )
+                out[key] = None
+            else:
+                out[key] = num
+        for minimum, maximum in (
+            ("min_replay_sample_share", "max_replay_sample_share"),
+            ("min_replay_token_share", "max_replay_token_share"),
+        ):
+            lo_val = out.get(minimum)
+            hi_val = out.get(maximum)
+            if lo_val is not None and hi_val is not None and float(lo_val) > float(hi_val) + 1e-12:
+                self.log.add(
+                    "invalid_policy",
+                    f"policy.{minimum} must not exceed policy.{maximum}",
+                    example=f"{lo_val}>{hi_val}",
+                )
         raw_allowed = out.get("allowed_label_sources")
         if not isinstance(raw_allowed, (list, tuple)) or not raw_allowed:
             self.log.add("invalid_policy", "policy.allowed_label_sources must be a non-empty list")
@@ -1525,9 +1669,15 @@ class ReleaseVerifier:
 
     def match_row_sources(self) -> None:
         self.report["checks"]["sources"]["row_matches"] = {}
+        replay_skipped = 0
         for row in self.train_rows:
             rid = _normalise_scalar_text(row.get("id", ""))
             if not rid:
+                continue
+            if is_general_qa_row(row):
+                # Replay rows carry per-row license/attribution provenance and
+                # are validated separately instead of matching skill sources.
+                replay_skipped += 1
                 continue
             matched = [s["id"] for s in self.sources if self._source_matches_row(s, row)]
             if not matched:
@@ -1543,6 +1693,7 @@ class ReleaseVerifier:
             self.row_source_ids[rid] = matched[0]
         counts = Counter(self.row_source_ids.values())
         self.report["checks"]["sources"]["row_matches"] = dict(sorted(counts.items()))
+        self.report["checks"]["sources"]["replay_rows_validated_separately"] = replay_skipped
         for sid in [s["id"] for s in self.sources]:
             if counts.get(sid, 0) == 0:
                 self.warnings.append(f"approved source record is not used by any train row: {sid}")
@@ -1684,6 +1835,211 @@ class ReleaseVerifier:
     def row_action_signature(actions: Sequence[Mapping[str, Any]]) -> str:
         return canonical_json_sha256(list(actions))
 
+    def _validate_replay_row(
+        self, rid: str, row: Mapping[str, Any], cur_sha: str | None
+    ) -> None:
+        """Validate a general_qa replay row without any action-format assumptions."""
+        meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+        record_type = _normalise_scalar_text(row.get("record_type", "")).lower()
+        if record_type != GENERAL_QA_RECORD_TYPE:
+            self.log.add(
+                "replay_invalid_record_type",
+                f"replay row record_type must be {GENERAL_QA_RECORD_TYPE!r}",
+                example=f"{rid}:{record_type}",
+            )
+        schema_view = _normalise_scalar_text(row.get("schema_view", ""))
+        if schema_view != REPLAY_QA_SCHEMA_VIEW:
+            self.log.add(
+                "replay_invalid_schema_view",
+                f"replay row schema_view must be {REPLAY_QA_SCHEMA_VIEW!r}",
+                example=f"{rid}:{schema_view}",
+            )
+        target_kind = _normalise_scalar_text(row.get("target_kind", "")).lower()
+        if target_kind != GENERAL_QA_RECORD_TYPE:
+            self.log.add(
+                "replay_invalid_target_kind",
+                "replay row target_kind must be 'general_qa', never single/chunk",
+                example=f"{rid}:{target_kind}",
+            )
+        if not meta:
+            self.log.add(
+                "replay_meta_missing",
+                "replay row needs meta with not_action_target:true and image_sha256",
+                example=rid,
+            )
+        if meta.get("not_action_target") is not True:
+            self.log.add(
+                "replay_not_action_target_missing",
+                "replay row meta.not_action_target must be true",
+                example=rid,
+            )
+        meta_record_type = _normalise_scalar_text(meta.get("record_type", "")).lower()
+        if "record_type" in meta and meta_record_type != GENERAL_QA_RECORD_TYPE:
+            self.log.add(
+                "replay_meta_record_type_mismatch",
+                "replay row meta.record_type is inconsistent",
+                example=rid,
+            )
+        meta_schema = _normalise_scalar_text(meta.get("schema_view", ""))
+        if "schema_view" in meta and meta_schema != REPLAY_QA_SCHEMA_VIEW:
+            self.log.add(
+                "replay_meta_schema_view_mismatch",
+                "replay row meta.schema_view is inconsistent",
+                example=rid,
+            )
+        for container_name, container in (("row", row), ("meta", meta)):
+            for key in REPLAY_FORBIDDEN_ACTION_KEYS:
+                if key in container and container[key] not in (None, [], "", {}):
+                    self.log.add(
+                        "replay_forbidden_action_keys",
+                        f"replay row must not carry action-format key {key!r}",
+                        example=f"{rid}:{container_name}.{key}",
+                    )
+        if row.get("confidence") is not None:
+            self.log.add(
+                "replay_confidence_not_allowed",
+                "general_qa replay confidence must be null (confidence head is masked)",
+                example=rid,
+            )
+        if row.get("rlcd_negatives"):
+            self.log.add(
+                "replay_rlcd_negatives_not_allowed",
+                "general_qa replay rows must not carry RLCD action negatives",
+                example=rid,
+            )
+        prompt = row.get("prompt")
+        if not isinstance(prompt, str) or not normalize_task_text(prompt).strip():
+            prompt = row.get("task")
+        if not isinstance(prompt, str) or not normalize_task_text(prompt).strip():
+            self.log.add(
+                "replay_missing_prompt",
+                "general_qa replay row needs non-empty prompt/task",
+                example=rid,
+            )
+        answer = row.get("answer")
+        if not isinstance(answer, str) or not normalize_task_text(answer).strip():
+            self.log.add(
+                "replay_missing_answer",
+                "general_qa replay row needs non-empty answer",
+                example=rid,
+            )
+        if not _normalise_scalar_text(row.get("source_dataset", "")):
+            self.log.add(
+                "replay_source_missing",
+                "general_qa replay row needs source_dataset provenance",
+                example=rid,
+            )
+        raw_license = row.get("license")
+        license_text = (
+            _normalise_scalar_text(raw_license) if isinstance(raw_license, str) else ""
+        )
+        canonical_license = _REPLAY_LICENSE_LOOKUP.get(license_text.lower())
+        if canonical_license is None:
+            self.log.add(
+                "replay_invalid_license",
+                f"general_qa replay license must be one of {list(REPLAY_ALLOWED_LICENSES)}",
+                example=f"{rid}:{raw_license}",
+            )
+        if "license" in meta:
+            meta_license_raw = meta.get("license")
+            meta_license_text = (
+                _normalise_scalar_text(meta_license_raw)
+                if isinstance(meta_license_raw, str)
+                else ""
+            )
+            meta_canonical = _REPLAY_LICENSE_LOOKUP.get(meta_license_text.lower())
+            if meta_canonical is None:
+                self.log.add(
+                    "replay_invalid_license",
+                    "replay meta.license is not in the replay allowlist",
+                    example=f"{rid}:meta.license",
+                )
+            elif canonical_license is not None and meta_canonical != canonical_license:
+                self.log.add(
+                    "replay_license_mismatch",
+                    "replay row license and meta.license disagree",
+                    example=rid,
+                )
+        attribution = row.get("attribution")
+        if not isinstance(attribution, str) or not attribution.strip():
+            self.log.add(
+                "replay_attribution_missing",
+                "general_qa replay row needs non-empty attribution",
+                example=rid,
+            )
+        if "attribution" in meta:
+            meta_attr = meta.get("attribution")
+            if not isinstance(meta_attr, str) or not meta_attr.strip():
+                self.log.add(
+                    "replay_attribution_missing",
+                    "general_qa replay meta.attribution must be non-empty when present",
+                    example=rid,
+                )
+            elif (
+                isinstance(attribution, str)
+                and attribution.strip()
+                and meta_attr.strip() != attribution.strip()
+            ):
+                self.log.add(
+                    "replay_attribution_mismatch",
+                    "replay row attribution and meta.attribution disagree",
+                    example=rid,
+                )
+        expected_top = row.get("image_sha256")
+        top_text = (
+            _normalise_scalar_text(expected_top) if isinstance(expected_top, str) else ""
+        )
+        if not _is_hex64(top_text):
+            self.log.add(
+                "replay_image_sha_missing",
+                "general_qa replay row needs a 64-hex image_sha256",
+                example=rid,
+            )
+        elif cur_sha is not None and top_text.lower() != cur_sha:
+            self.log.add(
+                "replay_image_sha_mismatch",
+                "replay row image_sha256 does not match image bytes",
+                example=rid,
+            )
+        meta_sha_raw = meta.get("image_sha256")
+        meta_sha = (
+            _normalise_scalar_text(meta_sha_raw) if isinstance(meta_sha_raw, str) else ""
+        )
+        if not _is_hex64(meta_sha):
+            self.log.add(
+                "replay_meta_image_sha_missing",
+                "general_qa replay row needs meta.image_sha256 (64-hex)",
+                example=rid,
+            )
+        elif cur_sha is not None and meta_sha.lower() != cur_sha:
+            self.log.add(
+                "replay_meta_image_sha_mismatch",
+                "replay meta.image_sha256 does not match image bytes",
+                example=rid,
+            )
+        elif _is_hex64(top_text) and top_text.lower() != meta_sha.lower():
+            self.log.add(
+                "replay_image_sha_mismatch",
+                "replay row image_sha256 and meta.image_sha256 disagree",
+                example=rid,
+            )
+        size = row.get("screen_size")
+        if size is not None:
+            valid_size = (
+                isinstance(size, (list, tuple))
+                and len(size) == 2
+                and all(
+                    isinstance(v, int) and not isinstance(v, bool) and v > 0
+                    for v in size
+                )
+            )
+            if not valid_size:
+                self.log.add(
+                    "replay_invalid_screen_size",
+                    "replay screen_size must be [positive_width, positive_height]",
+                    example=rid,
+                )
+
     def validate_train_rows(self) -> None:
         if not self.train_rows:
             self.log.add("train_empty", "train.jsonl must contain at least one row")
@@ -1706,18 +2062,21 @@ class ReleaseVerifier:
 
             if has_review_blocker(row):
                 self.log.add("row_review_not_approved", "train row has a blocked review decision", example=rid)
-            task_raw = row.get("task")
-            if not isinstance(task_raw, str) or not normalize_task_text(task_raw).strip():
-                self.log.add("missing_task_text", "every train row must include strict non-empty task text", example=rid)
+            is_replay = looks_like_replay_row(row)
+            if not is_replay:
+                task_raw = row.get("task")
+                if not isinstance(task_raw, str) or not normalize_task_text(task_raw).strip():
+                    self.log.add("missing_task_text", "every train row must include strict non-empty task text", example=rid)
             instruction = row.get("instruction")
             if instruction is not None and (
                 not isinstance(instruction, str) or not normalize_task_text(instruction).strip()
             ):
                 self.log.add("missing_instruction_text", "train row instruction must be non-empty when present", example=rid)
 
-            domain = _normalise_scalar_text(row.get("domain", ""))
-            if domain not in ALLOWED_DOMAINS:
-                self.log.add("invalid_domain", "train row has unknown/empty domain", example=f"{rid}:{domain}")
+            if not is_replay:
+                domain = _normalise_scalar_text(row.get("domain", ""))
+                if domain not in ALLOWED_DOMAINS:
+                    self.log.add("invalid_domain", "train row has unknown/empty domain", example=f"{rid}:{domain}")
 
             source_tokens: list[str] = []
             for value in (
@@ -1792,6 +2151,11 @@ class ReleaseVerifier:
                                     "meta.prev_image_sha256 does not match previous observation bytes",
                                     example=rid,
                                 )
+
+            if is_replay:
+                self._validate_replay_row(rid, row, cur_sha)
+                self.replay_ids.add(rid)
+                continue
 
             target_kind = row.get("target_kind")
             chunk_len = row.get("chunk_len")
@@ -2194,11 +2558,16 @@ class ReleaseVerifier:
             section["duplicate_review_ids"] = duplicate_review_ids
 
         train_ids = set(self.row_by_id)
+        replay_ids = {
+            rid for rid, row in self.row_by_id.items() if is_general_qa_row(row)
+        }
+        action_train_ids = train_ids - replay_ids
         review_ids = set(review_by_id)
-        missing_ids = sorted(train_ids - review_ids)
+        missing_ids = sorted(action_train_ids - review_ids)
         extra_ids = sorted(review_ids - train_ids)
         section["missing_review_ids"] = len(missing_ids)
         section["unreviewed_extra_ids"] = len(extra_ids)
+        section["replay_rows_validated_separately"] = len(replay_ids)
         for rid in missing_ids[:10]:
             self.log.add("row_review_missing_id", "train row has no line-by-line reviewed entry", example=rid, count=len(missing_ids))
         if len(missing_ids) > 10:
@@ -2222,6 +2591,10 @@ class ReleaseVerifier:
         ownership: dict[str, str] = {}
         for rid in sorted(train_ids & review_ids):
             row = self.row_by_id[rid]
+            if is_general_qa_row(row):
+                # Action row-review gates remain strict for action rows; replay
+                # rows are validated by the replay schema/license/image gates.
+                continue
             entry = review_by_id[rid]
             source_id = _normalise_scalar_text(entry.get("source_id", ""))
             row_source = self.row_source_ids.get(rid)
@@ -2654,6 +3027,138 @@ class ReleaseVerifier:
             if int(item.get("train_missing_image_count", 0) or 0) or int(item.get("eval_missing_image_count", 0) or 0):
                 self.log.add("isolation_report_missing_images", "isolation report lists missing images", example=entry["id"])
 
+    def _validate_mix_report_replay_stats(
+        self, rep: Mapping[str, Any], metrics: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        replay = metrics.get("replay") or {}
+        actual_rows = int(replay.get("rows", 0))
+        total_rows = int(metrics.get("rows", 0))
+        section: dict[str, Any] = {
+            "required": actual_rows > 0,
+            "reported": False,
+            "rows": actual_rows,
+            "sample_share": replay.get("sample_share", 0.0),
+            "tokens_est": replay.get("tokens_est", 0),
+            "token_share": replay.get("token_share", 0.0),
+        }
+        raw = rep.get("replay_stats")
+        stats: dict[str, Any] | None = None
+        if isinstance(raw, Mapping):
+            stats = dict(raw)
+        elif raw is not None and not isinstance(raw, list):
+            self.log.add(
+                "mix_report_replay_stats_mismatch",
+                "mix_report.replay_stats must be an object",
+            )
+        elif any(k in rep for k in ("selected_rows", "sample_share_actual", "replay_rows")):
+            # replay_sampler mix_report fields merged into the v2 mix_report.
+            candidates = {
+                "rows": rep.get("selected_rows", rep.get("replay_rows")),
+                "total_rows": rep.get("total_rows"),
+                "sample_share": rep.get("sample_share_actual"),
+                "tokens_est": rep.get("selected_tokens"),
+                "token_share": rep.get("token_share_estimated"),
+                "by_source": rep.get("selected_by_source"),
+                "by_bucket": rep.get("selected_by_bucket"),
+            }
+            stats = {k: v for k, v in candidates.items() if v is not None}
+        if stats is None:
+            if actual_rows > 0:
+                self.log.add(
+                    "mix_report_replay_stats_missing",
+                    "mix_report must include replay_stats (or replay_sampler selected_* fields) when train rows include general_qa replay",
+                )
+            return section
+        section["reported"] = True
+        if "rows" not in stats:
+            self.log.add(
+                "mix_report_replay_stats_missing",
+                "mix_report replay stats must report rows",
+            )
+        elif stats.get("rows") != actual_rows:
+            self.log.add(
+                "mix_report_replay_stats_mismatch",
+                "mix_report replay rows does not match actual general_qa rows",
+                example=f"{stats.get('rows')}!={actual_rows}",
+            )
+        if "total_rows" in stats and stats.get("total_rows") != total_rows:
+            self.log.add(
+                "mix_report_replay_stats_mismatch",
+                "mix_report replay total_rows does not match actual train rows",
+                example=f"{stats.get('total_rows')}!={total_rows}",
+            )
+        if "sample_share" not in stats:
+            if actual_rows > 0:
+                self.log.add(
+                    "mix_report_replay_stats_missing",
+                    "mix_report replay stats must report sample_share",
+                )
+        else:
+            got_share = _number(stats.get("sample_share"))
+            exp_share = float(replay.get("sample_share", 0.0))
+            if got_share is None or abs(got_share - exp_share) > 1e-4:
+                self.log.add(
+                    "mix_report_replay_stats_mismatch",
+                    "mix_report replay sample_share does not match actual train rows",
+                    example=f"{stats.get('sample_share')}!={exp_share:.6f}",
+                )
+        for field in ("by_bucket", "by_source", "by_license"):
+            if field not in stats:
+                continue
+            got = stats.get(field)
+            expected = dict(replay.get(field) or {})
+            if not isinstance(got, Mapping):
+                self.log.add(
+                    "mix_report_replay_stats_mismatch",
+                    f"mix_report replay {field} must be an object",
+                )
+                continue
+            normalized = {
+                str(k): (int(v) if isinstance(v, int) and not isinstance(v, bool) else v)
+                for k, v in got.items()
+            }
+            if normalized != expected:
+                self.log.add(
+                    "mix_report_replay_stats_mismatch",
+                    f"mix_report replay {field} does not match actual replay rows",
+                    example=f"{normalized}!={expected}",
+                )
+        if "tokens_est" in stats:
+            got_tokens = _number(stats.get("tokens_est"))
+            exp_tokens = float(replay.get("tokens_est", 0))
+            if got_tokens is None or (
+                exp_tokens <= 0 and got_tokens != 0
+            ) or (
+                exp_tokens > 0
+                and abs(got_tokens - exp_tokens) > max(1.0, 0.05 * exp_tokens)
+            ):
+                self.log.add(
+                    "mix_report_replay_stats_mismatch",
+                    "mix_report replay tokens_est does not match verified estimate",
+                    example=f"{stats.get('tokens_est')}!={int(exp_tokens)}",
+                )
+        if "token_share" in stats and stats.get("token_share") is not None:
+            got_lex = _number(stats.get("token_share"))
+            exp_lex = float(replay.get("token_share", 0.0))
+            if got_lex is None or abs(got_lex - exp_lex) > 0.05:
+                self.log.add(
+                    "mix_report_replay_stats_mismatch",
+                    "mix_report replay token_share estimate deviates from verified estimate",
+                    example=f"{stats.get('token_share')}!={exp_lex:.4f}",
+                )
+        if "schema_view" in stats and stats.get("schema_view") != REPLAY_QA_SCHEMA_VIEW:
+            self.log.add(
+                "mix_report_replay_stats_mismatch",
+                "mix_report replay schema_view mismatch",
+                example=str(stats.get("schema_view")),
+            )
+        if stats.get("no_action_targets") is False:
+            self.log.add(
+                "mix_report_replay_stats_mismatch",
+                "mix_report replay no_action_targets must not be false",
+            )
+        return section
+
     def _validate_mix_report(self) -> None:
         section: dict[str, Any] = {"present": isinstance(self.mix_report, Mapping)}
         self.report["checks"]["reports_binding"]["mix_report"] = section
@@ -2667,18 +3172,21 @@ class ReleaseVerifier:
             self.log.add("mix_report_mismatch", "mix_report.action_schema does not match actions.v3", example=str(rep.get("action_schema")))
         if rep.get("coord_space") != COORD_SPACE:
             self.log.add("mix_report_mismatch", "mix_report.coord_space does not match norm1000", example=str(rep.get("coord_space")))
-        n = len(self.train_rows)
-        actual_domain_counts = Counter(
-            _normalise_scalar_text(r.get("domain", "")) for r in self.train_rows if isinstance(r, Mapping)
-        )
+        n_total = len(self.train_rows)
         metrics = self.compute_dataset_metrics()
+        n = int(metrics["action_rows"])
+        actual_domain_counts = Counter(
+            _normalise_scalar_text(r.get("domain", ""))
+            for r in self.train_rows
+            if isinstance(r, Mapping) and not is_general_qa_row(r)
+        )
         valid_counts = rep.get("valid_counts", {})
         if isinstance(valid_counts, Mapping):
             for key in ("train_after_mixture", "mixture_size_actual"):
                 if key in valid_counts and valid_counts.get(key) != n:
                     self.log.add(
                         "mix_report_row_count_mismatch",
-                        f"mix_report.valid_counts.{key} does not match actual train rows",
+                        f"mix_report.valid_counts.{key} does not match action rows",
                         example=f"{valid_counts.get(key)}!={n}",
                     )
             if "eval_output" in valid_counts and valid_counts.get("eval_output") != len(self.eval_rows):
@@ -2692,7 +3200,7 @@ class ReleaseVerifier:
         if rep.get("mixture_size_actual") != n:
             self.log.add(
                 "mix_report_row_count_mismatch",
-                "mix_report.mixture_size_actual does not equal train rows",
+                "mix_report.mixture_size_actual does not equal action rows",
                 example=f"{rep.get('mixture_size_actual')}!={n}",
             )
         eval_filter = rep.get("eval_filter")
@@ -2845,7 +3353,7 @@ class ReleaseVerifier:
         rlcd_actual_negatives = 0
         rlcd_rows_with_negatives = 0
         for row in self.train_rows:
-            if not isinstance(row, Mapping):
+            if not isinstance(row, Mapping) or is_general_qa_row(row):
                 continue
             negs = row.get("rlcd_negatives")
             if isinstance(negs, list) and negs:
@@ -2910,8 +3418,11 @@ class ReleaseVerifier:
                 )
         elif iso_summary is not None:
             self.log.add("mix_report_isolation_summary_mismatch", "mix_report.isolation must be an object")
-        section["row_count"] = n
+        section["row_count"] = n_total
+        section["action_row_count"] = n
+        section["replay_row_count"] = int(metrics["replay_rows"])
         section["domain_counts"] = dict(actual_domain_counts)
+        section["replay_stats"] = self._validate_mix_report_replay_stats(rep, metrics)
 
 
     # ------------------------------------------------------- dataset metrics
@@ -2920,6 +3431,14 @@ class ReleaseVerifier:
             return self._metrics_cache
         rows = [r for r in self.train_rows if isinstance(r, Mapping)]
         n = len(rows)
+        action_rows = [r for r in rows if not is_general_qa_row(r)]
+        replay_rows = [r for r in rows if is_general_qa_row(r)]
+        n_action = len(action_rows)
+
+        replay_bucket_counts: Counter[str] = Counter()
+        replay_source_counts: Counter[str] = Counter()
+        replay_license_counts: Counter[str] = Counter()
+        replay_tokens_est = 0
 
         domain_counts: Counter[str] = Counter()
         target_kind_counts: Counter[str] = Counter()
@@ -2977,9 +3496,26 @@ class ReleaseVerifier:
             if rid in seen_ids:
                 duplicate_ids += 1
             seen_ids.add(rid)
-            task_norm = normalize_task_text(row.get("task", row.get("instruction", "")))
+            is_replay = is_general_qa_row(row)
+            meta = row.get("meta") if isinstance(row.get("meta"), Mapping) else {}
+            raw_task = row.get("task", row.get("instruction", ""))
+            if is_replay and not raw_task:
+                raw_task = row.get("prompt", "")
+            task_norm = normalize_task_text(raw_task)
             if not task_norm:
                 missing_task_ids.append(rid)
+            if is_replay:
+                bucket = _normalise_scalar_text(
+                    row.get("replay_bucket") or meta.get("replay_bucket") or "?"
+                ) or "?"
+                replay_bucket_counts[bucket] += 1
+                source = _normalise_scalar_text(row.get("source_dataset") or "?") or "?"
+                replay_source_counts[source] += 1
+                lic = _normalise_scalar_text(row.get("license") or "?") or "?"
+                replay_license_counts[lic] += 1
+                replay_tokens_est += _replay_answer_tokens_est(row)
+                # Replay rows are excluded from every action-row metric/gate.
+                continue
 
             domain = _normalise_scalar_text(row.get("domain", ""))
             domain_counts[domain] += 1
@@ -3171,8 +3707,8 @@ class ReleaseVerifier:
                     duplicate_input_rows += len(entries) - 1
                     if len(duplicate_examples) < 10:
                         duplicate_examples.append(entries[0][0])
-        duplicate_input_share = (duplicate_input_rows / n) if n else 0.0
-        repeated_share = (repeated_rows_total / n) if n else 0.0
+        duplicate_input_share = (duplicate_input_rows / n_action) if n_action else 0.0
+        repeated_share = (repeated_rows_total / n_action) if n_action else 0.0
 
         domain_reuse: dict[str, dict[str, Any]] = {}
         for domain in ALLOWED_DOMAINS:
@@ -3187,8 +3723,8 @@ class ReleaseVerifier:
                 "repeated_row_share": (dup / total) if total else 0.0,
             }
 
-        chunk_share = (chunk_rows / n) if n else 0.0
-        three_share = (three_action_rows / n) if n else 0.0
+        chunk_share = (chunk_rows / n_action) if n_action else 0.0
+        three_share = (three_action_rows / n_action) if n_action else 0.0
         three_share_of_chunks = (three_action_rows / chunk_rows) if chunk_rows else 0.0
         chunk_stats = {
             "chunk_rows": chunk_rows,
@@ -3207,7 +3743,7 @@ class ReleaseVerifier:
             "missing": confidence_missing,
             "invalid": confidence_invalid,
             "mismatch": confidence_mismatch,
-            "coverage": (confidence_present / n) if n else 0.0,
+            "coverage": (confidence_present / n_action) if n_action else 0.0,
             "mean_present_only": (sum(confidence_values) / len(confidence_values)) if confidence_values else None,
             "min_present_only": min(confidence_values) if confidence_values else None,
             "max_present_only": max(confidence_values) if confidence_values else None,
@@ -3235,13 +3771,44 @@ class ReleaseVerifier:
             "extraction_score_rows": len(extraction_rows),
             "extraction_score_ids_sample": extraction_rows[:10],
         }
+        action_output_format = ""
+        if isinstance(self.mix_report, Mapping):
+            action_output_format = str(self.mix_report.get("output_format") or "")
+        action_tokens_est = sum(
+            _action_row_tokens_est(r, action_output_format) for r in action_rows
+        )
+        replay_tokens_total = int(replay_tokens_est)
+        replay_sample_share = (len(replay_rows) / n) if n else 0.0
+        total_supervised_tokens = action_tokens_est + replay_tokens_total
+        replay_token_share = (
+            (replay_tokens_total / total_supervised_tokens)
+            if total_supervised_tokens
+            else 0.0
+        )
+        replay_summary = {
+            "rows": len(replay_rows),
+            "total_rows": n,
+            "action_rows": n_action,
+            "sample_share": replay_sample_share,
+            "tokens_est": replay_tokens_total,
+            "action_tokens_est": int(action_tokens_est),
+            "token_share": replay_token_share,
+            "by_bucket": dict(sorted(replay_bucket_counts.items())),
+            "by_source": dict(sorted(replay_source_counts.items())),
+            "by_license": dict(sorted(replay_license_counts.items())),
+            "schema_view": REPLAY_QA_SCHEMA_VIEW,
+            "no_action_targets": True,
+        }
         metrics = {
             "rows": n,
+            "action_rows": n_action,
+            "replay_rows": len(replay_rows),
             "unique_ids": len(seen_ids),
             "duplicate_row_ids": duplicate_ids,
             "domain_counts": {d: domain_counts.get(d, 0) for d in ALLOWED_DOMAINS},
-            "domain_shares": {d: (domain_counts.get(d, 0) / n if n else 0.0) for d in ALLOWED_DOMAINS},
+            "domain_shares": {d: (domain_counts.get(d, 0) / n_action if n_action else 0.0) for d in ALLOWED_DOMAINS},
             "domain_reuse": domain_reuse,
+            "replay": replay_summary,
             "repeated_rows": repeated_rows_total,
             "repeated_row_share": repeated_share,
             "chunk_stats": chunk_stats,
@@ -3260,12 +3827,12 @@ class ReleaseVerifier:
                 "pairs_written": len(self.rlcd_rows),
                 "total_negatives": sum(
                     len(r.get("rlcd_negatives") or [])
-                    for r in rows
+                    for r in action_rows
                     if isinstance(r.get("rlcd_negatives"), list)
                 ),
                 "rows_with_negatives": sum(
                     1
-                    for r in rows
+                    for r in action_rows
                     if isinstance(r.get("rlcd_negatives"), list) and r.get("rlcd_negatives")
                 ),
             },
@@ -3364,6 +3931,33 @@ class ReleaseVerifier:
                 f"3-action chunk share {chunk['three_action_share']:.4f} below policy min {p['min_three_action_share']}",
             )
 
+        # Replay general-QA share tracking and optional 15-25% mix gates.
+        replay = metrics["replay"]
+        replay_sample_share = float(replay["sample_share"])
+        replay_token_share = float(replay["token_share"])
+        replay_gate_specs = (
+            ("min_replay_sample_share", replay_sample_share, True, "replay_sample_share_below_min", "replay row share"),
+            ("max_replay_sample_share", replay_sample_share, False, "replay_sample_share_above_max", "replay row share"),
+            ("min_replay_token_share", replay_token_share, True, "replay_token_share_below_min", "replay supervised-token share"),
+            ("max_replay_token_share", replay_token_share, False, "replay_token_share_above_max", "replay supervised-token share"),
+        )
+        for key, actual, is_min, code, label in replay_gate_specs:
+            limit = p.get(key)
+            if limit is None:
+                continue
+            if is_min and actual + 1e-12 < float(limit):
+                self.log.add(
+                    code,
+                    f"{label} {actual:.4f} is below policy min {float(limit):.4f}",
+                    example=f"{actual:.4f}<{float(limit):.4f}",
+                )
+            elif (not is_min) and actual > float(limit) + 1e-12:
+                self.log.add(
+                    code,
+                    f"{label} {actual:.4f} exceeds policy max {float(limit):.4f}",
+                    example=f"{actual:.4f}>{float(limit):.4f}",
+                )
+
         # Domain mixture audit and required-domain gate.
         domain_targets: dict[str, float] = {}
         domain_stats = self.mix_report.get("domain_stats") if isinstance(self.mix_report, Mapping) else None
@@ -3403,6 +3997,8 @@ class ReleaseVerifier:
                 )
         self.report["checks"]["dataset_audit"] = {
             "rows": n,
+            "action_rows": metrics["action_rows"],
+            "replay_rows": metrics["replay_rows"],
             "domain_counts": metrics["domain_counts"],
             "domain_shares": metrics["domain_shares"],
             "domain_target_weights": domain_targets,
@@ -3442,8 +4038,26 @@ class ReleaseVerifier:
             ),
             "review_mode": self.review_mode,
         }
+        self.report["checks"]["replay"] = {
+            **replay,
+            "policy_gates": {
+                key: p.get(key)
+                for key in (
+                    "min_replay_sample_share",
+                    "min_replay_token_share",
+                    "max_replay_sample_share",
+                    "max_replay_token_share",
+                )
+            },
+            "mix_report_stats_required": metrics["replay_rows"] > 0,
+        }
         self.report["summary"] = {
             "rows": n,
+            "action_rows": metrics["action_rows"],
+            "replay_rows": metrics["replay_rows"],
+            "replay_sample_share": replay_sample_share,
+            "replay_tokens_est": replay["tokens_est"],
+            "replay_token_share": replay_token_share,
             "unique_ids": metrics["unique_ids"],
             "single_rows": chunk["single_rows"],
             "chunk_rows": chunk["chunk_rows"],

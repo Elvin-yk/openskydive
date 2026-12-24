@@ -2,6 +2,12 @@ import pytest
 
 from openskydive.actions import ActionError
 from openskydive.compact import encode_action_compact, encode_plan_compact, parse_compact_commands
+from openskydive.compact_v2 import (
+    encode_action_compact_v2,
+    encode_plan_compact_v2,
+    parse_compact_commands_v2,
+    parse_compact_plans_v2,
+)
 
 
 def test_compact_roundtrip_all_common_actions():
@@ -142,6 +148,90 @@ def test_compact_parser_clamps_and_reports_errors():
         parse_compact_commands("", 1280, 800)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "S3_FILE_URL=",
+        "log2=",
+        "E=m",
+        "y=",
+        "bear ",
+        " 11 ",
+        " The New York Times",
+        "80yuan  - yushoupiao",
+        "c = 0.5",
+        "=SUMIF(",
+        "foo=bar baz",
+        "text=hello",
+        "mode=keystrokes hello",
+        "hello conf=80",
+        "line1\nline2",
+        r"C:\new\notes",
+    ],
+)
+def test_compact_v2_type_roundtrips_literal_text_exactly(text):
+    line = encode_action_compact_v2({"type": "type", "text": text})
+    (parsed,) = parse_compact_commands_v2(line, 1280, 800)
+    assert parsed.text == text
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        ("type S3_FILE_URL=", "S3_FILE_URL="),
+        ("type log2=", "log2="),
+        ("type E=m", "E=m"),
+        ("type y=", "y="),
+        ("type bear ", "bear "),
+        ("type  11 ", " 11 "),
+        ("type  The New York Times", " The New York Times"),
+        ("type 80yuan  - yushoupiao", "80yuan  - yushoupiao"),
+        ("type c = 0.5", "c = 0.5"),
+        ("type =SUMIF(", "=SUMIF("),
+    ],
+)
+def test_compact_v2_type_raw_line_keeps_key_value_and_whitespace(line, expected):
+    (parsed,) = parse_compact_commands_v2(line, 1280, 800)
+    assert parsed.text == expected
+
+
+def test_compact_v2_type_options_still_work():
+    line = encode_action_compact_v2(
+        {"type": "type", "text": "hello there", "mode": "keystrokes", "interval_ms": 20}
+    )
+    assert line == "type mode=keystrokes interval_ms=20 hello there"
+    (parsed,) = parse_compact_commands_v2(line, 1280, 800)
+    assert (parsed.text, parsed.mode, parsed.interval_ms) == ("hello there", "keystrokes", 20)
+
+    (legacy,) = parse_compact_commands_v2("type text=hello", 1280, 800)
+    assert legacy.text == "hello"
+    (spaced,) = parse_compact_commands_v2("type mode=keystrokes  hello", 1280, 800)
+    assert (spaced.text, spaced.mode) == (" hello", "keystrokes")
+
+
+def test_compact_v2_type_whitespace_and_confidence_roundtrip():
+    line = encode_plan_compact_v2({"action": {"type": "type", "text": "bear "}, "confidence": 80})
+    assert line == "type bear  conf=80"
+    (plan,) = parse_compact_plans_v2(line, 1280, 800)
+    assert plan.action.text == "bear "
+    assert plan.confidence == 80.0
+
+    # Literal conf= text remains text even when a response confidence is appended.
+    line = encode_plan_compact_v2({"action": {"type": "type", "text": "hello conf=80"}, "confidence": 75})
+    (plan,) = parse_compact_plans_v2(line, 1280, 800)
+    assert plan.action.text == "hello conf=80"
+    assert plan.confidence == 75.0
+
+
+def test_compact_v2_type_in_fenced_multiaction_response_preserves_text():
+    text = "```compact\ntype S3_FILE_URL=\ntype bear \nclick 10 20 Save\n```"
+    plans = parse_compact_plans_v2(text, 1280, 800)
+    assert [p.action.type for p in plans] == ["type", "type", "click"]
+    assert plans[0].action.text == "S3_FILE_URL="
+    assert plans[1].action.text == "bear "
+    assert plans[2].action.label == "Save"
+
+
 def test_hybrid_swa_config_and_analytical_savings():
     import sys
     from pathlib import Path as _Path
@@ -186,3 +276,32 @@ def test_serving_prompts_describe_commands_without_worked_desktop_answers():
     assert "screen pixels" in SYSTEM_PROMPT_COMPACT
     assert "normalized integers" in _COMPACT_NORM_PROMPT
     assert "norm1000 integers in [0, 1000]" in DEEPSEEK_NORM1000_SYSTEM_PROMPT
+
+
+def test_compact_v2_thought_and_comment_lines_are_free_text():
+    plans = parse_compact_plans_v2("think: maybe conf=80\nclick 10 20 Save")
+    assert [p.action.type for p in plans] == ["click"]
+    assert plans[0].confidence is None
+
+    plans = parse_compact_plans_v2("click 10 20 Save conf=82.5\nthought: finished")
+    assert plans[0].confidence == 82.5
+
+    plans = parse_compact_plans_v2(
+        "thought: plan\nkey enter conf=75\n# trailing comment conf=12\n// note conf=1"
+    )
+    assert plans[0].confidence == 75.0
+
+    with pytest.raises(ActionError):
+        parse_compact_plans_v2("click 10 20 A conf=80\nkey enter conf=70")
+    with pytest.raises(ActionError):
+        parse_compact_plans_v2("click 10 20 A conf=80\nclick 30 40 B")
+
+
+def test_compact_v2_key_chords_canonicalize_model_aliases():
+    assert parse_compact_commands_v2("key win+r", 1280, 800)[0].keys == "meta+r"
+    assert parse_compact_commands_v2("key Ctrl + Shift + S", 1280, 800)[0].keys == "ctrl+shift+s"
+    assert parse_compact_commands_v2("key_down win", 1280, 800)[0].keys == "meta"
+    assert parse_compact_commands_v2("key_up return", 1280, 800)[0].keys == "enter"
+    assert parse_compact_commands_v2("key_up", 1280, 800)[0].keys is None
+    with pytest.raises(ActionError):
+        parse_compact_commands_v2("key ctrl+a+b", 1280, 800)

@@ -1,10 +1,14 @@
-"""Always-on safety layer.
+"""Safety layer for proposed desktop actions.
 
 Every action is assessed *before* it reaches the input backend:
 
 * ``block``   — catastrophic commands are refused outright.
 * ``confirm`` — sensitive actions pause the agent and wait for a human decision.
 * ``allow``   — benign actions execute immediately.
+
+The explicit unsafe ``policy="off"`` opt-in disables this layer completely: all
+actions (including catastrophic commands) receive ``allow``. The default policy
+is ``balanced``, so legacy or invalid configs remain protected.
 
 The classifier is heuristic and intentionally transparent: it combines the
 planner-declared element label, the backend's description of what sits under the
@@ -198,11 +202,18 @@ class Verdict:
 
 
 class SafetyPolicy:
-    """Risk classifier implementing the three confirmation policies."""
+    """Risk classifier implementing the confirmation policies."""
+
+    POLICIES = {"strict", "balanced", "permissive", "guide", "off"}
 
     def __init__(self, policy: str = "balanced", *, vision_only: bool = False) -> None:
         self.vision_only = vision_only
-        self.policy = policy if policy in {"strict", "balanced", "permissive", "guide"} else "balanced"
+        self.policy = policy if policy in self.POLICIES else "balanced"
+
+    @property
+    def disabled(self) -> bool:
+        """True only for the explicit unsafe ``policy='off'`` opt-in."""
+        return self.policy == "off"
 
     def assess(
         self,
@@ -221,6 +232,16 @@ class SafetyPolicy:
                     f"Blocked in read-only Guide mode: '{t}' cannot send desktop input.",
                 )
             return Verdict("allow")
+        if self.policy == "off":
+            # Explicitly selected unsafe mode: skip every confirmation and
+            # block, including catastrophic commands, sensitive apps and
+            # vision-only launch blocks. Guide remains read-only because it is
+            # a separate mutually exclusive policy value.
+            return Verdict(
+                "allow",
+                "disabled",
+                "Safety guards are disabled by the explicit 'off' policy.",
+            )
         if t == "open_app":
             if self.vision_only:
                 return Verdict("block", "vision_only", "Use visible controls and keyboard input to open a target.")
@@ -330,4 +351,5 @@ class SafetyPolicy:
             "strict": "Ask before opening an app, clicking, dragging, pressing keys or typing.",
             "balanced": "Ask before sending, deleting, paying and system-changing actions; block catastrophic commands.",
             "permissive": "Ask only before destructive and financial actions; block catastrophic commands.",
+            "off": "UNSAFE: all safety guards are disabled; actions run without confirmation, blocking or review.",
         }.get(policy, "")

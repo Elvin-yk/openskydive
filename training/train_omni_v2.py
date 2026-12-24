@@ -125,6 +125,63 @@ _NUMERIC_PIECE_RE = re.compile(r"^(?:[+-]?\d+(?:\.\d+)?|[+-])$")
 _CONF_SUFFIX_RE = re.compile(r"(?:^|\s)conf=([^\s]+)\s*$")
 _CONF_TOKEN_RE = re.compile(r"(?:^|\s)conf=[^\s]+")
 _MTP_STAGE_RE = re.compile(r"^mtp_layers\.(\d+)\.")
+REPLAY_QA_SCHEMA_VIEW = "openskydive.replay_qa.v1"
+GENERAL_QA_RECORD_TYPE = "general_qa"
+GENERAL_QA_FORBIDDEN_KEYS = (
+    "target",
+    "actions",
+    "action",
+    "compact_v2",
+    "action_tokens",
+    "target_actions",
+    "target_structured",
+)
+
+
+def is_general_qa(record: Mapping[str, Any]) -> bool:
+    """Return True for replay general-QA records (never action targets)."""
+    if not isinstance(record, Mapping):
+        return False
+    return (
+        str(record.get("record_type") or "").strip().lower()
+        == GENERAL_QA_RECORD_TYPE
+        and str(record.get("schema_view") or "").strip() == REPLAY_QA_SCHEMA_VIEW
+    )
+
+
+def _reject_general_qa_action_keys(record: Mapping[str, Any]) -> None:
+    containers: list[Mapping[str, Any]] = [record]
+    meta = record.get("meta")
+    if isinstance(meta, Mapping):
+        containers.append(meta)
+    for container in containers:
+        for key in GENERAL_QA_FORBIDDEN_KEYS:
+            if key in container and container[key] not in (None, [], "", {}):
+                raise ValueError(
+                    f"general_qa record {record.get('id')!r} must not carry action-format "
+                    f"key {key!r}"
+                )
+
+
+def _general_qa_prompt_text(record: Mapping[str, Any]) -> str:
+    """Return the raw replay prompt without any action/format instructions."""
+    _reject_general_qa_action_keys(record)
+    prompt = record.get("prompt")
+    if isinstance(prompt, str) and prompt.strip():
+        return prompt
+    task = record.get("task")
+    if isinstance(task, str) and task.strip():
+        return task
+    raise ValueError(f"general_qa record {record.get('id')!r} has an empty prompt")
+
+
+def _general_qa_answer_text(record: Mapping[str, Any]) -> str:
+    """Return the replay free-text answer used for plain LM supervision."""
+    _reject_general_qa_action_keys(record)
+    answer = record.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
+        raise ValueError(f"general_qa record {record.get('id')!r} has an empty answer")
+    return answer.strip()
 
 
 def _require_torch() -> Any:
@@ -1022,6 +1079,9 @@ def load_confidence_head(
 
 def confidence_target(record: Mapping[str, Any]) -> float | None:
     """Return the response label, or None to train the action alone."""
+    if is_general_qa(record):
+        # Replay general-QA rows never supervise the confidence head.
+        return None
     meta = record.get("meta") if isinstance(record.get("meta"), Mapping) else {}
     target = _target_mapping(record)
     for key in OUTCOME_KEYS:
@@ -1086,8 +1146,48 @@ def _strip_compact_confidence(text: str) -> str:
     lines = str(text).splitlines()
     cleaned = []
     for line in lines:
-        cleaned.append(_CONF_TOKEN_RE.sub("", line).rstrip())
+        low = line.strip().lower()
+        # Comment / thought lines are free text: never strip ``conf=`` inside them.
+        if low.startswith(("think:", "thought:", "#", "//")):
+            cleaned.append(line.rstrip())
+        else:
+            cleaned.append(_CONF_TOKEN_RE.sub("", line).rstrip())
     return "\n".join(cleaned).strip()
+
+
+def _one_line_text(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()
+
+
+def _compact_thought_from_record(
+    record: Mapping[str, Any], target: Mapping[str, Any]
+) -> str:
+    """Return explicit record- or target-level thought text (never inferred from prompts)."""
+    for source in (record.get("thought"), target.get("thought")):
+        if isinstance(source, str) and source.strip():
+            return _one_line_text(source)
+    return ""
+
+
+def _compact_has_thought_line(text: str) -> bool:
+    for line in str(text).splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        low = stripped.lower()
+        if low.startswith(("#", "//")):
+            continue
+        return low.startswith(("think:", "thought:"))
+    return False
+
+
+def _strip_compact_thought(text: str) -> str:
+    lines = [
+        line
+        for line in str(text).splitlines()
+        if not line.strip().lower().startswith(("think:", "thought:"))
+    ]
+    return "\n".join(lines).strip()
 
 
 def _append_compact_confidence(text: str, value: Any) -> str:
@@ -1163,9 +1263,19 @@ def target_action_tokens(
 
 
 def target_compact_text(
-    record: Mapping[str, Any], *, include_confidence_text: bool = False
+    record: Mapping[str, Any],
+    *,
+    include_confidence_text: bool = False,
+    include_thought_text: bool | None = None,
 ) -> str:
-    """Return compact v2 target text without ``conf=`` unless requested."""
+    """Return compact v2 target text without ``conf=`` unless requested.
+
+    A leading ``think:`` / ``thought:`` line in ``compact_v2`` (or ``target.compact``)
+    is kept verbatim and therefore participates in the supervised target tokens.
+    Explicit ``record['thought']`` / ``target['thought']`` text is also prepended
+    by default when no thought line is present; pass ``include_thought_text=False``
+    to force an action-only target.
+    """
     actions = target_actions(record)
     target = _target_mapping(record)
     raw_text = record.get("compact_v2")
@@ -1176,24 +1286,38 @@ def target_compact_text(
     conf = record.get("confidence")
     if conf is None:
         conf = target.get("confidence")
+    explicit_thought = _compact_thought_from_record(record, target)
+    include_thought = include_thought_text is not False and bool(explicit_thought)
+
+    def _finalize(text: str) -> str:
+        text = text.strip()
+        if include_thought_text is False:
+            return _strip_compact_thought(text)
+        if include_thought and not _compact_has_thought_line(text):
+            thought = _one_line_text(explicit_thought)
+            return f"think: {thought}\n{text}" if text else f"think: {thought}"
+        return text
+
     if include_confidence_text and usable_confidence_score(record):
         if raw_text and str(raw_text).strip():
-            text = str(raw_text).strip()
+            text = _strip_compact_confidence(str(raw_text))
             if conf is not None:
-                return _append_compact_confidence(text, conf)
-            return text
-        target_copy = dict(target)
+                text = _append_compact_confidence(text, conf)
+            return _finalize(text)
+        target_copy = {k: v for k, v in target.items() if k != "thought"}
         if conf is not None and "confidence" not in target_copy:
             target_copy["confidence"] = conf
         if "actions" not in target_copy and "action" not in target_copy:
             target_copy["actions"] = actions
-        return encode_plan_compact_v2(target_copy, include_thought=False)
+        return _finalize(encode_plan_compact_v2(target_copy, include_thought=False))
     if raw_text and str(raw_text).strip():
-        return _strip_compact_confidence(str(raw_text))
-    target_no_conf = {k: v for k, v in target.items() if k != "confidence"}
+        return _finalize(_strip_compact_confidence(str(raw_text)))
+    target_no_conf = {
+        k: v for k, v in target.items() if k not in {"confidence", "thought"}
+    }
     if "actions" not in target_no_conf and "action" not in target_no_conf:
         target_no_conf["actions"] = actions
-    return encode_plan_compact_v2(target_no_conf, include_thought=False)
+    return _finalize(encode_plan_compact_v2(target_no_conf, include_thought=False))
 
 
 def negative_target_tokens(neg: Mapping[str, Any]) -> list[str] | None:
@@ -1284,6 +1408,8 @@ def build_prompt_text(
     include_confidence_text: bool = False,
 ) -> str:
     """Build the shared text prompt used by training and evaluation."""
+    if is_general_qa(record):
+        return _general_qa_prompt_text(record)
     task = record.get("task")
     if task is None:
         task = record.get("instruction", "")
@@ -1341,6 +1467,9 @@ def build_prompt_text(
     else:
         lines.append(
             "Reply with compact command lines: one action per line, newline-separated."
+        )
+        lines.append(
+            "You may start with one concise think: line for state reflection before the command line(s)."
         )
         if include_confidence_text:
             lines.append("You may end the final line with conf=<value>.")
@@ -1637,6 +1766,19 @@ def _target_ids_for_record(
     include_confidence_text: bool = False,
     has_action_tokens: bool = True,
 ) -> list[int]:
+    if is_general_qa(record):
+        # Plain LM target: tokenizer vocabulary ids for the answer plus EOS.
+        # Never route replay rows through action token or compact encoders.
+        text = _general_qa_answer_text(record)
+        ids = [int(i) for i in tokenizer.encode(text, add_special_tokens=False)]
+        if not ids:
+            raise ValueError(
+                f"empty general_qa answer encoding for record {record.get('id')!r}"
+            )
+        eos = _eos_token_id(tokenizer)
+        if eos is not None:
+            ids = ids + [int(eos)]
+        return ids
     if output_format == "action_tokens":
         if not has_action_tokens:
             raise ValueError("action_tokens target requires an extended tokenizer")
@@ -2493,7 +2635,18 @@ class ModelBundle:
             raw_confidence = self.confidence_from_hidden(hidden_last)
         eos = _eos_token_id(self.tokenizer)
         clean_ids = [int(i) for i in gen_ids if eos is None or int(i) != eos]
-        if self.output_format == "action_tokens":
+        if is_general_qa(record):
+            # Free-text replay prompt: keep the generated text verbatim and do
+            # not run action/compact parsers on it.
+            text = self.tokenizer.decode(clean_ids, skip_special_tokens=True).strip()
+            token_strings = [line for line in text.splitlines() if line.strip()]
+            parsed = {
+                "parse_ok": False,
+                "parse_error": "general_qa record: free-text response; no action parse",
+                "actions": [],
+                "thought": "",
+            }
+        elif self.output_format == "action_tokens":
             token_strings = ids_to_action_tokens(clean_ids, self.tokenizer)
             text = self.tokenizer.decode(clean_ids, skip_special_tokens=False).strip()
             parsed = parse_generated_text(
@@ -2644,7 +2797,7 @@ class _TokenWeights:
                 if tid is not None:
                     self.coord_ids.add(int(tid))
 
-    def weights_for_labels(self, shift_labels: Any) -> Any:
+    def weights_for_labels(self, shift_labels: Any, *, plain: bool = False) -> Any:
         _require_torch()
         mask = shift_labels != -100
         flat = shift_labels[mask]
@@ -2654,7 +2807,11 @@ class _TokenWeights:
         if flat.numel() == 0:
             return out
         ids = [int(i) for i in flat.tolist()]
-        if self.output_format == "action_tokens":
+        if plain:
+            # General-QA replay rows use uniform LM weights; numeric answer
+            # tokens must not be upweighted like action coordinates.
+            weights = [1.0] * len(ids)
+        elif self.output_format == "action_tokens":
             weights = [
                 self.coord_weight if idx in self.coord_ids else 1.0 for idx in ids
             ]
@@ -2708,13 +2865,14 @@ def weighted_action_loss(
     token_weights: _TokenWeights,
     *,
     sample_weight: float = 1.0,
+    plain_token_weights: bool = False,
 ) -> Any:
     _require_torch()
     token_logp, mask, shift_labels = _shifted_token_logprobs(logits, labels)
     if not bool(mask.any().item()):
         return logits.sum() * 0.0
     ce = -token_logp
-    weights = token_weights.weights_for_labels(shift_labels)
+    weights = token_weights.weights_for_labels(shift_labels, plain=plain_token_weights)
     denom = weights.sum().clamp(min=1e-8)
     loss = (ce * weights).sum() / denom
     return loss * float(sample_weight)
@@ -2803,6 +2961,9 @@ def _rlcd_loss_for_record(
     """Offline RLCD-lite contrastive loss for one record (one negative forward at a time)."""
     _require_torch()
     zero = positive_logits.sum() * 0.0
+    if is_general_qa(record):
+        # Replay general-QA rows are never paired with action negatives.
+        return zero, 0
     negatives = record.get("rlcd_negatives") or []
     if not isinstance(negatives, list) or not negatives:
         return zero, 0
@@ -3651,6 +3812,9 @@ class StepLogger:
         grad_norm: float,
         tokens_per_sec: float,
         peak_vram_gb: float,
+        general_qa_rows: int | None = None,
+        general_qa_tokens: int | None = None,
+        general_qa_loss: float | None = None,
     ) -> dict[str, Any]:
         row = {
             "timestamp": now_iso(),
@@ -3668,6 +3832,12 @@ class StepLogger:
             "tokens_per_sec": _safe_float(tokens_per_sec),
             "peak_vram_gb": _safe_float(peak_vram_gb),
         }
+        # Only mixed runs with replay rows add these keys, keeping action-only
+        # step records byte-for-byte compatible with REQUIRED_STEP_FIELDS.
+        if general_qa_rows is not None:
+            row["general_qa_rows"] = int(general_qa_rows)
+            row["general_qa_tokens"] = int(general_qa_tokens or 0)
+            row["general_qa_loss"] = _safe_float(general_qa_loss)
         line = json.dumps(row, ensure_ascii=False)
         with self.steps_path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
@@ -3878,6 +4048,12 @@ def _estimate_record_tokens(
     args: argparse.Namespace,
 ) -> int:
     try:
+        if is_general_qa(record):
+            prompt = _general_qa_prompt_text(record)
+            answer = _general_qa_answer_text(record)
+            prompt_tokens = len(tokenizer.encode(prompt, add_special_tokens=False))
+            answer_tokens = len(tokenizer.encode(answer, add_special_tokens=False))
+            return prompt_tokens + answer_tokens + 1
         if args.output_format == "action_tokens":
             tokens = target_action_tokens(
                 record, include_confidence_text=args.include_confidence_text
@@ -3926,10 +4102,29 @@ class _GroupMetrics:
     count: int = 0
     tokens: int = 0
     new_row_grad_norm_max: float = 0.0
+    action_count: int = 0
+    general_qa_count: int = 0
+    general_qa_loss: float = 0.0
+    general_qa_tokens: int = 0
 
-    def add(self, total: float, action: float, conf: float, rlcd: float, tokens: int) -> None:
+    def add(
+        self,
+        total: float,
+        action: float,
+        conf: float,
+        rlcd: float,
+        tokens: int,
+        *,
+        general_qa: bool = False,
+    ) -> None:
         self.total_loss += float(total)
-        self.action_loss += float(action)
+        if general_qa:
+            self.general_qa_count += 1
+            self.general_qa_loss += float(action)
+            self.general_qa_tokens += int(tokens)
+        else:
+            self.action_count += 1
+            self.action_loss += float(action)
         self.conf_loss += float(conf)
         self.rlcd_loss += float(rlcd)
         self.tokens += int(tokens)
@@ -3937,12 +4132,18 @@ class _GroupMetrics:
 
     def averages(self) -> tuple[float, float, float, float]:
         n = max(1, self.count)
+        action_n = max(1, self.action_count)
         return (
             self.total_loss / n,
-            self.action_loss / n,
+            self.action_loss / action_n,
             self.conf_loss / n,
             self.rlcd_loss / n,
         )
+
+    def general_qa_average(self) -> float:
+        if not self.general_qa_count:
+            return 0.0
+        return self.general_qa_loss / self.general_qa_count
 
 
 def _train_sft(
@@ -4112,10 +4313,12 @@ def _train_sft(
     lr_schedule = str(getattr(args, "lr_schedule", "constant") or "constant")
     warmup_ratio = float(getattr(args, "warmup_ratio", 0.05) or 0.0)
     min_lr_ratio = float(getattr(args, "min_lr_ratio", 0.1) or 0.0)
+    general_qa_rows_in_data = sum(1 for r in records if is_general_qa(r))
+    has_general_qa_dataset = general_qa_rows_in_data > 0
     log(
         f"SFT start: records={len(records)} format={args.output_format} "
         f"vocab={old_vocab_size}->{vocab_size} hidden={hidden_size} planned_steps={planned_steps} "
-        f"lr_schedule={lr_schedule}"
+        f"lr_schedule={lr_schedule} general_qa={general_qa_rows_in_data}"
     )
 
     step = 0
@@ -4123,7 +4326,10 @@ def _train_sft(
     new_row_grad_max = 0.0
     conf_labeled_steps = 0
     conf_masked_steps = 0
-    losses_seen: list[dict[str, float]] = []
+    general_qa_processed = 0
+    general_qa_tokens_processed = 0
+    general_qa_steps = 0
+    losses_seen: list[dict[str, Any]] = []
     stop = False
     for epoch in range(int(args.epochs)):
         order = list(range(len(records)))
@@ -4138,6 +4344,7 @@ def _train_sft(
             valid_records = 0
             for idx in group:
                 record = records[idx]
+                is_replay = is_general_qa(record)
                 enc = bundle.encode_record(
                     record,
                     image_root=data_root,
@@ -4155,6 +4362,7 @@ def _train_sft(
                     labels,
                     token_weights,
                     sample_weight=_record_reward_weight(record),
+                    plain_token_weights=is_replay,
                 )
                 conf_loss, conf_labeled = _confidence_loss_for_record(
                     confidence_head,
@@ -4199,7 +4407,11 @@ def _train_sft(
                     float(conf_loss.detach().item()),
                     float(rlcd_loss.detach().item() if torch.is_tensor(rlcd_loss) else rlcd_loss),
                     supervised_tokens + int(neg_tokens),
+                    general_qa=is_replay,
                 )
+                if is_replay:
+                    general_qa_processed += 1
+                    general_qa_tokens_processed += supervised_tokens
                 valid_records += 1
                 del enc, labels, logits, hidden, action_loss, conf_loss, rlcd_loss, total_loss
             if valid_records == 0:
@@ -4231,35 +4443,55 @@ def _train_sft(
             tokens_per_sec = (
                 float(metrics.tokens) / group_elapsed if metrics.tokens > 0 else 0.0
             )
-            row = logger.log_step(
-                step=step,
-                epoch=epoch + 1,
-                total_loss=total_loss_avg,
-                action_loss=action_avg,
-                mtp_loss=0.0,
-                conf_loss=conf_avg,
-                rlcd_loss=rlcd_avg,
-                mtp_weight=0.0,
-                lr=lr_now,
-                grad_norm=grad_norm,
-                tokens_per_sec=tokens_per_sec,
-                peak_vram_gb=_peak_vram_gb(device),
-            )
-            losses_seen.append(
-                {
-                    "step": float(row["step"]),
-                    "total_loss": float(row["total_loss"]),
-                    "action_loss": float(row["action_loss"]),
-                    "conf_loss": float(row["conf_loss"]),
-                    "rlcd_loss": float(row["rlcd_loss"]),
-                }
-            )
+            if metrics.general_qa_count:
+                general_qa_steps += 1
+            step_log_kwargs: dict[str, Any] = {
+                "step": step,
+                "epoch": epoch + 1,
+                "total_loss": total_loss_avg,
+                "action_loss": action_avg,
+                "mtp_loss": 0.0,
+                "conf_loss": conf_avg,
+                "rlcd_loss": rlcd_avg,
+                "mtp_weight": 0.0,
+                "lr": lr_now,
+                "grad_norm": grad_norm,
+                "tokens_per_sec": tokens_per_sec,
+                "peak_vram_gb": _peak_vram_gb(device),
+            }
+            if has_general_qa_dataset:
+                step_log_kwargs.update(
+                    general_qa_rows=metrics.general_qa_count,
+                    general_qa_tokens=metrics.general_qa_tokens,
+                    general_qa_loss=metrics.general_qa_average(),
+                )
+            row = logger.log_step(**step_log_kwargs)
+            loss_entry: dict[str, Any] = {
+                "step": float(row["step"]),
+                "total_loss": float(row["total_loss"]),
+                "action_loss": float(row["action_loss"]),
+                "conf_loss": float(row["conf_loss"]),
+                "rlcd_loss": float(row["rlcd_loss"]),
+            }
+            if has_general_qa_dataset:
+                loss_entry["general_qa_loss"] = float(row.get("general_qa_loss", 0.0))
+                loss_entry["general_qa_rows"] = int(row.get("general_qa_rows", 0))
+                loss_entry["general_qa_tokens"] = int(row.get("general_qa_tokens", 0))
+            losses_seen.append(loss_entry)
             global_elapsed = time.time() - t0
-            log(
-                f"step {step}/{planned_steps} epoch {epoch + 1} loss {row['total_loss']:.4f} "
-                f"action {row['action_loss']:.4f} conf {row['conf_loss']:.4f} "
-                f"rlcd {row['rlcd_loss']:.4f} lr {lr_now:.2e} grad {row['grad_norm']:.3f}"
-            )
+            if has_general_qa_dataset:
+                log(
+                    f"step {step}/{planned_steps} epoch {epoch + 1} loss {row['total_loss']:.4f} "
+                    f"action {row['action_loss']:.4f} conf {row['conf_loss']:.4f} "
+                    f"rlcd {row['rlcd_loss']:.4f} general_qa {row['general_qa_loss']:.4f} "
+                    f"general_qa_rows {row['general_qa_rows']} lr {lr_now:.2e} grad {row['grad_norm']:.3f}"
+                )
+            else:
+                log(
+                    f"step {step}/{planned_steps} epoch {epoch + 1} loss {row['total_loss']:.4f} "
+                    f"action {row['action_loss']:.4f} conf {row['conf_loss']:.4f} "
+                    f"rlcd {row['rlcd_loss']:.4f} lr {lr_now:.2e} grad {row['grad_norm']:.3f}"
+                )
             if args.save_every and args.save_every > 0 and step % int(args.save_every) == 0:
                 if not (args.max_steps and step >= args.max_steps) and step < planned_steps:
                     ckpt_dir = out_dir / f"step_{step}"
@@ -4363,6 +4595,12 @@ def _train_sft(
         "data": str(data_path),
         "created": now_iso(),
     }
+    if has_general_qa_dataset:
+        meta["general_qa_rows_in_data"] = int(general_qa_rows_in_data)
+        meta["action_rows_in_data"] = int(len(records) - general_qa_rows_in_data)
+        meta["general_qa_rows_processed"] = int(general_qa_processed)
+        meta["general_qa_tokens_processed"] = int(general_qa_tokens_processed)
+        meta["general_qa_steps"] = int(general_qa_steps)
     if is_mock:
         meta["mock_config"] = dict(mock_info.get("mock_config") or {})
         meta["mock_num_layers"] = int(args.mock_num_layers)
@@ -4387,6 +4625,12 @@ def _train_sft(
         "final_step": int(final_step),
         "output_dir": str(out_dir),
     }
+    if has_general_qa_dataset:
+        report["general_qa_rows_in_data"] = int(general_qa_rows_in_data)
+        report["action_rows_in_data"] = int(len(records) - general_qa_rows_in_data)
+        report["general_qa_rows_processed"] = int(general_qa_processed)
+        report["general_qa_tokens_processed"] = int(general_qa_tokens_processed)
+        report["general_qa_steps"] = int(general_qa_steps)
     (out_dir / "train_report.json").write_text(
         json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
     )
@@ -5176,6 +5420,7 @@ __all__ = [
     "confidence_target",
     "detect_model_family",
     "ensure_action_tokens",
+    "is_general_qa",
     "ids_to_action_tokens",
     "action_tokens_to_ids",
     "load_confidence_head",

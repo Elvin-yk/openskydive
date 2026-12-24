@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,118 @@ def _refresh_train_sha(spec_path: Path, rows: list[dict]) -> None:
 
 def _all_codes(result) -> set[str]:
     return _codes(result)
+
+
+# ------------------------------------------------------- replay general_qa fixtures
+def _make_replay_row(
+    pkg: Path,
+    *,
+    rid: str = "replay-test-1",
+    index: int = 1,
+    bucket: str = "general_vqa_knowledge",
+    license: str = "Apache-2.0",
+    source_dataset: str = "fixture_replay_source",
+) -> dict:
+    from PIL import Image
+
+    images_dir = pkg / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    img_path = images_dir / f"{rid}.png"
+    Image.new("RGB", (4, 4), ((index * 17) % 255, 40, 90)).save(img_path)
+    sha = v.file_sha256(img_path)
+    prompt = f"Replay fixture question {index}: what is shown?"
+    answer = f"Fixture answer {index}."
+    attribution = f"Fixture replay attribution {index}."
+    return {
+        "id": rid,
+        "record_type": "general_qa",
+        "schema_view": v.REPLAY_QA_SCHEMA_VIEW,
+        "replay_bucket": bucket,
+        "source_dataset": source_dataset,
+        "license": license,
+        "license_class": "permissive",
+        "license_risk": "low",
+        "attribution": attribution,
+        "source_url": "https://example.invalid/replay",
+        "prompt": prompt,
+        "answer": answer,
+        "task": prompt,
+        "image": f"images/{img_path.name}",
+        "image_sha256": sha,
+        "screen_size": [4, 4],
+        "target_kind": "general_qa",
+        "confidence": None,
+        "rlcd_negatives": [],
+        "meta": {
+            "schema_view": v.REPLAY_QA_SCHEMA_VIEW,
+            "record_type": "general_qa",
+            "replay_bucket": bucket,
+            "license": license,
+            "attribution": attribution,
+            "source_dataset": source_dataset,
+            "image_sha256": sha,
+            "not_action_target": True,
+            "is_replay": True,
+            "answer_tokens_est": 6,
+        },
+    }
+
+
+def _mix_pkg_with_replay(
+    spec_path: Path,
+    replay_rows: list[dict],
+    *,
+    action_mutate=None,
+    mix_mutate=None,
+    spec_mutate=None,
+) -> Path:
+    pkg = spec_path.parent
+    action_rows = _load_jsonl(pkg / "train.jsonl")
+    if action_mutate is not None:
+        action_mutate(action_rows)
+    rows = [*action_rows, *replay_rows]
+    train = pkg / "train.jsonl"
+    _save_jsonl(train, rows)
+
+    spec = _load_json(spec_path)
+    spec["row_review"]["train_sha256"] = v.file_sha256(train)
+
+    iso_path = pkg / spec.get("isolation_report", "isolation_report.json")
+    iso = _load_json(iso_path)
+    iso["train_rows_audited"] = len(rows)
+    iso["train_rows"] = len(rows)
+    _save_json(iso_path, iso)
+
+    mix_path = pkg / spec.get("mix_report", "mix_report.json")
+    rep = _load_json(mix_path)
+    action_tokens_est = sum(v._action_row_tokens_est(r, "") for r in action_rows)
+    replay_tokens_est = sum(v._replay_answer_tokens_est(r) for r in replay_rows)
+    total_tokens = action_tokens_est + replay_tokens_est
+    rep["replay_stats"] = {
+        "rows": len(replay_rows),
+        "total_rows": len(rows),
+        "action_rows": len(action_rows),
+        "sample_share": (len(replay_rows) / len(rows)) if rows else 0.0,
+        "tokens_est": replay_tokens_est,
+        "action_tokens_est": action_tokens_est,
+        "token_share": (replay_tokens_est / total_tokens) if total_tokens else 0.0,
+        "by_bucket": dict(
+            Counter(str(r.get("replay_bucket") or "?") for r in replay_rows)
+        ),
+        "by_source": dict(
+            Counter(str(r.get("source_dataset") or "?") for r in replay_rows)
+        ),
+        "by_license": dict(Counter(str(r.get("license") or "?") for r in replay_rows)),
+        "schema_view": v.REPLAY_QA_SCHEMA_VIEW,
+        "no_action_targets": True,
+    }
+    if mix_mutate is not None:
+        mix_mutate(rep)
+    _save_json(mix_path, rep)
+    if spec_mutate is not None:
+        spec_mutate(spec)
+    _save_json(spec_path, spec)
+    return spec_path
 
 
 # ------------------------------------------------------------------ mock/formal
@@ -1027,3 +1140,255 @@ def test_batch_sampled_package_supports_all_ten_frozen_style_sets_zero_overlap(t
         assert audit["ok"] is True
         assert audit["train_missing_image_count"] == 0
         assert audit["eval_missing_image_count"] == 0
+
+
+# ------------------------------------------------------- general_qa replay rows
+def test_mixed_replay_package_passes_with_separate_action_gates(tmp_path: Path):
+    spec = _make_pkg(tmp_path, mock=False, name="pkg_replay_pass")
+    row = _make_replay_row(spec.parent, index=1)
+
+    def policy(spec_doc):
+        spec_doc["policy"].update(
+            {
+                "min_replay_sample_share": 0.10,
+                "max_replay_sample_share": 0.15,
+                "min_replay_token_share": 0.005,
+            }
+        )
+
+    _mix_pkg_with_replay(spec, [row], spec_mutate=policy)
+    report = v.verify_release(spec)
+    assert report["ok"] is True, report.get("blockers")
+    assert report["delivery_eligible"] is True
+    assert report["summary"]["rows"] == 8
+    assert report["summary"]["action_rows"] == 7
+    assert report["summary"]["replay_rows"] == 1
+    assert report["summary"]["replay_sample_share"] == pytest.approx(1 / 8)
+    assert report["summary"]["confidence_missing"] == 0
+    assert report["checks"]["replay"]["rows"] == 1
+    assert report["checks"]["replay"]["by_bucket"] == {"general_vqa_knowledge": 1}
+    assert report["checks"]["replay"]["by_source"] == {"fixture_replay_source": 1}
+    assert report["checks"]["replay"]["by_license"] == {"Apache-2.0": 1}
+    assert report["checks"]["sources"]["replay_rows_validated_separately"] == 1
+    assert report["checks"]["row_review"]["replay_rows_validated_separately"] == 1
+    assert (
+        report["checks"]["reports_binding"]["mix_report"]["replay_stats"]["reported"]
+        is True
+    )
+    assert (
+        report["checks"]["reports_binding"]["mix_report"]["action_row_count"] == 7
+    )
+    assert (
+        report["checks"]["reports_binding"]["mix_report"]["replay_row_count"] == 1
+    )
+    assert report["checks"]["dataset_audit"]["chunk_stats"]["single_rows"] == 6
+    assert report["checks"]["dataset_audit"]["replay_rows"] == 1
+    assert report["checks"]["dataset_audit"]["domain_counts"]["grounding"] == 2
+    assert report["checks"]["dataset_audit"]["conflicting_input_groups"] == 0
+
+    manifest = v.write_release_manifest(report, spec.parent / "release_manifest.json")
+    assert manifest.is_file()
+    check = v.verify_release_manifest(manifest)
+    assert check["ok"] is True, check["blockers"]
+
+
+def test_mixed_replay_accepts_replay_sampler_mix_fields(tmp_path: Path):
+    spec = _make_pkg(tmp_path, mock=False, name="pkg_replay_sampler_fields")
+    row = _make_replay_row(spec.parent, index=1)
+
+    def to_sampler_fields(rep):
+        stats = rep.pop("replay_stats")
+        rep.update(
+            {
+                "selected_rows": stats["rows"],
+                "total_rows": stats["total_rows"],
+                "sample_share_actual": round(stats["sample_share"], 4),
+                "selected_tokens": stats["tokens_est"],
+                "token_share_estimated": round(stats["token_share"], 4),
+                "selected_by_source": stats["by_source"],
+                "selected_by_bucket": stats["by_bucket"],
+            }
+        )
+
+    _mix_pkg_with_replay(spec, [row], mix_mutate=to_sampler_fields)
+    report = v.verify_release(spec)
+    assert report["ok"] is True, report.get("blockers")
+    assert report["summary"]["replay_rows"] == 1
+    assert (
+        report["checks"]["reports_binding"]["mix_report"]["replay_stats"]["reported"]
+        is True
+    )
+
+
+def _replay_row_mutator(kind):
+    def mutate(row):
+        if kind == "schema_view":
+            row["schema_view"] = "openskydive.actions.v3"
+        elif kind == "record_type":
+            row["record_type"] = "action"
+        elif kind == "target_kind":
+            row["target_kind"] = "single"
+        elif kind == "not_action_target":
+            row["meta"]["not_action_target"] = False
+        elif kind == "action_key":
+            row["target"] = {"action": {"type": "click", "x": 1, "y": 1}}
+        elif kind == "image_sha_top":
+            row["image_sha256"] = "0" * 64
+        elif kind == "image_sha_meta":
+            row["meta"]["image_sha256"] = "0" * 64
+        elif kind == "license":
+            row["license"] = "GPL-3.0"
+            row["meta"]["license"] = "GPL-3.0"
+        elif kind == "attribution":
+            row["attribution"] = ""
+            row["meta"]["attribution"] = ""
+        elif kind == "confidence":
+            row["confidence"] = 88.0
+        elif kind == "rlcd":
+            row["rlcd_negatives"] = [{"compact_v2": "click 1 2"}]
+        elif kind == "answer":
+            row["answer"] = "   "
+        elif kind == "prompt":
+            row["prompt"] = ""
+            row["task"] = ""
+        else:
+            raise AssertionError(kind)
+        return row
+
+    return mutate
+
+
+@pytest.mark.parametrize(
+    "kind,expected",
+    [
+        ("schema_view", "replay_invalid_schema_view"),
+        ("record_type", "replay_invalid_record_type"),
+        ("target_kind", "replay_invalid_target_kind"),
+        ("not_action_target", "replay_not_action_target_missing"),
+        ("action_key", "replay_forbidden_action_keys"),
+        ("image_sha_top", "replay_image_sha_mismatch"),
+        ("image_sha_meta", "replay_meta_image_sha_mismatch"),
+        ("license", "replay_invalid_license"),
+        ("attribution", "replay_attribution_missing"),
+        ("confidence", "replay_confidence_not_allowed"),
+        ("rlcd", "replay_rlcd_negatives_not_allowed"),
+        ("answer", "replay_missing_answer"),
+        ("prompt", "replay_missing_prompt"),
+    ],
+)
+def test_replay_row_validation_rejects_bad_schema_fields(
+    tmp_path: Path, kind, expected
+):
+    spec = _make_pkg(tmp_path, mock=False, name=f"pkg_replay_bad_{kind}")
+    row = _make_replay_row(spec.parent, index=1)
+    _replay_row_mutator(kind)(row)
+    _mix_pkg_with_replay(spec, [row])
+    report = v.verify_release(spec)
+    _assert_fails(report, expected)
+
+
+def test_mixed_replay_mix_report_and_share_gates(tmp_path: Path):
+    spec = _make_pkg(tmp_path, mock=False, name="pkg_replay_mix_missing")
+    row = _make_replay_row(spec.parent, index=1)
+    _mix_pkg_with_replay(
+        spec, [row], mix_mutate=lambda rep: rep.pop("replay_stats", None)
+    )
+    _assert_fails(v.verify_release(spec), "mix_report_replay_stats_missing")
+
+    spec2 = _make_pkg(tmp_path, mock=False, name="pkg_replay_mix_rows")
+    row2 = _make_replay_row(spec2.parent, index=1)
+
+    def bad_rows(rep):
+        rep["replay_stats"]["rows"] = 5
+        rep["replay_stats"]["sample_share"] = 0.5
+
+    _mix_pkg_with_replay(spec2, [row2], mix_mutate=bad_rows)
+    _assert_fails(v.verify_release(spec2), "mix_report_replay_stats_mismatch")
+
+    spec3 = _make_pkg(tmp_path, mock=False, name="pkg_replay_mix_bucket")
+    row3 = _make_replay_row(spec3.parent, index=1)
+    _mix_pkg_with_replay(
+        spec3,
+        [row3],
+        mix_mutate=lambda rep: rep["replay_stats"]["by_bucket"].update(
+            {"wrong_bucket": 1}
+        ),
+    )
+    _assert_fails(v.verify_release(spec3), "mix_report_replay_stats_mismatch")
+
+    spec4 = _make_pkg(tmp_path, mock=False, name="pkg_replay_share_min")
+    row4 = _make_replay_row(spec4.parent, index=1)
+
+    def policy_min(spec_doc):
+        spec_doc["policy"].update(
+            {
+                "min_replay_sample_share": 0.2,
+                "min_replay_token_share": 0.99,
+            }
+        )
+
+    _mix_pkg_with_replay(spec4, [row4], spec_mutate=policy_min)
+    _assert_fails(
+        v.verify_release(spec4),
+        "replay_sample_share_below_min",
+        "replay_token_share_below_min",
+    )
+
+    spec5 = _make_pkg(tmp_path, mock=False, name="pkg_replay_share_max")
+    row5 = _make_replay_row(spec5.parent, index=1)
+
+    def policy_max(spec_doc):
+        spec_doc["policy"].update(
+            {
+                "max_replay_sample_share": 0.01,
+                "max_replay_token_share": 0.01,
+            }
+        )
+
+    _mix_pkg_with_replay(spec5, [row5], spec_mutate=policy_max)
+    _assert_fails(
+        v.verify_release(spec5),
+        "replay_sample_share_above_max",
+        "replay_token_share_above_max",
+    )
+
+
+def test_mixed_replay_does_not_weaken_action_row_gates(tmp_path: Path):
+    spec = _make_pkg(tmp_path, mock=False, name="pkg_replay_action_conf")
+    row = _make_replay_row(spec.parent, index=1)
+
+    def drop_action_conf(rows):
+        rows[0]["confidence"] = None
+        rows[0]["target"]["confidence"] = None
+
+    _mix_pkg_with_replay(spec, [row], action_mutate=drop_action_conf)
+    report = v.verify_release(spec)
+    _assert_fails(
+        report,
+        "confidence_coverage_below_min",
+        "unlabeled_confidence_not_allowed",
+    )
+    conf = report["checks"]["confidence_labels"]["confidence"]
+    assert conf["missing"] == 1 and conf["present"] == 6
+    assert report["summary"]["replay_rows"] == 1
+
+    spec2 = _make_pkg(tmp_path, mock=False, name="pkg_replay_action_label")
+    row2 = _make_replay_row(spec2.parent, index=1)
+
+    def drop_label(rows):
+        rows[0].pop("label_source", None)
+
+    _mix_pkg_with_replay(spec2, [row2], action_mutate=drop_label)
+    report2 = v.verify_release(spec2)
+    _assert_fails(report2, "missing_label_source")
+
+    spec3 = _make_pkg(tmp_path, mock=False, name="pkg_replay_action_review")
+    pkg3 = spec3.parent
+    manifest = pkg3 / "evidence" / "reviewed_rows.jsonl"
+    entries = _load_jsonl(manifest)
+    _save_jsonl(manifest, entries[1:])
+    row3 = _make_replay_row(pkg3, index=1)
+    _mix_pkg_with_replay(spec3, [row3])
+    _refresh_review_manifest_hash(spec3)
+    report3 = v.verify_release(spec3)
+    _assert_fails(report3, "row_review_missing_id")

@@ -56,13 +56,29 @@ class GatewayClient:
     """Async client for ``openskydive.gateway.v1``."""
 
     @classmethod
-    def continuous(cls, gateway_url: str, *, token: str = "") -> GatewayClient:
-        return cls.desktop(gateway_url, profile="continuous", token=token)
+    def continuous(
+        cls,
+        gateway_url: str,
+        *,
+        token: str = "",
+        supported_action_types: list[str] | None = None,
+    ) -> GatewayClient:
+        return cls.desktop(
+            gateway_url, profile="continuous", token=token,
+            supported_action_types=supported_action_types,
+        )
 
     @classmethod
-    def desktop(cls, gateway_url: str, *, profile: str, token: str = "") -> GatewayClient:
+    def desktop(
+        cls,
+        gateway_url: str,
+        *,
+        profile: str,
+        token: str = "",
+        supported_action_types: list[str] | None = None,
+    ) -> GatewayClient:
         """The gateway must advertise the larger budget before any wide image is sent."""
-        client = cls(gateway_url, token=token)
+        client = cls(gateway_url, token=token, supported_action_types=supported_action_types)
         if profile in {"step", "continuous"} and client.loopback:
             client.max_width = 1920
         return client
@@ -80,12 +96,16 @@ class GatewayClient:
         client_name: str = "openskydive-desktop",
         max_width: int = DEFAULT_MAX_WIDTH,
         jpeg_quality: int = DEFAULT_JPEG_QUALITY,
+        supported_action_types: list[str] | None = None,
     ) -> None:
         self.gateway_url = normalize_gateway_url(gateway_url)
         self.token = token.strip()
         self.client_name = client_name
         self.max_width = max_width
         self.jpeg_quality = jpeg_quality
+        self.supported_action_types = (
+            list(supported_action_types) if supported_action_types is not None else None
+        )
 
         self._http: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
@@ -171,7 +191,12 @@ class GatewayClient:
                 if resume_session_id
                 else None
             )
-            hello = build_hello(client_name=self.client_name, max_width=self.max_width, resume=resume)
+            hello = build_hello(
+                client_name=self.client_name,
+                max_width=self.max_width,
+                resume=resume,
+                actions=self.supported_action_types,
+            )
             await self._send_json(hello)
 
             welcome: dict[str, Any] | None = None

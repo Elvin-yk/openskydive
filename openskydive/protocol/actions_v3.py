@@ -82,6 +82,23 @@ CANONICAL_ACTION_TYPES = (
 )
 CANONICAL_ACTION_SET = set(CANONICAL_ACTION_TYPES)
 TERMINAL_ACTION_TYPES = {"done", "ask", "stop", "hangup"}
+
+
+def canonical_action_subset(actions: Any) -> tuple[str, ...]:
+    """Return the canonical action types present in ``actions`` in canonical order.
+
+    Unknown names are dropped rather than advertised.  ``None`` means the full
+    canonical v3 set for backwards-compatible default capability builders.
+    """
+    if actions is None:
+        return CANONICAL_ACTION_TYPES
+    if isinstance(actions, str):
+        actions = (actions,)
+    try:
+        wanted = {str(item) for item in actions}
+    except TypeError:
+        return ()
+    return tuple(name for name in CANONICAL_ACTION_TYPES if name in wanted)
 SAFE_NON_MUTATING_ACTIONS = {
     "move",
     "wait",

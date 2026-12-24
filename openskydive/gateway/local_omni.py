@@ -809,9 +809,9 @@ class _LocalOmniRuntime:
                     parts = decoded_text.split("\n")
                     complete_lines = parts[:-1]
                     while emitted_lines < len(complete_lines):
-                        line = complete_lines[emitted_lines].strip()
+                        line = complete_lines[emitted_lines].rstrip("\r")
                         emitted_lines += 1
-                        if line:
+                        if line.strip():
                             on_line(line)
             else:
                 if _is_balanced_json_object(decoded_text):
@@ -854,9 +854,12 @@ class _LocalOmniRuntime:
             if on_line is not None:
                 for line in decoded_text.split("\n")[emitted_lines:]:
                     if line.strip():
-                        on_line(line.strip())
+                        on_line(line.rstrip("\r"))
 
-        return decoded_text.strip(), len(gen_ids), cur_pos
+        # Preserve literal trailing spaces on the final compact line (for example
+        # ``type bear ``); only strip line terminators from the model response.
+        text = decoded_text.strip("\r\n") if self.compact else decoded_text.strip()
+        return text, len(gen_ids), cur_pos
 
     def generate(
         self,
@@ -1410,11 +1413,12 @@ class _LocalOmniSession(AdapterSession):
                 if kind == "line":
                     if req.turn_id in self._cancelled_turns or cancel_ev.is_set():
                         raise asyncio.CancelledError()
-                    line = str(payload).strip()
-                    if not line or defer_reply:
+                    line = str(payload)
+                    if not line.strip() or defer_reply:
                         continue
-                    if line.lower().startswith("think:"):
-                        pending_thought = line.split(":", 1)[1].strip()
+                    low = line.lstrip().lower()
+                    if low.startswith(("think:", "thought:")):
+                        pending_thought = line.lstrip().split(":", 1)[1].strip()
                         if pending_thought:
                             yield AdapterEvent("thought", {"text": pending_thought})
                         continue
@@ -1433,10 +1437,12 @@ class _LocalOmniSession(AdapterSession):
                         except ProtocolError:
                             yield _invalid_reply()
                             return
-                        yield AdapterEvent(
-                            "action",
-                            {"action": norm_action, "thought": pending_thought, "message": ""},
-                        )
+                        data: dict[str, Any] = {
+                            "action": norm_action, "thought": pending_thought, "message": "",
+                        }
+                        if plan.confidence is not None:
+                            data["confidence"] = plan.confidence
+                        yield AdapterEvent("action", data)
                         pending_thought = ""
                         action_count += 1
                         streamed_lines = True

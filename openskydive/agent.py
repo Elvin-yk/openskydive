@@ -317,6 +317,8 @@ class AgentEngine:
             "stop_reason": self.stop_reason,
             "runtime": self.runtime.mode,
             "vision_only": self.settings.vision_only,
+            "policy": self.settings.policy,
+            "safety_guards_enabled": self.settings.safety_guards_enabled,
             "screen": list(self.runtime.size),
             "provider": "gateway" if gateway_mode else (self._provider.name if self.active and self._provider else self.settings.provider),
             "model": (self._gateway.route if self._gateway else self.settings.gateway_profile) if gateway_mode else self.settings.effective_model,
@@ -484,6 +486,7 @@ class AgentEngine:
                         self.settings.gateway_url,
                         profile=route.profile,
                         token=self.settings.gateway_token,
+                        supported_action_types=self.runtime.supported_actions(),
                     )
                     self._gateway_client_key = key
                 self._gateway = self._gateway_client
@@ -498,7 +501,9 @@ class AgentEngine:
         self._safety = TwoTierSafety(
             SafetyPolicy(self.settings.policy, vision_only=self.settings.vision_only),
             monitor_provider=self._monitor_provider,
-            mode=self.settings.monitor if self._monitor_provider is not None and store_provider != "mock" else "off",
+            mode=(self.settings.monitor
+                  if self._monitor_provider is not None and store_provider != "mock" and self.settings.safety_guards_enabled
+                  else "off"),
         )
         self.store.create_session(
             session.id,
@@ -558,7 +563,7 @@ class AgentEngine:
         return create_provider(self.settings)
 
     def _make_monitor_provider(self) -> Provider | None:
-        if self.settings.direct_codex or self.settings.monitor != "auto":
+        if self.settings.direct_codex or self.settings.monitor != "auto" or not self.settings.safety_guards_enabled:
             return None
         if self._monitor_override is not None:
             return self._monitor_override
@@ -750,7 +755,7 @@ class AgentEngine:
         # The pointer used to submit an answer belongs to the question. Take
         # this sample before waking the runner so later movement still pauses.
         if (self.state == "waiting_user" and self._ownership == "agent"
-                and self.settings.takeover_guard and self.runtime.mode == "real"
+                and self.settings.active_takeover_guard and self.runtime.mode == "real"
                 and not self._safe_mouse_button_down()):
             self._phys_mouse_seq = self._safe_physical_mouse_seq()
             self._cursor_baseline = self._safe_cursor_pos() or self._cursor_baseline
@@ -810,6 +815,7 @@ class AgentEngine:
     def _new_live_client(self) -> GatewayClient:
         return self._gateway_override or GatewayClient.continuous(
             self.settings.gateway_url, token=self.settings.gateway_token,
+            supported_action_types=self.runtime.supported_actions(),
         )
 
     def _capture_block(self, *, preview: bool = False) -> str:
@@ -825,7 +831,11 @@ class AgentEngine:
             and not (self._continuous and self._continuous.listening)
             and self._recorder is None and not self.settings.record_trajectory
         )
-        return capture_block_reason(title, owned, self.settings.focus_guard_windows, local_read_only=local_read_only)
+        # Custom focus-guard title keywords are part of the safety layer and
+        # become inert under policy='off'. The hard settings/config document
+        # guard in capture_block_reason remains enforced.
+        keywords = self.settings.focus_guard_windows if self.settings.safety_guards_enabled else ""
+        return capture_block_reason(title, owned, keywords, local_read_only=local_read_only)
 
     def _suspend_capture(self) -> bool:
         return bool(self._capture_block())
@@ -1140,7 +1150,7 @@ class AgentEngine:
             return await handoff("edit_focus")
         if not 0 < start.length <= SHORT_DOCUMENT_LIMIT:
             return await handoff("edit_unsupported")
-        if self.settings.takeover_guard and self._cursor_baseline is None:
+        if self.settings.active_takeover_guard and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
         session.planner = "l0"
         await self._emit("tier", {"tier": "L0", "action_tier": "L0", "reason": "Local Notepad edit"})
@@ -1160,7 +1170,7 @@ class AgentEngine:
             if answer is False and not self._interrupted(session):
                 self.stop_reason = "edit_declined"
             return "stopped"
-        if self.settings.takeover_guard and self._detect_mouse_takeover(self._cursor_baseline) is not None:
+        if self.settings.active_takeover_guard and self._detect_mouse_takeover(self._cursor_baseline) is not None:
             return await handoff("edit_changed")
         text = await asyncio.to_thread(self.runtime.checked_notepad_text, start)
         if text is None or not self._can_edit_notepad(session):
@@ -1227,7 +1237,7 @@ class AgentEngine:
         )
         if not plans:
             return None
-        if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
+        if self.settings.active_takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
         is_mid_session = override_text is not None
         tier_info = {
@@ -1321,6 +1331,7 @@ class AgentEngine:
                     "model": self.settings.gateway_profile if self._gateway is not None else self.settings.effective_model,
                     "gateway_mode": self._gateway is not None,
                     "policy": self.settings.policy,
+                    "safety_guards_enabled": self.settings.safety_guards_enabled,
                     "recording": self._recorder is not None,
                 },
             )
@@ -1497,7 +1508,8 @@ class AgentEngine:
             self.session is session and self.runtime.mode == "real" and getattr(self.runtime, "controls", None)
             and self.settings.local_fast_commands and not session.scope.read_only
             and self.settings.grounding_anchor and not self.settings.vision_only and self.settings.policy != "guide"
-            and self.settings.focus_guard and self.settings.takeover_guard
+            and (not self.settings.safety_guards_enabled
+                 or (self.settings.focus_guard and self.settings.takeover_guard))
             and not session.revision and not session.spoken and not self._pending_audio
             and resolve_connection(self.settings, gateway=self.using_gateway).mode == "step"
         )
@@ -1590,7 +1602,7 @@ class AgentEngine:
                     "hint": "Raise 'Max steps' in Settings if this task legitimately needs more actions.",
                 })
                 return "error"
-            if session.step and self.settings.takeover_guard and self.runtime.mode == "real":
+            if session.step and self.settings.active_takeover_guard and self.runtime.mode == "real":
                 pos = self._detect_mouse_takeover(self._cursor_baseline)
                 if pos is not None:
                     await self._wait_for_mouse_idle(session, pos)
@@ -1834,7 +1846,7 @@ class AgentEngine:
         if window_id is not None or layout is not None:
             # A settle frame predates the window and display checked above.
             self._pending_frame = None
-        if self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
+        if self.settings.active_takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
         use_flash = not local and not self.using_gateway and self.settings.flash_desktop
         bounds = self._foreground_bounds() if use_flash and not session.pending_control_retry else None
@@ -2410,7 +2422,7 @@ class AgentEngine:
             except Exception:  # noqa: BLE001
                 changed = None
         self._last_screen_changed = changed
-        if (turn and turn.sent_input and self.settings.loop_guard and last_action and history[-1].get("ok")
+        if (turn and turn.sent_input and self.settings.active_loop_guard and last_action and history[-1].get("ok")
                 and not self._interrupted(session)):
             session.progress.observe(turn.revision, session.step, kind, None if timed_out else changed, turn.control_effect)
         if (turn and turn.context.flash and last_action and history[-1].get("ok")
@@ -2423,7 +2435,7 @@ class AgentEngine:
             metrics.update(visual=visual, settle_ms=elapsed(started), settle_timeout=timed_out)
             if metrics.get("effect", "unknown") == "unknown":
                 metrics["effect"] = visual
-        if (last_action and history[-1].get("ok") and self.settings.loop_guard
+        if (last_action and history[-1].get("ok") and self.settings.active_loop_guard
                 and not session.scope.read_only and not session.scope.editor
                 and (not self._gateway_turns or self._gateway_turns.mode == "step")):
             session.directions.settled(last_action, changed)
@@ -2801,7 +2813,7 @@ class AgentEngine:
 
     def _repeated_click(self, turn: Turn | None, action: Action) -> bool:
         """A changing video or cursor elsewhere is not evidence of a changed target."""
-        if (not self.settings.loop_guard or turn is None or self._last_click is None
+        if (not self.settings.active_loop_guard or turn is None or self._last_click is None
                 or action.type not in CLICKS):
             return False
         previous, click = self._last_click
@@ -2813,7 +2825,7 @@ class AgentEngine:
                 and previous.same_pointer_target(action, turn.context.screen))
 
     def _blocked_repeat_after_unchanged(self, session: SessionInfo, action: Action) -> bool:
-        if not self.settings.loop_guard or self.runtime.mode != "real":
+        if not self.settings.active_loop_guard or self.runtime.mode != "real":
             return False
         if self._last_screen_changed is not False:
             return False
@@ -3832,7 +3844,7 @@ class AgentEngine:
 
         # ---- Safety review ------------------------------------------------
         marker = None
-        if self.settings.loop_guard and session.scope.read_only and action.type == "annotate":
+        if self.settings.active_loop_guard and session.scope.read_only and action.type == "annotate":
             surface = (turn.window_id, turn.window, turn.context.screen_size) if turn else (self.runtime.size,)
             marker = GuideMarker.from_action(action, surface)
             if any(previous.matches(marker) for previous in session.guide_markers):
@@ -3892,46 +3904,47 @@ class AgentEngine:
             active_window=active_window,
             local_point=snapshot is not None,
         )
-        if (session.spoken and self.runtime.mode == "real" and action.type in GUIDE_BLOCKED_INPUTS
-                and verdict.decision == "allow"):
-            verdict = Verdict("confirm", "native_speech",
-                              "Check the proposed input. Native audio has no independent transcript.")
-        if spoken_enter and not enter_range and verdict.decision != "block":
-            warning = "当前焦点不在已核实的记事本正文。回车可能发送或提交内容，确认按一次回车吗？"
-            prior = verdict.reason if verdict.decision == "confirm" else ""
-            verdict = Verdict("confirm", "voice_enter", " ".join(filter(None, (prior, warning))))
-        if (edit and key == "ctrl+a" and session.source == "voice" and session.scope.document_op == "replace"
-                and verdict.decision != "block"):
-            # Ask before selecting anything. A denial leaves the original caret
-            # alone. Only this exact literal can follow the pinned preparation.
-            text = json.dumps(session.scope.literal, ensure_ascii=False)
-            verdict = Verdict("confirm", "voice_replace",
-                              f"将全选当前记事本文档，替换为 {text}。请检查大小写、空格和标点，原文将被覆盖。")
-        if (voice_field and verdict.decision != "block"
-                and ((action.type == "click" and not target)
-                     or (entering and (not session.dictation_control or entry_focus.extent is None)))):
-            purpose = "Check the click position" if not entering else "Check the focused field before typing"
-            reason = (f'{purpose}. The client could not verify the field "{voice_field}". '
-                      "Reject if it contains private text or the target is uncertain.")
-            verdict = Verdict("confirm", "voice_field", " ".join(filter(None, (verdict.reason, reason))))
-        if named_click and snapshot is not None and self.runtime.mode == "real" and target is None and verdict.decision == "allow":
-            verdict = Verdict("confirm", "unverified_target",
-                              "The named control could not be verified. Check the proposed point before clicking.")
-        if disputed_point and verdict.decision == "allow":
-            verdict = Verdict("confirm", "visual_disagreement",
-                              "The locator suggested a distant point. Check the original target before clicking.")
-        if pending_control and pending_control.reconfirm and verdict.decision == "allow":
-            verdict = Verdict("confirm", "replaced_target", "The target changed. Check the new proposal separately.")
-        if (goal and goal.pattern == "SelectionItem" and action.type == "click" and self.runtime.mode == "real"
-                and (session.source == "voice" or session.spoken_selection) and required_control is None
-                and verdict.decision != "block"):
-            warning = "无法核对目标名称。请检查转写和点击位置，名称或位置有误请拒绝。"
-            prior = verdict.reason if verdict.decision == "confirm" else ""
-            verdict = Verdict("confirm", "voice_selection", " ".join(filter(None, (warning, prior))))
-        if new_document_guard is not None and verdict.decision != "block":
-            verdict = Verdict("confirm", "protected_document",
-                              "OpenSkydive settings are visible. Press Ctrl+N in the selected editor to "
-                              "request a new blank document before continuing? No text will be sent to settings.")
+        if self.settings.safety_guards_enabled:
+            if (session.spoken and self.runtime.mode == "real" and action.type in GUIDE_BLOCKED_INPUTS
+                    and verdict.decision == "allow"):
+                verdict = Verdict("confirm", "native_speech",
+                                  "Check the proposed input. Native audio has no independent transcript.")
+            if spoken_enter and not enter_range and verdict.decision != "block":
+                warning = "当前焦点不在已核实的记事本正文。回车可能发送或提交内容，确认按一次回车吗？"
+                prior = verdict.reason if verdict.decision == "confirm" else ""
+                verdict = Verdict("confirm", "voice_enter", " ".join(filter(None, (prior, warning))))
+            if (edit and key == "ctrl+a" and session.source == "voice" and session.scope.document_op == "replace"
+                    and verdict.decision != "block"):
+                # Ask before selecting anything. A denial leaves the original caret
+                # alone. Only this exact literal can follow the pinned preparation.
+                text = json.dumps(session.scope.literal, ensure_ascii=False)
+                verdict = Verdict("confirm", "voice_replace",
+                                  f"将全选当前记事本文档，替换为 {text}。请检查大小写、空格和标点，原文将被覆盖。")
+            if (voice_field and verdict.decision != "block"
+                    and ((action.type == "click" and not target)
+                         or (entering and (not session.dictation_control or entry_focus.extent is None)))):
+                purpose = "Check the click position" if not entering else "Check the focused field before typing"
+                reason = (f'{purpose}. The client could not verify the field "{voice_field}". '
+                          "Reject if it contains private text or the target is uncertain.")
+                verdict = Verdict("confirm", "voice_field", " ".join(filter(None, (verdict.reason, reason))))
+            if named_click and snapshot is not None and self.runtime.mode == "real" and target is None and verdict.decision == "allow":
+                verdict = Verdict("confirm", "unverified_target",
+                                  "The named control could not be verified. Check the proposed point before clicking.")
+            if disputed_point and verdict.decision == "allow":
+                verdict = Verdict("confirm", "visual_disagreement",
+                                  "The locator suggested a distant point. Check the original target before clicking.")
+            if pending_control and pending_control.reconfirm and verdict.decision == "allow":
+                verdict = Verdict("confirm", "replaced_target", "The target changed. Check the new proposal separately.")
+            if (goal and goal.pattern == "SelectionItem" and action.type == "click" and self.runtime.mode == "real"
+                    and (session.source == "voice" or session.spoken_selection) and required_control is None
+                    and verdict.decision != "block"):
+                warning = "无法核对目标名称。请检查转写和点击位置，名称或位置有误请拒绝。"
+                prior = verdict.reason if verdict.decision == "confirm" else ""
+                verdict = Verdict("confirm", "voice_selection", " ".join(filter(None, (warning, prior))))
+            if new_document_guard is not None and verdict.decision != "block":
+                verdict = Verdict("confirm", "protected_document",
+                                  "OpenSkydive settings are visible. Press Ctrl+N in the selected editor to "
+                                  "request a new blank document before continuing? No text will be sent to settings.")
         if flash:
             flash.metrics.update(safety=verdict.decision, safety_ms=elapsed(safety_started))
         safety_summary = {
@@ -3949,6 +3962,8 @@ class AgentEngine:
                 "decision": verdict.decision,
                 "category": verdict.category,
                 "reason": verdict.reason,
+                "policy": self.settings.policy,
+                "safety_guards_enabled": self.settings.safety_guards_enabled,
                 "tiers": trace,
             },
         )
@@ -4176,7 +4191,7 @@ class AgentEngine:
             if current_focus != pinned_focus:
                 return await refuse("entry_focus_changed", "The field or insertion point changed before input.")
         if turn is not None and action.type in GUIDE_BLOCKED_INPUTS:
-            if self.settings.takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
+            if self.settings.active_takeover_guard and self.runtime.mode == "real" and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                 return "takeover"
             if (change_reason or turn.context.screen_size != self.runtime.size
                     or not self._view_current(ctx)
@@ -4207,7 +4222,7 @@ class AgentEngine:
             if not new_document_guard():
                 return await self._protected_stop()
         elif (
-            self.settings.focus_guard
+            self.settings.active_focus_guard
             and self.runtime.mode == "real"
             and action.type in {"type", "key", "key_down"}
         ):
@@ -4286,7 +4301,7 @@ class AgentEngine:
                     else:
                         session.scope = session.scope.after_dispatch(action)
                 use_takeover_abort = (
-                    self.settings.takeover_guard
+                    self.settings.active_takeover_guard
                     and self.runtime.mode == "real"
                     and bool(getattr(self.runtime, "supports_takeover_abort", False))
                 )
@@ -4320,7 +4335,7 @@ class AgentEngine:
                                 and self._view_current(ctx)
                                 and not self.runtime.input_obscured(action)
                                 and self.runtime.size == snapshot.size
-                                and (not self.settings.takeover_guard
+                                and (not self.settings.active_takeover_guard
                                      or self._detect_mouse_takeover(self._cursor_baseline) is None))
                     result = await controls.activate(snapshot, target, allowed)
                 elif controls and window and action.type in {"type", "key"}:
@@ -4355,7 +4370,7 @@ class AgentEngine:
                                                                     action.text or ""))
                                 and (new_document_guard() if new_document_guard else not self.settings_in_front())
                                 and (pinned_focus is None or controls.same_focus(window, pinned_focus))
-                                and (not self.settings.takeover_guard
+                                and (not self.settings.active_takeover_guard
                                      or self._detect_mouse_takeover(self._cursor_baseline) is None))
 
                     typing_range = local_edit.before if local_edit else edit
@@ -4428,7 +4443,7 @@ class AgentEngine:
         if (
             not is_mouse_takeover
             and result.ok
-            and self.settings.takeover_guard
+            and self.settings.active_takeover_guard
             and self.runtime.mode == "real"
             and action.type in {"click", "double_click", "right_click", "move", "drag", "scroll"}
         ):
@@ -4768,7 +4783,7 @@ class AgentEngine:
                 or session.scope.review_only or session.scope.read_only or session.corrections
                 or self.settings.policy == "guide" or self.settings.vision_only or not self.settings.grounding_anchor
                 or (self._gateway_turns and self._gateway_turns.mode != "step")
-                or extra_protected(title, self.settings.focus_guard_windows)):
+                or (self.settings.safety_guards_enabled and extra_protected(title, self.settings.focus_guard_windows))):
             return await self._protected_stop()
         revision = session.revision
         size = self.runtime.size
@@ -4779,7 +4794,7 @@ class AgentEngine:
         def interrupted() -> bool:
             return (self._cancel.is_set() or revision != session.revision or self.runtime.size != size
                     or controls.foreground() != window
-                    or (self.settings.takeover_guard and self._detect_mouse_takeover(self._cursor_baseline) is not None))
+                    or (self.settings.active_takeover_guard and self._detect_mouse_takeover(self._cursor_baseline) is not None))
 
         def same_target() -> bool:
             return (not interrupted() and self._safe_foreground_window_title() == title
@@ -4825,7 +4840,7 @@ class AgentEngine:
 
         def interrupted() -> bool:
             nonlocal takeover
-            takeover = self.settings.takeover_guard and self._detect_mouse_takeover(self._cursor_baseline) is not None
+            takeover = self.settings.active_takeover_guard and self._detect_mouse_takeover(self._cursor_baseline) is not None
             return self._interrupted(session) or takeover
 
         destination = await wait_for_editor(
@@ -5017,6 +5032,15 @@ class AgentEngine:
         return await self._wait_for_confirmation(session, confirm_payload)
 
     async def _wait_for_confirmation(self, session: SessionInfo, confirm_payload: dict[str, Any]) -> bool | str | None:
+        if not self.settings.safety_guards_enabled:
+            # Explicit unsafe opt-in: auto-approve safety confirmations without
+            # emitting a confirm_request. A dictation text review keeps the
+            # original transcript, matching an unchanged approval.
+            if self._cancel.is_set():
+                return None
+            if confirm_payload.get("category") == "voice_text":
+                return confirm_payload.get("voice_text")
+            return True
         revision = session.revision
         if not await self._release_owned_inputs() or self._cancel.is_set() or revision != session.revision:
             return None
@@ -5031,7 +5055,7 @@ class AgentEngine:
                 {"state": "waiting_confirmation", "session_id": session.id, "reason": confirm_payload["reason"]},
             )
             if not self._confirm_future.done():
-                if (self.settings.takeover_guard and self.runtime.mode == "real"
+                if (self.settings.active_takeover_guard and self.runtime.mode == "real"
                         and self._detect_mouse_takeover(self._cursor_baseline) is None):
                     self._confirmation_presses = self.runtime.pointer_press_count()
                 self._pending_confirm_payload = confirm_payload
@@ -5107,7 +5131,7 @@ class AgentEngine:
             return ""
 
     def _watch_mouse(self) -> bool:
-        return self.settings.takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is not None
+        return self.settings.active_takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is not None
 
     def _detect_mouse_takeover(
         self,

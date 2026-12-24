@@ -5,6 +5,9 @@ action (``confirm``/``block``) and a reasoning monitor is available, tier 2 asks
 a text model to assess the action in task context and may escalate the decision
 (never relax it). Mirrors the two-tier probe -> reasoning-monitor design
 described in OpenAI's Skydive system-card appendix.
+
+The explicit unsafe ``policy="off"`` opt-in bypasses both tiers: tier 1 allows
+everything and tier 2 is never called.
 """
 
 from __future__ import annotations
@@ -33,7 +36,8 @@ class TwoTierSafety:
     def __init__(self, policy: SafetyPolicy, *, monitor_provider: Any = None, mode: str = "auto", timeout: float = 8.0) -> None:
         self.policy = policy
         self.monitor_provider = monitor_provider
-        self.mode = mode
+        disabled = getattr(policy, "disabled", False) or getattr(policy, "policy", "") == "off"
+        self.mode = "off" if disabled else mode
         self.timeout = timeout
 
     async def assess(
@@ -58,6 +62,9 @@ class TwoTierSafety:
                 "latency_ms": round((time.perf_counter() - started) * 1000, 2),
             }
         ]
+        if getattr(self.policy, "disabled", False) or getattr(self.policy, "policy", "") == "off":
+            # Explicit unsafe opt-in: never escalate to or call the monitor.
+            return tier1, trace
         final = tier1
         should_escalate = (
             self.mode == "auto"

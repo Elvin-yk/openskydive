@@ -59,14 +59,22 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
           <option value="strict">严格 · 更多操作需确认</option>
           <option value="balanced">平衡 · 敏感操作需确认</option>
           <option value="permissive">宽松 · 保留必要检查</option>
+          <option value="off">关闭所有安全防护 · 不安全</option>
         </select>
       </label>
+      {d.policy === "off" && <p className="safety-warning" role="alert">
+        <strong>警告：不安全模式。</strong>将关闭安全确认与拦截（包括灾难性命令）、二级推理复核、鼠标接管暂停、
+        焦点窗口保护和循环防护。代理会直接执行桌面操作，可能造成不可逆数据损坏或泄露敏感信息。
+        仅在明确授权的受控环境中使用；其他策略保持为默认安全配置。
+      </p>}
       <Toggle label="纯视觉，只使用屏幕画面" checked={d.visionOnly} change={visionOnly => update({ visionOnly })} />
       {d.visionOnly ? <p>纯视觉已停用 L0 快捷指令和控件辅助。关闭「纯视觉」后可分别设置。</p> : <>
         <Toggle label="在本机用控件辅助定位和核验" checked={d.anchor} change={anchor => update({ anchor })} />
         <WindowsControls saved={saved} draft={d} update={update} />
         <Toggle label={shortcutLabel} checked={d.localFast} change={localFast => update({ localFast })} />
-        <p>单独说「打开浏览器」可走 L0。指定任务栏图标或要求继续搜索时交给模型。快捷指令同样经过安全检查。</p>
+        <p>{d.policy === "off"
+          ? "单独说「打开浏览器」可走 L0。指定任务栏图标或要求继续搜索时交给模型。安全防护已关闭，快捷指令不再经过安全确认。"
+          : "单独说「打开浏览器」可走 L0。指定任务栏图标或要求继续搜索时交给模型。快捷指令同样经过安全检查。"}</p>
         {d.localFast && d.policy !== "guide" && typeof saved.local_macros === "boolean" && <>
           <Toggle label="本地组合操作 · 编辑器输入与编辑" checked={d.localMacros}
             change={localMacros => update({ localMacros })} />

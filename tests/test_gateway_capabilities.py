@@ -1,0 +1,205 @@
+"""Focused client compatibility tests for gateway capability advertisement."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import aiohttp
+import pytest
+from aiohttp.test_utils import TestServer
+
+from openskydive.actions import Action
+from openskydive.client.gateway_client import GatewayClient
+from openskydive.gateway import create_gateway_app
+from openskydive.gateway.adapters import (
+    AdapterCapabilities,
+    AdapterEvent,
+    AdapterRegistry,
+    AdapterSession,
+    InferenceAdapter,
+    StepProviderAdapter,
+    model_action_to_wire,
+)
+from openskydive.gateway.deepseek_realtime import _coerce_norm1000_dict
+from openskydive.gateway.holo_visual import HoloVllmAdapter
+from openskydive.gateway.local_realtime import LocalVllmRealtimeAdapter
+from openskydive.gateway.qwen_stream import QwenStreamAdapter
+from openskydive.gateway.sglang_realtime import SGLangRealtimeAdapter
+from openskydive.gateway.tlive_omni import TLiveOmniAdapter
+from openskydive.protocol import GATEWAY_SUBPROTOCOL, ProtocolError
+from openskydive.protocol.actions_v3 import CANONICAL_ACTION_TYPES
+from openskydive.protocol.gateway_v1 import build_hello, build_welcome
+from openskydive.protocol.actions_v2 import CANONICAL_ACTION_TYPES as V1_ACTION_TYPES
+from openskydive.providers.mock import MockProvider
+
+
+def test_gateway_builders_advertise_only_requested_canonical_actions():
+    assert build_welcome("c")["capabilities"]["actions"] == list(CANONICAL_ACTION_TYPES)
+    assert build_hello()["capabilities"]["actions"] == list(CANONICAL_ACTION_TYPES)
+
+    welcome = build_welcome("c", actions=["ink", "click", "unknown"])["capabilities"]
+    assert welcome["actions"] == ["click", "ink"]
+    assert welcome["action_schema"] == "openskydive.actions.v3"
+
+    hello = build_hello(actions=["type", "click", "unknown"])["capabilities"]
+    assert hello["actions"] == ["click", "type"]
+
+
+def test_adapter_capabilities_advertise_only_implemented_action_types():
+    holo = HoloVllmAdapter("http://127.0.0.1:8000/v1", "holo")
+    assert set(holo.capabilities().actions) == {"click", "type", "key", "annotate", "ask", "done"}
+
+    qwen = QwenStreamAdapter("test", allowed_actions="left,Down,Click,Type")
+    qwen_actions = set(qwen.capabilities().actions)
+    assert qwen_actions == {"click", "type", "key", "wait", "done", "ask"}
+    assert "ink" not in qwen_actions and "scroll" not in qwen_actions
+
+    sglang = SGLangRealtimeAdapter(format="compact")
+    assert sglang.capabilities().actions == V1_ACTION_TYPES
+    assert "ink" not in sglang.capabilities().actions
+
+    local = LocalVllmRealtimeAdapter(format="compact")
+    assert local.capabilities().actions == V1_ACTION_TYPES
+
+    tlive = TLiveOmniAdapter(model_id="dummy-local-model", checkpoint_dir=None, load_in_4bit=False)
+    assert tlive.capabilities().actions == CANONICAL_ACTION_TYPES
+
+
+def test_registry_supported_actions_is_the_union_of_adapter_subsets():
+    registry = AdapterRegistry()
+    registry.register(HoloVllmAdapter("http://127.0.0.1:8000/v1", "holo"))
+    registry.register(QwenStreamAdapter("test", allowed_actions="Left,Click,Type"))
+    assert registry.supported_actions() == [
+        name for name in CANONICAL_ACTION_TYPES
+        if name in {"click", "type", "key", "wait", "annotate", "ask", "done"}
+    ]
+
+
+def test_model_action_to_wire_canonicalizes_key_down_up_aliases():
+    assert model_action_to_wire(Action(type="key_down", keys="win"), 1280, 800, normalized=True) == {
+        "type": "key_down", "keys": "meta",
+    }
+    assert model_action_to_wire(Action(type="key_up", keys="return"), 1280, 800, normalized=True) == {
+        "type": "key_up", "keys": "enter",
+    }
+    assert model_action_to_wire(Action(type="key_up"), 1280, 800, normalized=True) == {"type": "key_up"}
+
+
+def test_deepseek_coercion_canonicalizes_key_down_up_aliases():
+    assert _coerce_norm1000_dict({"type": "key_down", "keys": "win"}) == {
+        "type": "key_down", "keys": "meta",
+    }
+    assert _coerce_norm1000_dict({"type": "key_up", "keys": "return"}) == {
+        "type": "key_up", "keys": "enter",
+    }
+
+
+class _LimitedAdapter(StepProviderAdapter):
+    def capabilities(self):
+        caps = super().capabilities()
+        caps.actions = ("click", "done")
+        return caps
+
+
+def test_gateway_negotiation_intersects_adapter_and_client_actions():
+    async def scenario():
+        registry = AdapterRegistry()
+        registry.register(_LimitedAdapter(route="limited", provider_factory=MockProvider))
+        app = create_gateway_app(registry=registry)
+        async with TestServer(app) as server:
+            ws_url = str(server.make_url("/gateway/v1/ws")).replace("http://", "ws://")
+            client = GatewayClient(ws_url, supported_action_types=["click", "type", "done", "ink"])
+            welcome = await client.connect()
+            assert welcome["capabilities"]["actions"] == ["click", "done"]
+            created = await client.create_session(task="Click once")
+            assert created["capabilities"]["actions"] == ["click", "done"]
+            await client.close_session()
+            await client.close()
+
+            incompatible = GatewayClient(ws_url, supported_action_types=["ink"])
+            await incompatible.connect()
+            try:
+                with pytest.raises(ProtocolError) as failure:
+                    await incompatible.create_session(task="Draw")
+                assert failure.value.code == "unsupported_capability"
+            finally:
+                await incompatible.close()
+
+            async with aiohttp.ClientSession() as http:
+                async with http.ws_connect(ws_url, protocols=(GATEWAY_SUBPROTOCOL,)) as ws:
+                    await ws.send_str(json.dumps({
+                        "type": "hello",
+                        "v": 1,
+                        "capabilities": {"actions": ["teleport"]},
+                    }))
+                    message = await ws.receive_json(timeout=5)
+                    assert message["type"] == "error"
+                    assert message["error"]["code"] == "unsupported_capability"
+
+    asyncio.run(scenario())
+
+
+class _OutOfScopeSession(AdapterSession):
+    async def push_frame(self, frame):
+        return None
+
+    async def push_audio(self, pcm16):
+        return None
+
+    async def infer(self, req):
+        yield AdapterEvent("action", {"action": {"type": "type", "text": "hidden"}})
+        yield AdapterEvent("turn_completed", {"finish_reason": "actions", "action_count": 1})
+
+    async def cancel(self, turn_id):
+        return None
+
+    async def close(self):
+        return None
+
+
+class _OutOfScopeAdapter(InferenceAdapter):
+    route = "out-of-scope"
+    profiles = ("auto",)
+
+    def capabilities(self) -> AdapterCapabilities:
+        return AdapterCapabilities(modes=("step",), actions=("click", "done"))
+
+    async def open(self, cfg) -> AdapterSession:
+        return _OutOfScopeSession()
+
+
+def test_gateway_rejects_action_outside_negotiated_actions():
+    from PIL import Image
+
+    async def scenario():
+        registry = AdapterRegistry()
+        registry.register(_OutOfScopeAdapter())
+        app = create_gateway_app(registry=registry)
+        async with TestServer(app) as server:
+            ws_url = str(server.make_url("/gateway/v1/ws")).replace("http://", "ws://")
+            client = GatewayClient(ws_url, supported_action_types=["click"])
+            welcome = await client.connect()
+            assert welcome["capabilities"]["actions"] == ["click", "done"]
+            created = await client.create_session(task="Click once")
+            assert created["capabilities"]["actions"] == ["click"]
+            try:
+                image = Image.new("RGB", (320, 240))
+                obs_seq, _, _ = await client.send_frame(
+                    image, screen_size=image.size, capture_ts_ms=1,
+                )
+                await client.request_turn(obs_seq=obs_seq, step=1)
+                events = []
+                while True:
+                    event = await client.next_event(timeout=5)
+                    assert event is not None
+                    events.append(event)
+                    if event["type"] in {"turn.failed", "turn.completed"}:
+                        break
+                assert events[-1]["type"] == "turn.failed"
+                assert events[-1]["error"]["code"] == "unsupported_action"
+                assert not any(e["type"] == "action" for e in events)
+            finally:
+                await client.close()
+
+    asyncio.run(scenario())

@@ -90,6 +90,8 @@ export interface DaemonStatus {
   first_proposal?: string;
   ownership?: "agent" | "user";
   gateway_mode: boolean;
+  policy?: SafetyPolicy;
+  safety_guards_enabled?: boolean;
   gateway_url: string;
   route: string | null;
   recording: boolean;
@@ -100,6 +102,8 @@ export interface DaemonStatus {
   budget_tokens: number;
   confirmation: ConfirmRequest | null;
 }
+
+export type SafetyPolicy = "strict" | "balanced" | "permissive" | "guide" | "off";
 
 export type VoiceInput = "auto" | "off" | "shared" | "whisper" | "gateway" | "clip" | "stream" | "native";
 export type VoiceRoute = Exclude<VoiceInput, "auto"> | "native" | "unavailable";
@@ -167,7 +171,8 @@ export interface ClientSettings {
   vision_only?: boolean;
   local_fast_commands?: boolean;
   local_macros?: boolean;
-  policy: "strict" | "balanced" | "permissive" | "guide";
+  safety_guards_enabled?: boolean;
+  policy: SafetyPolicy;
   auto_overlay: boolean;
   record_trajectory: boolean;
   recording_active?: boolean;
@@ -189,6 +194,23 @@ export interface ProviderTestResult {
   url?: string;
 }
 
+export interface GatewayCapabilities {
+  continuous?: string;
+  live_vision?: boolean;
+  incremental_audio?: boolean;
+  audio?: boolean;
+  coordinate_space?: string;
+  action_schema?: string;
+  actions?: string[];
+  max_actions?: number;
+  confidence?: boolean;
+  modes?: string[];
+  temporal_frames?: number;
+  streaming_actions?: boolean;
+  max_frame_width?: number;
+  [key: string]: unknown;
+}
+
 export interface GatewayTestResult {
   ok: boolean;
   latency_ms: number;
@@ -198,7 +220,7 @@ export interface GatewayTestResult {
   version?: string;
   modes: string[];
   active_sessions?: number;
-  capabilities?: { continuous?: string; live_vision?: boolean; incremental_audio?: boolean };
+  capabilities?: GatewayCapabilities;
   code?: string;
   error?: string;
 }
@@ -231,7 +253,7 @@ export interface NormCoords {
 export interface AutoOverlayEvent {
   step: number;
   action_type: string;
-  shape: "circle" | "arrow" | "rect" | "highlight" | "text";
+  shape: "circle" | "arrow" | "rect" | "highlight" | "text" | "line" | "arc" | "polyline" | "label" | "platter";
   x: number;
   y: number;
   from_x?: number | null;

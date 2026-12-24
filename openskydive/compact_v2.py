@@ -15,6 +15,8 @@ import re
 from typing import Any
 
 from .actions import Action, ActionError, ParsedPlan, normalize_action
+from .protocol.actions_v2 import canonicalize_key_chord
+from .protocol.errors import ProtocolError
 
 _COMMAND_ALIASES = {
     "open_app": "open_app",
@@ -113,6 +115,11 @@ def _unescape_text(text: str) -> str:
     return re.sub(r"\\([\\n])", lambda m: "\n" if m[1] == "n" else "\\", text)
 
 
+def _unescape_type_text(text: str) -> str:
+    """Undo type-text escapes, including ``\\=`` used to disambiguate options."""
+    return re.sub(r"\\([\\n=])", lambda m: "\n" if m[1] == "n" else m[1], text)
+
+
 def _parse_int(tok: str) -> int:
     try:
         return int(round(float(tok)))
@@ -174,6 +181,14 @@ def _key_chord_and_options(tokens: list[str]) -> tuple[str, dict[str, str]]:
     return raw, opts
 
 
+def _canonical_keys(keys: str) -> str:
+    """Canonicalize model-spelled key aliases at the compact v2 boundary."""
+    try:
+        return canonicalize_key_chord(keys)
+    except ProtocolError as exc:
+        raise ActionError(str(exc)) from exc
+
+
 def _split_options(tokens: list[str]) -> tuple[dict[str, str], list[str]]:
     opts: dict[str, str] = {}
     rest: list[str] = []
@@ -196,6 +211,66 @@ def _leading_options(tokens: list[str]) -> tuple[dict[str, str], list[str]]:
         opts[key] = val
         idx += 1
     return opts, tokens[idx:]
+
+
+_TYPE_OPTION_KEYS = frozenset({"text", "mode", "interval_ms"})
+
+
+def _split_type_options(remainder: str) -> tuple[dict[str, str], str]:
+    """Split recognized leading ``type`` options from literal type text.
+
+    Only ``text=``, ``mode=`` and ``interval_ms=`` are options.  Any other
+    ``key=value`` token (for example ``S3_FILE_URL=``, ``E=m`` or ``y=``) is
+    literal text, and the remaining text is returned without whitespace
+    normalization so leading/trailing/internal spaces survive exactly.
+    """
+    opts: dict[str, str] = {}
+    n = len(remainder)
+    pos = 0
+    text_start = 0
+    seen_option = False
+    while True:
+        j = pos
+        while j < n and remainder[j] in " \t":
+            j += 1
+        if j >= n:
+            break
+        k = j
+        while k < n and remainder[k] not in " \t":
+            k += 1
+        token = remainder[j:k]
+        key, sep, value = token.partition("=")
+        if not sep or key not in _TYPE_OPTION_KEYS:
+            break
+        opts[key] = value
+        seen_option = True
+        # Consume exactly one separator character after an option; any extra
+        # whitespace belongs to the literal text (or separates another option).
+        text_start = k + 1 if k < n and remainder[k] in " \t" else k
+        pos = text_start
+    if not seen_option:
+        return opts, remainder
+    return opts, remainder[text_start:]
+
+
+def _escape_type_text(text: Any) -> str:
+    """Escape literal type text and disambiguate option/confidence tokens."""
+    encoded = _escape_text(text)
+    # If the literal text starts with a token that looks like a recognized
+    # ``type`` option, escape its '=' so the parser keeps it as text.
+    match = re.match(r"([ \t]*)(\S+)", encoded)
+    if match:
+        token = match.group(2)
+        key, sep, _ = token.partition("=")
+        if sep and key in _TYPE_OPTION_KEYS:
+            eq = match.start(2) + len(key)
+            encoded = encoded[:eq] + "\\" + encoded[eq:]
+    # A trailing ``conf=...`` token would otherwise be read as a confidence suffix.
+    conf = re.search(r"(^|\s)conf=[^\s]*(\s*)$", encoded)
+    if conf:
+        eq = conf.start() + len(conf.group(1)) + len("conf")
+        encoded = encoded[:eq] + "\\" + encoded[eq:]
+    return encoded
 
 
 def _parse_point_token(tok: str) -> list[int] | None:
@@ -246,25 +321,30 @@ def _apply_common_options(data: dict[str, Any], opts: dict[str, str]) -> None:
 def _parse_command_line(raw: str, width: int | None, height: int | None) -> Action | None:
     if not raw:
         return None
-    low = raw.lower()
+    line = raw.lstrip()
+    if not line:
+        return None
+    low = line.lower()
     if low.startswith(("#", "think:", "thought:", "//")):
         return None
     if low.startswith("```"):
         return None
-    if raw.startswith("{"):
+    if line.startswith("{"):
         from .actions import parse_plans
 
-        plans = parse_plans(raw, width, height)
+        plans = parse_plans(line.strip(), width, height)
         if not plans:
             raise ActionError("empty JSON action")
         return plans[0].action
-    parts = raw.split(None, 1)
-    head_raw = parts[0]
+    head_match = re.match(r"(\S+)(.*)", line, re.S)
+    assert head_match is not None
+    head_raw = head_match.group(1)
+    after_head = head_match.group(2)
     head = head_raw.lower().rstrip(":")
     cmd = _COMMAND_ALIASES.get(head)
     if cmd is None:
         raise ActionError(f"unknown compact command {head_raw!r}")
-    rest = parts[1].strip() if len(parts) > 1 else ""
+    rest = after_head.strip()
     tokens = rest.split()
 
     if cmd == "open_app":
@@ -386,14 +466,15 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         return normalize_action(data, width, height)
 
     if cmd == "type":
-        opts, remainder = _leading_options(tokens)
+        # One whitespace character after the command separates it from the text;
+        # everything else (including leading/trailing spaces and arbitrary
+        # key=value tokens) is part of the literal text.
+        remainder = after_head[1:] if after_head[:1].isspace() else after_head
+        opts, raw_text = _split_type_options(remainder)
         if "text" in opts:
             text = opts["text"]
-        elif not opts:
-            # Preserve literal text including leading whitespace after the command.
-            text = _unescape_text(rest)
         else:
-            text = _unescape_text(" ".join(remainder))
+            text = _unescape_type_text(raw_text)
         data = {"type": "type", "text": text}
         if "mode" in opts:
             data["mode"] = opts["mode"]
@@ -407,7 +488,7 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         keys, opts = _key_chord_and_options(tokens)
         if not keys:
             raise ActionError("key requires KEYS")
-        data = {"type": "key", "keys": keys}
+        data = {"type": "key", "keys": _canonical_keys(keys)}
         if "hold_ms" in opts:
             data["hold_ms"] = _parse_int(opts["hold_ms"])
         return normalize_action(data, width, height)
@@ -418,11 +499,13 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         keys, _ = _key_chord_and_options(tokens)
         if not keys:
             raise ActionError("key_down requires KEYS")
-        return normalize_action({"type": "key_down", "keys": keys}, width, height)
+        return normalize_action({"type": "key_down", "keys": _canonical_keys(keys)}, width, height)
 
     if cmd == "key_up":
         keys, _ = _key_chord_and_options(tokens) if tokens else ("", {})
-        return normalize_action({"type": "key_up", "keys": keys or None}, width, height)
+        return normalize_action(
+            {"type": "key_up", "keys": _canonical_keys(keys) if keys else None}, width, height
+        )
 
     if cmd in {"wait", "sleep"}:
         if not tokens:
@@ -760,7 +843,8 @@ _CONF_TOKEN_RE = re.compile(r"(?:^|\s)conf=([^\s]+)\s*$")
 
 
 def _split_confidence(raw: str) -> tuple[str, float | None]:
-    text = raw.strip()
+    # Strip only leading indentation; trailing whitespace may be literal type text.
+    text = raw.lstrip()
     match = _CONF_TOKEN_RE.search(text)
     if not match:
         return text, None
@@ -768,35 +852,87 @@ def _split_confidence(raw: str) -> tuple[str, float | None]:
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", token):
         raise ActionError(f"invalid confidence suffix conf={token!r}")
     value = _valid_confidence(float(token))
-    return text[: match.start()].rstrip(), value
+    return text[: match.start()], value
+
+
+def _compact_lines(text: str) -> list[str]:
+    """Split compact output into lines while preserving literal trailing spaces."""
+    lines = text.splitlines()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    had_fence = False
+    if lines:
+        first = lines[0].lstrip()
+        if first.startswith("```"):
+            had_fence = True
+            match = re.match(r"```[A-Za-z0-9_-]*[ \t]*", first)
+            rest = first[match.end():] if match else ""
+            if rest.strip():
+                lines[0] = rest
+            elif len(lines) > 1:
+                lines.pop(0)
+            else:
+                lines[0] = rest
+        if had_fence:
+            last = lines[-1].rstrip()
+            if last.endswith("```"):
+                lines[-1] = last[:-3].rstrip()
+    return [line for line in lines if line.strip()]
+
+
+def _is_ignored_compact_line(line: str) -> bool:
+    """Return True for comment/thought/fence lines that never carry commands."""
+    low = line.strip().lower()
+    return not low or low.startswith(("#", "think:", "thought:", "//", "```"))
+
+
+def _leading_compact_thought(lines: list[str]) -> str:
+    """Return the optional leading ``think:``/``thought:`` line text."""
+    for line in lines:
+        current = line.strip()
+        if not current:
+            continue
+        low = current.lower()
+        if low.startswith(("#", "//", "```")):
+            continue
+        if low.startswith(("think:", "thought:")):
+            return current.split(":", 1)[1].strip()
+        return ""
+    return ""
 
 
 def parse_compact_plans_v2(text: str, width: int | None = 1280, height: int | None = 800) -> list[ParsedPlan]:
-    """Parse compact v2 output; one response-level ``conf=`` may trail the final line.
+    """Parse compact v2 output; one response-level ``conf=`` may trail the final command line.
 
-    Unlike the tolerant v1 parser, any malformed non-comment line rejects the whole
-    response (fail closed).
+    Think/comment lines are free text and never carry the response confidence
+    suffix.  Unlike the tolerant v1 parser, any malformed non-comment line
+    rejects the whole response (fail closed).
     """
     if not isinstance(text, str) or not text.strip():
         raise ActionError("empty compact output")
-    stripped = text.strip()
-    if stripped.startswith("```"):
-        stripped = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", stripped)
-        stripped = re.sub(r"\s*```$", "", stripped)
-    lines = [line for line in stripped.splitlines() if line.strip()]
+    lines = _compact_lines(text)
+    thought = _leading_compact_thought(lines)
+    command_indices = [
+        idx for idx, line in enumerate(lines) if not _is_ignored_compact_line(line)
+    ]
+    last_command_idx = command_indices[-1] if command_indices else -1
     plans: list[ParsedPlan] = []
     response_confidence: float | None = None
     for idx, line in enumerate(lines):
+        if _is_ignored_compact_line(line):
+            continue
         raw, confidence = _split_confidence(line)
         if confidence is not None:
             if response_confidence is not None:
                 raise ActionError("only one response-level confidence is allowed per inference")
-            if idx != len(lines) - 1:
+            if idx != last_command_idx:
                 raise ActionError("confidence suffix is only allowed on the final command line")
             response_confidence = confidence
         action = _parse_command_line(raw, width, height)
         if action is not None:
-            plans.append(ParsedPlan(action=action))
+            plans.append(ParsedPlan(action=action, thought=thought if not plans else ""))
     if not plans:
         raise ActionError("could not parse compact action: no command found")
     if response_confidence is not None:
@@ -899,12 +1035,13 @@ def encode_action_compact_v2(action: dict[str, Any]) -> str:
 
     if t == "type":
         mode = action.get("mode")
+        encoded_text = _escape_type_text(action.get("text") or "")
         if mode == "keystrokes":
             line = "type mode=keystrokes"
             if action.get("interval_ms") is not None:
                 line += f" interval_ms={int(action['interval_ms'])}"
-            return line + f" {_escape_text(action.get('text') or '')}"
-        return f"type {_escape_text(action.get('text') or '')}"
+            return line + f" {encoded_text}"
+        return f"type {encoded_text}"
 
     if t == "key":
         line = f"key {_one_line(action.get('keys') or '')}".rstrip()

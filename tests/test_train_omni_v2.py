@@ -114,6 +114,56 @@ def _make_record(
     return record
 
 
+def _make_general_qa_record(
+    tmp_path,
+    *,
+    rid="replay-general-1",
+    prompt="What is on the screen?",
+    answer="A settings dialog.",
+    color=(12, 34, 56),
+    bucket="general_vqa_knowledge",
+    license="Apache-2.0",
+    attribution="Fixture replay attribution.",
+):
+    import hashlib
+
+    from PIL import Image
+
+    img = tmp_path / f"{rid}.png"
+    Image.new("RGB", (8, 8), color).save(img)
+    sha = hashlib.sha256(img.read_bytes()).hexdigest()
+    return {
+        "id": rid,
+        "record_type": "general_qa",
+        "schema_view": "openskydive.replay_qa.v1",
+        "replay_bucket": bucket,
+        "source_dataset": "fixture_replay",
+        "license": license,
+        "attribution": attribution,
+        "prompt": prompt,
+        "answer": answer,
+        "task": prompt,
+        "image": img.name,
+        "image_sha256": sha,
+        "screen_size": [8, 8],
+        "target_kind": "general_qa",
+        "confidence": None,
+        "rlcd_negatives": [],
+        "meta": {
+            "schema_view": "openskydive.replay_qa.v1",
+            "record_type": "general_qa",
+            "replay_bucket": bucket,
+            "license": license,
+            "attribution": attribution,
+            "source_dataset": "fixture_replay",
+            "image_sha256": sha,
+            "not_action_target": True,
+            "is_replay": True,
+            "answer_tokens_est": 5,
+        },
+    }
+
+
 @pytest.fixture
 def fixture_data(tmp_path):
     from PIL import Image
@@ -436,6 +486,7 @@ def test_target_helpers_prompt_and_encode_roundtrip(fixture_data):
         assert "one pen stroke as ink_down, append, then ink_up" in ink
     compact_prompt = trainer.build_prompt_text(single, output_format="compact")
     assert "compact command lines" in compact_prompt
+    assert "think:" in compact_prompt
     assert "Do not include conf=." in compact_prompt
 
     # Fresh action_tokens mock bundle: extension, prefix masking, target roundtrip.
@@ -491,6 +542,57 @@ def test_target_helpers_prompt_and_encode_roundtrip(fixture_data):
     )
     include_ids = include_enc["labels"][0][include_enc["labels"][0] != -100].tolist()
     assert "conf=80" in compact_bundle.tokenizer.decode(include_ids, skip_special_tokens=True)
+
+
+def test_compact_thought_target_is_supervised_and_roundtrips(fixture_data):
+    torch = pytest.importorskip("torch")
+    single, _chunk, derived = fixture_data["rows"]
+    thought = "State: ready. Feedback: none. Intent: click OK. Next: click 322 634."
+    rec = dict(single)
+    rec["compact_v2"] = f"think: {thought}\nclick 322 634 conf=80"
+    rec["thought"] = thought
+    rec["target"] = dict(single["target"])
+
+    compact_text = trainer.target_compact_text(rec)
+    assert compact_text == f"think: {thought}\nclick 322 634"
+    assert trainer.target_compact_text(rec, include_thought_text=False) == "click 322 634"
+    with_conf = trainer.target_compact_text(rec, include_confidence_text=True)
+    assert with_conf == f"think: {thought}\nclick 322 634 conf=80"
+
+    # Thought lines survive conf stripping, including literal conf= text.
+    tricky = dict(single)
+    tricky["compact_v2"] = "think: keep conf=80 in thought\nclick 322 634"
+    assert trainer.target_compact_text(tricky) == "think: keep conf=80 in thought\nclick 322 634"
+
+    # Explicit target-level thought is prepended when raw compact text has none.
+    derived_thought = dict(derived)
+    derived_thought["target"] = dict(
+        derived["target"], thought="State: derived target thought."
+    )
+    assert (
+        trainer.target_compact_text(derived_thought)
+        == "think: State: derived target thought.\nclick 400 500"
+    )
+
+    # Compact mock bundle supervises the think tokens and roundtrips parser thought/actions.
+    bundle = trainer.load_v2_bundle(
+        "mock-tiny", output_format="compact", device="cpu", dtype="fp32"
+    )
+    enc = bundle.encode_record(
+        rec,
+        image_root=fixture_data["dir"],
+        add_generation_prompt=True,
+        include_target=True,
+    )
+    sup_ids = enc["labels"][0][enc["labels"][0] != -100].tolist()
+    decoded = bundle.tokenizer.decode(sup_ids, skip_special_tokens=True)
+    assert decoded == f"think: {thought}\nclick 322 634"
+    parsed = trainer.parse_generated_text(decoded, bundle.tokenizer, "compact")
+    assert parsed["parse_ok"], parsed["parse_error"]
+    assert parsed["thought"] == thought
+    assert [(a["type"], a["x"], a["y"]) for a in parsed["actions"]] == [("click", 322, 634)]
+    plans = parse_compact_plans_v2(decoded, 1001, 1001)
+    assert len(plans) == 1 and plans[0].action.type == "click"
 
 
 def test_rlcd_loss_is_differentiable_and_nonzero():
@@ -2182,3 +2284,322 @@ def test_parse_generated_text_canonicalizes_key_aliases_and_accepts_drawing_acti
     assert ink["actions"] == [
         {"type": "ink", "tool": "pen", "points": [[100, 200], [120, 220]]},
     ]
+
+
+# ---------------------------------------------------------------------------
+# General-QA replay rows (openskydive.replay_qa.v1)
+
+
+def test_general_qa_replay_prompt_target_and_losses(tmp_path):
+    torch = pytest.importorskip("torch")
+    rec = _make_general_qa_record(tmp_path)
+    assert trainer.is_general_qa(rec)
+    assert not trainer.is_general_qa(
+        {"record_type": "action", "schema_view": "openskydive.replay_qa.v1"}
+    )
+
+    prompt = rec["prompt"]
+    for fmt in ("action_tokens", "compact"):
+        text = trainer.build_prompt_text(
+            rec, output_format=fmt, include_confidence_text=True
+        )
+        assert text == prompt
+        assert "Next action" not in text
+        assert "action tokens" not in text
+        assert "compact command lines" not in text
+        assert "Do not include conf=" not in text
+        assert "<|chunk_bos|>" not in text
+    messages = trainer.build_prompt_messages(
+        rec, tmp_path, output_format="compact", image_field="image"
+    )
+    content = messages[0]["content"]
+    assert content[0]["type"] == "image"
+    assert Path(content[0]["image"]).resolve() == (tmp_path / rec["image"]).resolve()
+    assert content[1] == {"type": "text", "text": prompt}
+    messages_path = trainer.build_prompt_messages(rec, tmp_path, image_field="path")
+    assert "path" in messages_path[0]["content"][0]
+    assert "image" not in messages_path[0]["content"][0]
+
+    action_bundle = trainer.load_v2_bundle(
+        "mock-tiny", output_format="action_tokens", device="cpu", dtype="fp32"
+    )
+    compact_bundle = trainer.load_v2_bundle(
+        "mock-tiny", output_format="compact", device="cpu", dtype="fp32"
+    )
+    answer_ids = action_bundle.tokenizer.encode(
+        rec["answer"], add_special_tokens=False
+    )
+    expected_ids = answer_ids + [action_bundle.tokenizer.eos_token_id]
+    for bundle in (action_bundle, compact_bundle):
+        for fmt in ("action_tokens", "compact"):
+            ids = trainer._target_ids_for_record(
+                rec,
+                bundle.tokenizer,
+                fmt,
+                has_action_tokens=bundle.has_action_tokens,
+            )
+            assert ids == expected_ids
+            assert bundle.tokenizer.decode(ids[:-1], skip_special_tokens=True) == rec[
+                "answer"
+            ]
+    args = SimpleNamespace(output_format="compact", include_confidence_text=False)
+    est = trainer._estimate_record_tokens(rec, compact_bundle.tokenizer, args)
+    prompt_ids = compact_bundle.tokenizer.encode(prompt, add_special_tokens=False)
+    assert est == len(prompt_ids) + len(answer_ids) + 1
+    assert est > len(answer_ids) + 1
+
+    # Confidence and RLCD are masked for replay even if stray labels/negatives exist.
+    labeled = dict(rec, confidence=99.0, target_success=True)
+    labeled["meta"] = dict(rec["meta"], rollout_success=True)
+    assert trainer.confidence_target(labeled) is None
+    assert trainer.confidence_target(rec) is None
+
+    enc = action_bundle.encode_record(
+        rec, image_root=tmp_path, add_generation_prompt=True, include_target=True
+    )
+    labels = enc.pop("labels")
+    logits, _ = trainer._forward_with_hidden(
+        action_bundle.model, action_bundle.base_model, enc, want_hidden=False
+    )
+    head = trainer.ResponseConfidenceHead(8)
+    hidden = torch.zeros(1, 4, 8)
+    conf_loss, labeled_flag = trainer._confidence_loss_for_record(
+        head, hidden, labels, labeled, eos_token_id=0
+    )
+    assert labeled_flag is False
+    assert float(conf_loss.detach()) == 0.0
+    neg_rec = dict(
+        rec,
+        rlcd_negatives=[
+            {
+                "compact_v2": "click 1 2",
+                "action_tokens": _token_strings(
+                    [{"type": "click", "x": 1, "y": 2}]
+                ),
+            }
+        ],
+    )
+    rlcd_loss, neg_tokens = trainer._rlcd_loss_for_record(
+        model=action_bundle.model,
+        hook_base=action_bundle.base_model,
+        enc=enc,
+        labels=labels,
+        positive_logits=logits,
+        record=neg_rec,
+        tokenizer=action_bundle.tokenizer,
+        output_format="action_tokens",
+        margin=0.5,
+    )
+    assert float(rlcd_loss.detach()) == 0.0
+    assert neg_tokens == 0
+
+    # Replay token weights are uniform even when coord_weight > 1.
+    token_weights = trainer._TokenWeights(compact_bundle.tokenizer, "compact", 2.0)
+    shift_labels = torch.tensor([[-100, ord("5"), ord("0"), 0]])
+    default_weights = token_weights.weights_for_labels(shift_labels)
+    plain_weights = token_weights.weights_for_labels(shift_labels, plain=True)
+    assert float(default_weights[0, 2]) == pytest.approx(2.0)
+    assert torch.all(plain_weights[0, 1:] == 1.0)
+    assert float(plain_weights[0, 0]) == 0.0
+
+    # Action-format keys on a replay row fail closed.
+    polluted = dict(rec, target={"action": {"type": "click", "x": 1, "y": 2}})
+    with pytest.raises(ValueError, match="action-format"):
+        trainer.build_prompt_text(polluted)
+    with pytest.raises(ValueError, match="empty answer"):
+        trainer._target_ids_for_record(
+            dict(rec, answer="   "),
+            compact_bundle.tokenizer,
+            "action_tokens",
+            has_action_tokens=compact_bundle.has_action_tokens,
+        )
+
+
+def test_general_qa_replay_mock_bundle_encode_generate_and_eval_normalization(tmp_path):
+    torch = pytest.importorskip("torch")
+    from training.eval_omni_v2 import normalize_generate_result
+
+    rec = _make_general_qa_record(
+        tmp_path,
+        rid="replay-gen-1",
+        prompt="Describe the screenshot.",
+        answer="A dark login screen.",
+    )
+    expected_keys = {
+        "format",
+        "text",
+        "token_strings",
+        "token_ids",
+        "raw_confidence",
+        "confidence",
+        "parse_ok",
+        "parse_error",
+        "actions",
+        "thought",
+    }
+    for fmt in ("action_tokens", "compact"):
+        bundle = trainer.load_v2_bundle(
+            "mock-tiny", output_format=fmt, device="cpu", dtype="fp32"
+        )
+        prompt_enc = bundle.encode_record(
+            rec,
+            image_root=tmp_path,
+            add_generation_prompt=True,
+            include_target=False,
+        )
+        full_enc = bundle.encode_record(
+            rec,
+            image_root=tmp_path,
+            add_generation_prompt=True,
+            include_target=True,
+        )
+        plen = int(prompt_enc["input_ids"].shape[1])
+        assert torch.equal(full_enc["input_ids"][:, :plen], prompt_enc["input_ids"])
+        labels = full_enc["labels"]
+        assert torch.all(labels[:, :plen] == -100)
+        supervised_ids = labels[0][labels[0] != -100].tolist()
+        assert (
+            bundle.tokenizer.decode(supervised_ids, skip_special_tokens=True)
+            == rec["answer"]
+        )
+        assert int(full_enc["pixel_values"].shape[0]) == 1
+        decoded_prompt = bundle.tokenizer.decode(
+            prompt_enc["input_ids"][0].tolist(), skip_special_tokens=True
+        )
+        assert rec["prompt"] in decoded_prompt
+        assert "Next action" not in decoded_prompt
+
+        generated = bundle.generate(rec, image_root=tmp_path, max_new_tokens=4)
+        assert set(generated.keys()) == expected_keys
+        assert generated["format"] == fmt
+        assert generated["actions"] == []
+        assert generated["parse_ok"] is False
+        assert isinstance(generated["text"], str)
+        assert "general_qa" in generated["parse_error"]
+        normalized = normalize_generate_result(generated, output_format=fmt)
+        assert normalized["parse_ok"] is False
+        assert normalized["actions"] == []
+        assert normalized["text"] == generated["text"]
+
+
+def test_sft_mixed_general_qa_replay_and_action_mock(tmp_path, capsys):
+    torch = pytest.importorskip("torch")
+    from PIL import Image
+
+    img_action = tmp_path / "action.png"
+    Image.new("RGB", (8, 8), "white").save(img_action)
+    action = _make_record(
+        rid="mixed-action",
+        task="Click OK",
+        image=str(img_action),
+        actions=[{"type": "click", "x": 322, "y": 634}],
+        target_kind="single",
+        confidence=80.0,
+        reward=1.0,
+        compact_v2="click 322 634",
+    )
+    replay = _make_general_qa_record(
+        tmp_path,
+        rid="mixed-replay",
+        prompt="What does the button say?",
+        answer="OK",
+        color=(9, 9, 9),
+    )
+    jsonl = tmp_path / "mixed_train.jsonl"
+    jsonl.write_text(
+        "\n".join(json.dumps(r) for r in (action, replay)) + "\n", encoding="utf-8"
+    )
+    out = tmp_path / "sft-mixed-replay"
+    rc = trainer.main(
+        [
+            "--data",
+            str(jsonl),
+            "--model",
+            "mock-tiny",
+            "--output",
+            str(out),
+            "--stage",
+            "sft",
+            "--output-format",
+            "compact",
+            "--epochs",
+            "1",
+            "--max-steps",
+            "2",
+            "--grad-accum",
+            "1",
+            "--lr",
+            "1e-3",
+            "--rlcd-weight",
+            "0.5",
+            "--device",
+            "cpu",
+            "--dtype",
+            "fp32",
+            "--seed",
+            "42",
+        ]
+    )
+    assert rc == 0
+    capsys.readouterr()
+
+    steps = _read_steps(out / "train_steps.jsonl")
+    assert len(steps) == 2
+    mixed_fields = {
+        "general_qa_rows",
+        "general_qa_tokens",
+        "general_qa_loss",
+    }
+    for row in steps:
+        assert set(row.keys()) == set(trainer.REQUIRED_STEP_FIELDS) | mixed_fields
+        assert math.isfinite(row["general_qa_loss"])
+    replay_steps = [row for row in steps if row["general_qa_rows"] == 1]
+    action_steps = [row for row in steps if row["general_qa_rows"] == 0]
+    assert len(replay_steps) == 1 and len(action_steps) == 1
+    replay_step = replay_steps[0]
+    assert replay_step["general_qa_tokens"] > 0
+    assert replay_step["general_qa_loss"] > 0.0
+    assert replay_step["action_loss"] == 0.0
+    assert replay_step["conf_loss"] == 0.0
+    assert replay_step["rlcd_loss"] == 0.0
+    assert replay_step["total_loss"] == pytest.approx(
+        replay_step["general_qa_loss"], rel=1e-4, abs=1e-4
+    )
+    action_step = action_steps[0]
+    assert action_step["general_qa_tokens"] == 0
+    assert action_step["general_qa_loss"] == 0.0
+    assert action_step["action_loss"] > 0.0
+    assert action_step["conf_loss"] > 0.0
+    assert action_step["rlcd_loss"] > 0.0
+    assert action_step["total_loss"] == pytest.approx(
+        action_step["action_loss"]
+        + action_step["conf_loss"]
+        + 0.5 * action_step["rlcd_loss"],
+        rel=1e-4,
+        abs=1e-4,
+    )
+    assert _read_steps(out / "train.log") == steps
+
+    meta = json.loads((out / "model_meta.json").read_text(encoding="utf-8"))
+    assert meta["general_qa_rows_in_data"] == 1
+    assert meta["action_rows_in_data"] == 1
+    assert meta["general_qa_rows_processed"] == 1
+    assert meta["general_qa_tokens_processed"] == replay_step["general_qa_tokens"]
+    assert meta["general_qa_steps"] == 1
+    report = json.loads((out / "train_report.json").read_text(encoding="utf-8"))
+    assert report["general_qa_rows_in_data"] == 1
+    assert report["general_qa_rows_processed"] == 1
+    assert report["general_qa_steps"] == 1
+    assert any("general_qa_loss" in item for item in report["losses"])
+
+    bundle = trainer.load_v2_bundle(
+        "mock-tiny", adapter=out, output_format="compact", device="cpu", dtype="fp32"
+    )
+    enc = bundle.encode_record(
+        replay, image_root=tmp_path, add_generation_prompt=True, include_target=True
+    )
+    supervised = enc["labels"][0][enc["labels"][0] != -100].tolist()
+    assert bundle.tokenizer.decode(supervised, skip_special_tokens=True) == "OK"
+    generated = bundle.generate(replay, image_root=tmp_path, max_new_tokens=4)
+    assert generated["actions"] == []
+    assert generated["parse_ok"] is False

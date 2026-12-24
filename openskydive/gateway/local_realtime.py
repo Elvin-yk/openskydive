@@ -52,6 +52,7 @@ from ..protocol import (
     action_pixel_to_v3,
     validate_v3_action,
 )
+from ..protocol.actions_v2 import CANONICAL_ACTION_TYPES as V1_ACTION_TYPES
 from ..providers.base import USAGE_DRAIN_TIMEOUT_S, PlanContext, ProviderError, open_provider_stream
 from ..providers.compact_adapter import CompactAdapterProvider
 from ..providers.openai_compat import OpenAICompatProvider
@@ -399,6 +400,8 @@ class LocalVllmRealtimeAdapter(InferenceAdapter):
             max_fps=max(1, min(10, int(max_fps or 8))),
             max_frame_width=1280,
             modes=("step", "realtime"),
+            # Compact sessions use the frozen v1 parser; JSON can carry the full v3 schema.
+            actions=None if self.format == "json" else V1_ACTION_TYPES,
         )
 
     def capabilities(self) -> AdapterCapabilities:

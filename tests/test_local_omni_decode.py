@@ -145,3 +145,78 @@ def test_bad_model_reply_is_distinct_from_an_offline_worker(reply, expected):
             await session.close()
 
     asyncio.run(run())
+
+
+def test_compact_decode_preserves_trailing_spaces_on_type_lines():
+    seen = []
+    assert decode(["type bear \n"], 1, seen)[0] == "type bear "
+    assert seen == ["type bear "]
+
+
+def test_local_omni_streaming_preserves_type_text_and_thought_lines():
+    async def run():
+        adapter = LocalOmniAdapter(compact=True, kv_mode="prefix")
+        lines = ["thought: plan note", "type S3_FILE_URL=", "type bear ", "key win+r"]
+        raw = "\n".join(lines)
+
+        def generate(**kwargs):
+            for line in lines:
+                kwargs["on_line"](line)
+            return raw, 5, 4, 20.0
+
+        adapter._runtime.generate = generate
+        session = await adapter.open(SessionConfig(session_id="local", mode="realtime", task="Type"))
+        try:
+            frame, _ = encode_frame_message(
+                Image.new("RGB", (320, 200)), session_id="local",
+                frame_seq=1, screen_size=(320, 200),
+            )
+            packet = validate_frame_message(frame, expected_session_id="local")
+            req = TurnRequest(session_id="local", turn_id="turn", obs_seq=1, step=1, frame=packet)
+            events = [event async for event in session.infer(req)]
+            assert [e.data["text"] for e in events if e.kind == "thought"] == ["plan note"]
+            actions = [e.data["action"] for e in events if e.kind == "action"]
+            assert actions == [
+                {"type": "type", "text": "S3_FILE_URL="},
+                {"type": "type", "text": "bear "},
+                {"type": "key", "keys": "meta+r"},
+            ]
+        finally:
+            await session.close()
+
+    asyncio.run(run())
+
+
+def test_local_omni_streaming_final_confidence_and_nonfinal_failure():
+    async def run(lines):
+        adapter = LocalOmniAdapter(compact=True, kv_mode="prefix")
+        raw = "\n".join(lines)
+
+        def generate(**kwargs):
+            for line in lines:
+                kwargs["on_line"](line)
+            return raw, 5, 4, 20.0
+
+        adapter._runtime.generate = generate
+        session = await adapter.open(SessionConfig(session_id="local", mode="realtime", task="Click"))
+        try:
+            frame, _ = encode_frame_message(
+                Image.new("RGB", (320, 200)), session_id="local",
+                frame_seq=1, screen_size=(320, 200),
+            )
+            packet = validate_frame_message(frame, expected_session_id="local")
+            req = TurnRequest(session_id="local", turn_id="turn", obs_seq=1, step=1, frame=packet)
+            return [event async for event in session.infer(req)]
+        finally:
+            await session.close()
+
+    events = asyncio.run(run(["click 10 20 A", "click 30 40 B conf=82.5"]))
+    actions = [e.data for e in events if e.kind == "action"]
+    assert len(actions) == 2
+    assert actions[0]["action"]["type"] == "click"
+    assert "confidence" not in actions[0]
+    assert actions[1]["confidence"] == 82.5
+
+    events = asyncio.run(run(["click 10 20 A conf=80", "click 30 40 B"]))
+    assert [e.kind for e in events] == ["error"]
+    assert events[0].data["code"] == INVALID_ACTION

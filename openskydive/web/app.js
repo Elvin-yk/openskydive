@@ -8,6 +8,7 @@ const POLICIES = {
   balanced: "Ask before sending, deleting, paying and system-changing actions; block catastrophic commands.",
   guide: "Preview actions as annotations without controlling the desktop.",
   strict: "Ask before every click, drag, keystroke and typed action.",
+  off: "UNSAFE: all safety guards are disabled. Actions run without confirmation, blocking or review.",
 };
 
 const ACTION_GLYPHS = {

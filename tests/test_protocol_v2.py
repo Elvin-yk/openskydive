@@ -289,6 +289,13 @@ def test_v2_action_codec_chunks_and_validation():
         decode_action_v2(["<|act_click|>", "<|y_001|>", "<|y_001|>", "<|empty|>", "<|none|>", "<|none|>"])
     with pytest.raises(ActionError):
         decode_chunk_v2(["<|act_done|>"])
+    with pytest.raises(ActionError):
+        decode_chunk_v2(["<|chunk_bos|>", "<|act_sep|>", "<|chunk_eos|>"], 1280, 800)
+    done_tokens = encode_action_v2(normalize_action({"type": "done"}, 1280, 800), 1280, 800)
+    with pytest.raises(ActionError):
+        decode_chunk_v2(
+            ["<|chunk_bos|>", *done_tokens, "<|act_sep|>", "<|chunk_eos|>"], 1280, 800
+        )
     assert decode_chunk_v2(["<|chunk_bos|>", "<|chunk_eos|>"], 1280, 800) == []
 
 

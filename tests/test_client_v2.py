@@ -1071,6 +1071,40 @@ def test_parse_compact_basic_and_multiaction():
     assert fenced.actions[0]["x"] == 1 and fenced.actions[0]["y"] == 2
 
 
+def test_parse_compact_type_preserves_literal_text_and_options():
+    profile = _profile(fmt="compact", coord_space="norm1000", max_actions=8)
+    response = parse_response_v2(
+        "\n".join(
+            [
+                "type S3_FILE_URL=",
+                "type log2=",
+                "type E=m",
+                "type y=",
+                "type bear ",
+                "type  11 ",
+                "type mode=keystrokes interval_ms=20 hello there",
+                "type text=hello",
+            ]
+        ),
+        profile,
+    )
+    assert response.actions == [
+        {"type": "type", "text": "S3_FILE_URL="},
+        {"type": "type", "text": "log2="},
+        {"type": "type", "text": "E=m"},
+        {"type": "type", "text": "y="},
+        {"type": "type", "text": "bear "},
+        {"type": "type", "text": " 11 "},
+        {"type": "type", "text": "hello there", "mode": "keystrokes", "interval_ms": 20},
+        {"type": "type", "text": "hello"},
+    ]
+
+    for text in ("S3_FILE_URL=", "log2=", "E=m", "y=", "bear ", " 11 ", " The New York Times", "E=m conf=80"):
+        line = encode_action_compact_v2({"type": "type", "text": text})
+        parsed = parse_response_v2(line, profile)
+        assert parsed.actions == [{"type": "type", "text": text}]
+
+
 def test_parse_compact_coordinate_spaces():
     pixel = _profile(
         fmt="compact",
@@ -1320,3 +1354,126 @@ def test_model_output_key_aliases_are_canonicalized_before_wire_validation():
     assert parse_response_v2(["<|act_key|>", "win+r", "<|none|>"], token_profile).actions == [
         {"type": "key", "keys": "meta+r"},
     ]
+
+
+def test_model_output_key_down_up_aliases_and_legacy_aliases():
+    compact = _profile(
+        fmt="compact",
+        coord_space="norm1000",
+        supported_action_types=["key", "key_down", "key_up", "click", "wait", "done", "noop", "annotate"],
+        max_actions=3,
+    )
+    assert parse_response_v2("key_down win\nkey_up return", compact).actions == [
+        {"type": "key_down", "keys": "meta"},
+        {"type": "key_up", "keys": "enter"},
+    ]
+
+    json_profile = _profile(
+        fmt="json",
+        coord_space="norm1000",
+        supported_action_types=["key_down", "key_up"],
+    )
+    assert parse_response_v2(
+        {"actions": [
+            {"type": "key_down", "keys": "win"},
+            {"type": "key_up", "keys": "return"},
+        ]},
+        json_profile,
+    ).actions == [
+        {"type": "key_down", "keys": "meta"},
+        {"type": "key_up", "keys": "enter"},
+    ]
+
+    token_profile = _profile(
+        fmt="action_tokens",
+        coord_space="norm1000",
+        supported_action_types=["key_down", "key_up"],
+        max_actions=3,
+    )
+    encoded = encode_chunk_v2(
+        [
+            normalize_action({"type": "key_down", "keys": "win"}, 1001, 1001),
+            normalize_action({"type": "key_up", "keys": "return"}, 1001, 1001),
+        ],
+        1001,
+        1001,
+    )
+    assert parse_response_v2(encoded, token_profile).actions == [
+        {"type": "key_down", "keys": "meta"},
+        {"type": "key_up", "keys": "enter"},
+    ]
+
+    allow = negotiate_profile(
+        build_profile(coord_space="norm1000", supported_action_types=ALL_ACTION_TYPES),
+        _caps(supported_action_types=ALL_ACTION_TYPES, allow_legacy_aliases=True),
+    )
+    deny = _profile(coord_space="norm1000")
+    assert canonicalize_action_v2({"type": "press", "keys": "return"}, allow) == {
+        "type": "key", "keys": "enter",
+    }
+    assert canonicalize_action_v2({"type": "single_click", "x": 1, "y": 2}, allow) == {
+        "type": "click", "x": 1, "y": 2,
+    }
+    assert canonicalize_action_v2({"type": "sleep", "duration_ms": 10}, allow) == {
+        "type": "wait", "duration_ms": 10,
+    }
+    assert canonicalize_action_v2({"type": "finish", "text": "ok"}, allow) == {
+        "type": "done", "text": "ok",
+    }
+    assert canonicalize_action_v2({"type": "idle"}, allow) == {"type": "noop"}
+    assert canonicalize_action_v2(
+        {"type": "annotate", "shape": "rectangle", "x": 1, "y": 2, "to_x": 3, "to_y": 4},
+        allow,
+    )["shape"] == "rect"
+    assert _code(lambda: canonicalize_action_v2({"type": "press", "keys": "enter"}, deny)) == UNSUPPORTED_ACTION
+
+
+def test_parse_compact_thought_comment_confidence_and_inline_fence():
+    compact = _profile(
+        fmt="compact",
+        coord_space="norm1000",
+        supported_action_types=ALL_ACTION_TYPES,
+        max_actions=3,
+    )
+    response = parse_response_v2("think: may contain conf=80\nclick 1 2 conf=90", compact)
+    assert response.thought == "may contain conf=80"
+    assert response.confidence == 90.0
+    assert response.actions[0]["x"] == 1
+
+    response = parse_response_v2("click 1 2 conf=90\nthought: done after", compact)
+    assert response.confidence == 90.0
+    assert response.actions[0]["x"] == 1
+
+    assert _code(
+        lambda: parse_response_v2("click 1 2 conf=90\nclick 3 4", compact)
+    ) == INVALID_CONFIDENCE
+
+    pixel = _profile(
+        fmt="compact",
+        coord_space="pixel",
+        frame={"width": 1280, "height": 720},
+        supported_action_types=["click"],
+    )
+    assert parse_response_v2("```compact click 412 456", pixel).actions == [
+        {"type": "click", "x": 322, "y": 634, "label": "ui element"},
+    ]
+
+
+def test_action_token_three_action_chunk_with_single_confidence():
+    profile = _profile(
+        fmt="action_tokens",
+        coord_space="norm1000",
+        supported_action_types=["click", "key", "done"],
+        max_actions=3,
+    )
+    actions = [
+        normalize_action({"type": "click", "x": 1, "y": 2}, 1001, 1001),
+        normalize_action({"type": "key", "keys": "ctrl+s"}, 1001, 1001),
+        normalize_action({"type": "done", "text": "ok"}, 1001, 1001),
+    ]
+    chunk = encode_chunk_v2(actions, 1001, 1001) + ["<|conf|>", "82.5", "<|text_end|>"]
+    for response in (chunk, " ".join(chunk)):
+        parsed = parse_response_v2(response, profile)
+        assert [a["type"] for a in parsed.actions] == ["click", "key", "done"]
+        assert parsed.actions[1]["keys"] == "ctrl+s"
+        assert parsed.confidence == 82.5

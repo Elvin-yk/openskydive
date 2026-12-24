@@ -67,7 +67,7 @@ from ..protocol import (
     FramePacket,
     ProtocolError,
 )
-from ..protocol.actions_v2 import NORM_MAX
+from ..protocol.actions_v2 import CANONICAL_ACTION_TYPES as V1_ACTION_TYPES, NORM_MAX
 from ..providers.sse import iter_sse_data
 from .adapters import (
     AdapterCapabilities,
@@ -1605,6 +1605,15 @@ class SGLangRealtimeAdapter(InferenceAdapter):
         default_max_w = 1280
         if max_w_env.isdigit() and 640 <= int(max_w_env) <= 2560:
             default_max_w = int(max_w_env)
+        if self.format == "json":
+            supported_actions = None  # JSON parses the complete v3 schema.
+        elif self.format == "ui-tars":
+            supported_actions = (
+                "click", "double_click", "right_click", "drag", "scroll",
+                "type", "key", "wait", "done", "ask",
+            )
+        else:
+            supported_actions = V1_ACTION_TYPES
         self._caps = AdapterCapabilities(
             vision=True,
             streaming_actions=True,
@@ -1614,6 +1623,7 @@ class SGLangRealtimeAdapter(InferenceAdapter):
             max_fps=max(1, min(10, int(max_fps or 8))),
             max_frame_width=default_max_w,
             modes=("step", "realtime"),
+            actions=supported_actions,
         )
 
     def capabilities(self) -> AdapterCapabilities:
