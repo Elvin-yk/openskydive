@@ -1,10 +1,10 @@
 import React from "react";
 import {
-  activeGateway, architectureFor, canShareControls, draftVoice, isFlashEndpoint, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY,
-  savedSpeechKey, supportsSharedStt, usesLocalAsr, voiceChoices,
-  type ConnectionDraft,
+  activeGateway, architectureFor, canShareControls, draftVoice, holo4Crosslink, isFlashEndpoint, isQwen4Profile,
+  isVisualGatewayProfile, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, savedSpeechKey, supportsSharedStt, usesLocalAsr,
+  visualProfileLabel, voiceChoices, type ConnectionDraft,
 } from "../shared/connection";
-import type { ClientSettings, VoiceInput, VoiceRoute } from "../shared/types";
+import type { ClientSettings, GatewayCapabilities, VoiceInput, VoiceRoute } from "../shared/types";
 
 export type Protocols = Record<string, { label: string; base_url: string; model: string }>;
 export type Editor = {
@@ -166,33 +166,45 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
 
 export function GatewayFields({ saved, draft, update }: Editor) {
   const live = architectureFor(draft.profile) === "B";
+  const visual = isVisualGatewayProfile(draft.profile);
+  const label = visualProfileLabel(draft.profile);
   const gw = activeGateway(draft);
   const change = (url: string, token: string) => update(live ? { live: { url, token } } : { gateway: { url, token } });
   return (
     <>
       <div className="field">
-        <div className="row"><label htmlFor="gw-url">{draft.profile === "continuous" ? "推理网关地址" : live ? "Realtime 网关地址" : "网关地址"}</label>
+        <div className="row"><label htmlFor="gw-url">{visual ? `${label} 网关地址` : draft.profile === "continuous" ? "推理网关地址" : live ? "Realtime 网关地址" : "网关地址"}</label>
           <button className="link" type="button" onClick={() => change(draft.profile === "continuous" ? LOCAL_CONTINUOUS : LOCAL_GATEWAY, "")}>使用本机</button></div>
         <input id="gw-url" value={gw.url} spellCheck={false} onChange={e => change(e.target.value, "")}
           placeholder={draft.profile === "continuous" ? LOCAL_CONTINUOUS : "127.0.0.1:8780 或 wss://team.example.com"} />
       </div>
       <Secret label="Gateway Token" value={gw.token} saved={gw.url.trim() === saved.gateway_url && saved.has_gateway_token}
         change={token => change(gw.url, token)} />
-      <p>{draft.profile === "continuous" ? "开麦期间持续向此网关发送桌面画面，包括说话前和任务间。关闭麦克风或急停可结束推流。仅用键盘时只在任务期间发送。"
+      <p>{visual ? `填写 ${label}-35B-A3B 网关地址。模型输出 compact_v2、动作块与置信度由网关按协议 v2 协商；未声明的能力按失败关闭处理。`
+        : draft.profile === "continuous" ? "开麦期间持续向此网关发送桌面画面，包括说话前和任务间。关闭麦克风或急停可结束推流。仅用键盘时只在任务期间发送。"
         : live ? "服务端需配置 OpenAI Realtime 或 Gemini Live。当前首段音频仍按任务启动，尚未验证句中推理。"
         : "填写 OpenSkydive 网关地址。模型、Compact 或 JSON 输出及缓存由网关配置。"}</p>
     </>
   );
 }
 
-export function VoiceFields({ draft: d, saved, update }: Editor) {
-  const voice = draftVoice(d, saved);
+export function VoiceFields({ draft: d, saved, update, capabilities }: Editor & { capabilities?: GatewayCapabilities | null }) {
+  const voice = draftVoice(d, saved, capabilities);
+  const visual = isVisualGatewayProfile(d.profile);
+  const crosslink = visual && holo4Crosslink(capabilities);
+  const choices = voiceChoices(d.profile, d.provider, capabilities);
   const transcribes = ["shared", "whisper", "gateway", "stream"].includes(voice);
   const streaming = voice === "stream" || (d.profile === "continuous" && voice === "gateway");
   const local = usesLocalAsr(d, saved);
   const legacy = d.voice === "auto" && ["local-realtime", "realtime"].includes(d.profile || "") && voice === "gateway";
   return (
     <>
+      {visual && (crosslink ? <>
+        <Toggle label="CrossLink 原生音频（网关已声明）" checked={voice === "native"}
+          change={enabled => update({ voice: enabled ? "native" : (d.sttUrl.trim() ? "stream" : "gateway") })} />
+        <p>网关已声明原生音频能力。语音直接交给网关的 CrossLink 输入，不经过转写；保存后会话仍需协商 audio/incremental_audio。</p>
+      </> : <p>{capabilities ? "网关未声明 CrossLink 原生音频；语音输入使用外部 STT（网关 ASR、独立流式 ASR 或 Whisper）。"
+        : "尚未检测网关能力。请先测试网关连接确认 CrossLink 原生音频；未确认时使用外部 STT（网关 ASR、独立流式 ASR 或 Whisper）。"}</p>)}
       {d.profile !== "native-realtime" &&
         <div className="field">
           <div className="row">
@@ -202,11 +214,15 @@ export function VoiceFields({ draft: d, saved, update }: Editor) {
           </div>
           <select id="voice-input" value={voice} onChange={e => update({ voice: e.target.value as VoiceInput })}>
             {voice === "unavailable" && <option value="unavailable" disabled>{voiceLabels.unavailable}</option>}
-            {voiceChoices(d.profile, d.provider).map(id => id !== "auto" &&
+            {voice === "native" && !choices.includes("native") &&
+              <option value="native" disabled>原生音频 · 网关未声明 CrossLink</option>}
+            {choices.map(id => id !== "auto" &&
               <option value={id} key={id}>{voiceLabels[id]}</option>)}
           </select>
         </div>}
-      {voice === "native" && <p>语音直接交给上方网关的模型，不经过转写。键盘指令仍可使用。</p>}
+      {visual && voice === "native" && !crosslink &&
+        <p className="error" role="alert">网关未确认或未声明 CrossLink 原生音频。保存后会话可能拒绝原生音频；请先测试网关连接或改选外部 STT。</p>}
+      {voice === "native" && <p>{visual ? "语音直接交给网关的 CrossLink 原生音频输入，不经过转写。键盘指令仍可使用。" : "语音直接交给上方网关的模型，不经过转写。键盘指令仍可使用。"}</p>}
       {d.profile === "continuous" && voice === "native" &&
         <p>语音命令限 15 秒。真实桌面上每次输入都需确认，建议先用只读指导。</p>}
       {voice === "off" && <p>麦克风已停用，已有转写配置会保留。</p>}
@@ -255,14 +271,19 @@ export function VoiceFields({ draft: d, saved, update }: Editor) {
 export function Destinations({ draft: d, saved }: Editor) {
   const voice = draftVoice(d, saved);
   const gw = activeGateway(d);
+  const visual = isVisualGatewayProfile(d.profile);
+  const label = visualProfileLabel(d.profile);
+  const qwen4 = isQwen4Profile(d.profile);
   const codex = d.profile === null && d.provider === "codex";
   const target = d.profile !== null ? (gw.url.trim() || "待填写网关地址")
     : codex ? "Codex CLI → OpenAI" : d.provider === "mock" ? "虚拟脚本" : d.baseUrl.trim() || "上次直连配置";
   const local = !codex && d.profile === null && d.provider !== "mock" && d.tier !== "L3" && saved.l2_base_url;
   const screenTarget = local ? d.tier === "L1" ? local : local + " 或 " + target : target;
   const monitor = d.profile === null ? (d.provider === "mock" ? "" : target) : saved.gateway_monitor_origin;
+  const frameWidth = d.frameWidth === "1280" ? "720p · 1280px" : d.frameWidth === "1920" ? "1080p · 1920px" : "自动 · 跟随网关上限";
   const audioTarget = voice === "off" ? "已关闭" : voice === "whisper" || voice === "stream" ? d.sttUrl.trim() || "待填写转写地址"
-    : voice === "shared" ? "同一视觉 API" : voice === "clip" ? "整段录音 → 网关" : voice === "native" ? "原始音频 → 网关"
+    : voice === "shared" ? "同一视觉 API" : voice === "clip" ? "整段录音 → 网关"
+    : voice === "native" ? (visual ? "CrossLink 原生音频 → 网关" : "原始音频 → 网关")
     : voice === "gateway" ? "网关 ASR" : "尚未配置";
   return (
     <section className="destinations" aria-live="polite">
@@ -270,10 +291,12 @@ export function Destinations({ draft: d, saved }: Editor) {
       <dl>
         <dt>截图与指令</dt><dd>{screenTarget}
           {d.output === "flash" && isFlashEndpoint(d) && (d.visionOnly ? " · 整屏" : " · 整屏或裁剪")}</dd>
+        {visual && <><dt>{label} 画面</dt><dd>{frameWidth} · 网关协商上限优先</dd>
+          <dt>预设输出</dt><dd>compact_v2 · 最多 3 动作块 · 响应级 confidence 0–100{qwen4 ? " · 默认关闭 thinking" : ""}</dd></>}
         {saved.windows_uia && typeof saved.share_controls === "boolean" &&
           <><dt>控件摘要</dt><dd>{d.shareControls && canShareControls(d, saved) ? screenTarget : "不共享"}</dd></>}
         <dt>麦克风</dt><dd>{audioTarget}</dd>
-        {!codex && d.holoEnabled && <><dt>定位截图</dt><dd>本机 Holo · 仅在需要精定位时</dd></>}
+        {!codex && d.holoEnabled && <><dt>定位截图</dt><dd>本机 Holo 3.1 · 仅在需要精定位时</dd></>}
         {!codex && !d.holoEnabled && saved.grounder_base_url && saved.grounder_model &&
           !saved.grounder_base_url.startsWith("local://") && <>
             <dt>定位截图</dt><dd>{saved.grounder_base_url}</dd>

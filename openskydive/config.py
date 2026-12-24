@@ -59,6 +59,18 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "",
         "label": "Local Holo 3.1 4B on vLLM (visual gateway)",
     },
+    "holo4": {
+        "model": "holo4-35b-a3b",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "api_key_env": "",
+        "label": "Local Holo4-35B-A3B (OpenAI-compatible vLLM/SGLang/HF)",
+    },
+    "qwen4": {
+        "model": "qwen4-35b-a3b",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "api_key_env": "",
+        "label": "Local Qwen4-35B-A3B (OpenAI-compatible SGLang 1.0.1 / FP8)",
+    },
     "qwen-stream": {
         "model": "",
         "base_url": "",
@@ -260,6 +272,11 @@ class Settings:
     gateway_url: str = ""  # e.g. ws://127.0.0.1:8780/gateway/v1/ws (empty = legacy direct provider)
     gateway_token: str = ""
     gateway_profile: str = "auto"
+    # Client-side frame width request for gateway presets (Holo4):
+    # 0 keeps existing behavior (loopback step/continuous up to 1920, remote
+    # 1280), 1280 selects 720p and 1920 selects 1080p. The negotiated gateway
+    # max_frame_width still caps the transmitted frame.
+    gateway_frame_width: int = 0
     auto_overlay: bool = True  # derive overlay highlights automatically from action coordinates
     record_trajectory: bool = False  # opt-in local norm1000 trajectory recording (off by default)
     # Confidence routing (protocol v2: one scalar per response; calibrated per length).
@@ -341,6 +358,9 @@ class Settings:
         self.codex_fast = self.direct_codex and self.codex_fast is True
         self.gateway_token = str(self.gateway_token or "").strip()
         self.gateway_profile = str(self.gateway_profile or "auto").strip() or "auto"
+        self.gateway_frame_width = _safe_int(self.gateway_frame_width, 0)
+        if self.gateway_frame_width not in {0, 1280, 1920}:
+            self.gateway_frame_width = 0
         self.auto_overlay = _safe_bool(self.auto_overlay)
         self.record_trajectory = _safe_bool(self.record_trajectory)
         self.confidence_calibration_path = str(self.confidence_calibration_path or "").strip()

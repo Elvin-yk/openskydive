@@ -35,5 +35,17 @@
   ["continuous-native",{"gateway_url":"http://localhost:17880","gateway_profile":"continuous","voice_input":"native"},"B","realtime","native"],
   ["continuous-gateway-asr",{"gateway_url":"http://localhost:17880","gateway_profile":"continuous","voice_input":"gateway"},"B","realtime","gateway"],
   ["continuous-asr",{"gateway_url":"http://localhost:17880","gateway_profile":"continuous","voice_input":"stream","stt_base_url":"http://localhost:17881"},"B","realtime","stream"],
-  ["continuous-no-file-asr",{"gateway_url":"http://localhost:17880","gateway_profile":"continuous","voice_input":"whisper","stt_base_url":"http://localhost:17881"},"B","realtime","unavailable"]
+  ["continuous-no-file-asr",{"gateway_url":"http://localhost:17880","gateway_profile":"continuous","voice_input":"whisper","stt_base_url":"http://localhost:17881"},"B","realtime","unavailable"],
+  ["holo4-keyboard",{"gateway_url":"http://localhost:8780","gateway_profile":"holo4","voice_input":"off"},"A","step","off"],
+  ["holo4-gateway-asr",{"gateway_url":"http://localhost:8780","gateway_profile":"holo4"},"A","step","gateway"],
+  ["holo4-whisper",{"gateway_url":"http://localhost:8780","gateway_profile":"holo4","stt_base_url":"http://localhost:8178/v1"},"A","step","whisper"],
+  ["holo4-stream",{"gateway_url":"http://localhost:8780","gateway_profile":"holo4","voice_input":"stream","stt_base_url":"http://localhost:17881"},"A","step","stream"],
+  ["holo4-ignores-realtime",{"gateway_url":"http://localhost:8780","gateway_profile":"holo4","realtime":true,"temporal_context":true},"A","step","gateway"],
+  ["holo4-key-no-url",{"gateway_url":"http://localhost:8780","gateway_profile":"holo4","stt_api_key":"speech-test"},"A","step","unavailable"],
+  ["qwen4-keyboard",{"gateway_url":"http://localhost:8780","gateway_profile":"qwen4","voice_input":"off"},"A","step","off"],
+  ["qwen4-gateway-asr",{"gateway_url":"http://localhost:8780","gateway_profile":"qwen4"},"A","step","gateway"],
+  ["qwen4-whisper",{"gateway_url":"http://localhost:8780","gateway_profile":"qwen4","stt_base_url":"http://localhost:8178/v1"},"A","step","whisper"],
+  ["qwen4-stream",{"gateway_url":"http://localhost:8780","gateway_profile":"qwen4","voice_input":"stream","stt_base_url":"http://localhost:17881"},"A","step","stream"],
+  ["qwen4-ignores-realtime",{"gateway_url":"http://localhost:8780","gateway_profile":"qwen4","realtime":true,"temporal_context":true},"A","step","gateway"],
+  ["qwen4-key-no-url",{"gateway_url":"http://localhost:8780","gateway_profile":"qwen4","stt_api_key":"speech-test"},"A","step","unavailable"]
 ]

@@ -94,6 +94,12 @@ export interface DaemonStatus {
   safety_guards_enabled?: boolean;
   gateway_url: string;
   route: string | null;
+  gateway_capabilities?: GatewayCapabilities;
+  gateway_model?: GatewayModelIdentity;
+  gateway_readiness?: GatewayReadiness;
+  first_confidence?: number | null;
+  first_action_count?: number | null;
+  confidence_decision?: Record<string, unknown> | null;
   recording: boolean;
   recording_active?: boolean;
   auto_overlay: boolean;
@@ -168,6 +174,7 @@ export interface ClientSettings {
   gateway_url: string;
   has_gateway_token: boolean;
   gateway_profile: string;
+  gateway_frame_width?: number;
   vision_only?: boolean;
   local_fast_commands?: boolean;
   local_macros?: boolean;
@@ -204,10 +211,90 @@ export interface GatewayCapabilities {
   actions?: string[];
   max_actions?: number;
   confidence?: boolean;
+  mtp?: boolean;
+  mtp_layers?: number;
   modes?: string[];
   temporal_frames?: number;
   streaming_actions?: boolean;
   max_frame_width?: number;
+  format?: string;
+  compact_v2?: boolean;
+  thought?: boolean;
+  crosslink?: boolean;
+  native_audio?: boolean;
+  [key: string]: unknown;
+}
+
+/** Additive adapter identity exposed by Qwen4, Holo4 and future gateway adapters. */
+export interface GatewayModelOutput {
+  default_format?: string;
+  formats?: string[];
+  coord_space?: string;
+  max_actions?: number;
+  confidence_metadata?: boolean;
+  confidence_head?: boolean;
+  [key: string]: unknown;
+}
+
+export interface GatewayModelFeatures {
+  vision?: boolean;
+  live_vision?: boolean;
+  streaming_actions?: boolean;
+  temporal_frames?: number;
+  audio?: boolean;
+  incremental_audio?: boolean;
+  audio_crosslink?: boolean;
+  mtp?: boolean;
+  mtp_layers?: number;
+  confidence_metadata?: boolean;
+  confidence_head?: boolean;
+  high_res_crop?: boolean;
+  [key: string]: unknown;
+}
+
+export interface GatewayVisualBudget {
+  name?: string;
+  max_width?: number;
+  max_pixels?: number;
+  patch_size?: number;
+  merge_size?: number;
+  high_res_crop?: boolean;
+  note?: string;
+  [key: string]: unknown;
+}
+
+export interface GatewayModelIdentity {
+  id?: string;
+  name?: string;
+  served_model?: string;
+  repository?: string;
+  fp8_repository?: string;
+  base_model?: string;
+  license?: string;
+  architecture?: Record<string, unknown>;
+  serving?: Record<string, unknown>;
+  request?: Record<string, unknown>;
+  visual_budget?: GatewayVisualBudget;
+  output?: GatewayModelOutput;
+  features?: GatewayModelFeatures;
+  planned_attachments?: Record<string, string>;
+  [key: string]: unknown;
+}
+
+export interface GatewayReadiness {
+  state?: "unverified" | "ready" | "unavailable" | string;
+  checked?: boolean;
+  detail?: string;
+  checked_at?: number | null;
+  [key: string]: unknown;
+}
+
+export interface GatewayAdapterStatus {
+  route?: string;
+  served_model?: string;
+  model?: GatewayModelIdentity | null;
+  readiness?: GatewayReadiness;
+  capabilities?: Partial<GatewayCapabilities> & Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -221,6 +308,10 @@ export interface GatewayTestResult {
   modes: string[];
   active_sessions?: number;
   capabilities?: GatewayCapabilities;
+  route?: string;
+  model?: GatewayModelIdentity;
+  readiness?: GatewayReadiness;
+  adapters?: GatewayAdapterStatus[];
   code?: string;
   error?: string;
 }
@@ -359,5 +450,8 @@ export interface TimelineItem {
   text: string;
   detail?: string;
   ok?: boolean;
+  confidence?: number;
+  chunkIndex?: number;
+  chunkCount?: number;
   ts: number;
 }

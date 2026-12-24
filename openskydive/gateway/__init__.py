@@ -13,6 +13,8 @@ from .adapters import (
     build_default_registry,
 )
 from .deepseek_realtime import DeepSeekRealtimeSimAdapter
+from .holo4 import Holo4Adapter, Holo4Session
+from .qwen4 import Qwen4Adapter, Qwen4Session
 from .local_omni import DEFAULT_OMNI_ADAPTER, DEFAULT_OMNI_BASE_MODEL, LocalOmniAdapter
 from .local_realtime import LocalVllmRealtimeAdapter, LocalVllmRealtimeSession
 from .sglang_realtime import (
@@ -33,6 +35,10 @@ __all__ = [
     "DEFAULT_SGLANG_BASE_URL",
     "DEFAULT_SGLANG_MODEL",
     "DeepSeekRealtimeSimAdapter",
+    "Holo4Adapter",
+    "Holo4Session",
+    "Qwen4Adapter",
+    "Qwen4Session",
     "LocalVllmRealtimeAdapter",
     "LocalVllmRealtimeSession",
     "GatewayServer",

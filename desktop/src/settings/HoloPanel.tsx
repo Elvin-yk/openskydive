@@ -73,13 +73,13 @@ export function HoloPanel({ saved, draft: d, update, http, dirty }: Editor & { h
   return (
     <section>
       <div className="row">
-        <h3>本机精定位</h3>
-        <Toggle label="Holo" checked={d.holoEnabled} change={holoEnabled => update({ holoEnabled })} />
+        <h3>本机精定位 · Holo 3.1</h3>
+        <Toggle label="启用 Holo 3.1" checked={d.holoEnabled} change={holoEnabled => update({ holoEnabled })} />
       </div>
       {d.holoEnabled && <>
         {local && saved.grounder_model && <HoloStatus http={http} revision={saved.connection_revision} dirty={dirty}
           manual={saved.holo_load === "manual"} />}
-        <p>在独立进程中运行。未就绪时继续使用主模型和已启用的本地检查。{d.output === "flash" && d.profile === null &&
+        <p>在独立进程中运行本机 Holo 3.1 4B 精定位模型，与 Holo4-35B-A3B 网关模型预设相互独立。未就绪时继续使用主模型和已启用的本地检查。{d.output === "flash" && d.profile === null &&
           "Flash 电脑操作仅在模型请求精定位时调用 Holo。"}</p>
         {!local && saved.grounder_base_url && <p className="error">保存后会替换现有定位服务并清除其密钥。</p>}
         <details open={!local}>

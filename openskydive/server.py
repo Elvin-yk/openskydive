@@ -555,6 +555,10 @@ def create_app(
             raise ValueError("Choose pixel JSON, normalized JSON, Flash desktop or norm1000 JSON Schema.")
         if patch.get("flash_thinking", "auto") not in ("auto", "off", "low"):
             raise ValueError("Choose auto, off or low thinking for Flash desktop.")
+        if "gateway_frame_width" in patch:
+            width = patch["gateway_frame_width"]
+            if type(width) is not int or width not in {0, 1280, 1920}:
+                raise ValueError("Gateway frame width must be 0 (auto), 1280 (720p) or 1920 (1080p).")
         candidate.check_flash_route()
         if "voice_input" in patch and candidate.voice_input not in VOICE_INPUTS:
             raise ValueError("Unknown voice input.")
@@ -754,8 +758,19 @@ def create_app(
             token = raw_tok.strip()
         else:
             token = settings.gateway_token if settings.gateway_url == raw_url and not body.get("clear_gateway_token") else ""
-        if body.get("gateway_profile") == "continuous":
-            result = await probe_gateway(raw_url, token=token, continuous_audio=body.get("voice_input") == "native")
+        profile = str(body.get("gateway_profile") or "").strip()
+        if profile == "continuous":
+            result = await probe_gateway(
+                raw_url, token=token, continuous_audio=body.get("voice_input") == "native",
+                profile="continuous",
+            )
+        elif profile in {"holo4", "qwen4"} or body.get("probe_session") is True:
+            # Capability probe: open and close an empty step session without
+            # sending a frame, task or audio. Adapter identity/readiness and
+            # negotiated capabilities are returned for fail-closed UI checks.
+            result = await probe_gateway(
+                raw_url, token=token, profile=profile or "step", probe_step_session=True,
+            )
         else:
             result = await probe_gateway(raw_url, token=token)
         return web.json_response(result)

@@ -86,15 +86,17 @@ async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
 def _client_profile(args: argparse.Namespace, settings: Settings) -> None:
     """Use the same one-run overrides for daemon, serve and run."""
     requested = (getattr(args, "profile", None) or "").strip()
-    if requested in {"native-realtime", "continuous"} and not settings.gateway_url:
+    if requested in {"holo4", "qwen4", "native-realtime", "continuous"} and not settings.gateway_url:
         raise ValueError(f"--profile {requested} requires a gateway URL.")
-    if requested == "step" and getattr(args, "realtime", False):
-        raise ValueError("--profile step and --realtime cannot be combined.")
+    if requested in {"step", "holo4", "qwen4"} and getattr(args, "realtime", False):
+        raise ValueError(f"--profile {requested} and --realtime cannot be combined.")
     if requested:
         previous = settings.gateway_profile
         settings.gateway_profile = requested
-        if requested in {"step", "native-realtime"}:
-            settings.realtime = settings.temporal_context = requested != "step"
+        if requested in {"step", "holo4", "qwen4"}:
+            settings.realtime = settings.temporal_context = False
+        elif requested == "native-realtime":
+            settings.realtime = settings.temporal_context = True
         if requested == "continuous":
             settings.realtime = True
             settings.temporal_context = previous == "continuous" and settings.temporal_context
@@ -102,7 +104,7 @@ def _client_profile(args: argparse.Namespace, settings: Settings) -> None:
             if route.problem:
                 raise ValueError(f"{route.problem} Check the voice input in Settings.")
     if getattr(args, "realtime", False):
-        if settings.gateway_profile == "step":
+        if settings.gateway_profile in {"step", "holo4", "qwen4"}:
             settings.gateway_profile = "auto"
         settings.realtime = True
         if settings.gateway_profile != "continuous":
@@ -463,8 +465,16 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     def uses_holo(name: str | None) -> bool:
         return name == "vllm" or (name == "sglang" and sglang_format == "holo")
 
+    def uses_holo4(name: str | None) -> bool:
+        return name == "holo4"
+
+    def uses_qwen4(name: str | None) -> bool:
+        return name == "qwen4"
+
     # A local visual deployment must not inherit a saved cloud endpoint or keys.
-    settings = Settings() if speech_only or uses_holo(provider) else load_settings()
+    settings = Settings() if (
+        speech_only or uses_holo(provider) or uses_holo4(provider) or uses_qwen4(provider)
+    ) else load_settings()
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
@@ -495,6 +505,40 @@ async def _run_gateway(args: argparse.Namespace) -> int:
             print(f"error: {settings.provider} uses a local merged Holo model, server-managed prefix caching "
                   "and separate ASR. Check the gateway options.", file=sys.stderr)
             return 2
+    visual_holo4 = not speech_only and uses_holo4(settings.provider)
+    if visual_holo4:
+        if not settings.model:
+            settings.model = "holo4-35b-a3b"
+        incompatible = (
+            "demo", "adapter", "compact", "no_4bit", "api_key", "api_key_env",
+            "allowed_actions", "max_kv_turns", "swa_window", "l2_model", "l2_base_url", "l2_format",
+            "l2_compact_thought", "sglang_constrained", "sglang_coord_space",
+            "sglang_max_tokens", "stt_base_url", "stt_api_key", "stt_model", "stt_device",
+        )
+        if (any(getattr(args, name, None) for name in incompatible)
+                or requested_format
+                or getattr(args, "kv_mode", None) not in {None, "auto"}
+                or getattr(args, "stt_backend", None) not in {None, "off"}):
+            print("error: holo4 uses an OpenAI-compatible local Holo4 server, canonical v2 output and "
+                  "separate ASR. Check the gateway options.", file=sys.stderr)
+            return 2
+    visual_qwen4 = not speech_only and uses_qwen4(settings.provider)
+    if visual_qwen4:
+        if not settings.model:
+            settings.model = "qwen4-35b-a3b"
+        incompatible = (
+            "demo", "adapter", "compact", "no_4bit", "api_key", "api_key_env",
+            "allowed_actions", "max_kv_turns", "swa_window", "l2_model", "l2_base_url", "l2_format",
+            "l2_compact_thought", "sglang_constrained", "sglang_coord_space",
+            "sglang_max_tokens", "stt_base_url", "stt_api_key", "stt_model", "stt_device",
+        )
+        if (any(getattr(args, name, None) for name in incompatible)
+                or requested_format
+                or getattr(args, "kv_mode", None) not in {None, "auto"}
+                or getattr(args, "stt_backend", None) not in {None, "off"}):
+            print("error: qwen4 uses an OpenAI-compatible local Qwen4 server (SGLang 1.0.1), "
+                  "canonical v2 output and separate ASR. Check the gateway options.", file=sys.stderr)
+            return 2
     if settings.provider == "qwen-stream" and not settings.effective_model:
         print("error: supply --model with a local Qwen3.5 checkpoint directory", file=sys.stderr)
         return 2
@@ -507,7 +551,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         load_4bit=False if getattr(args, "no_4bit", False) else None,
         compact=True if getattr(args, "compact", False) else None,
         image_max_pixels=int(args.image_max_pixels) if getattr(args, "image_max_pixels", None) else None,
-        kv_mode=args.kv_mode if getattr(args, "kv_mode", None) and not visual_holo else None,
+        kv_mode=args.kv_mode if getattr(args, "kv_mode", None) and not (visual_holo or visual_holo4 or visual_qwen4) else None,
         max_kv_turns=int(args.max_kv_turns) if getattr(args, "max_kv_turns", None) else None,
         swa_window=int(args.swa_window) if getattr(args, "swa_window", None) else None,
         allowed_actions=str(args.allowed_actions) if getattr(args, "allowed_actions", None) is not None else None,
@@ -538,7 +582,8 @@ async def _run_gateway(args: argparse.Namespace) -> int:
 
     raw_token = (getattr(args, "token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
     tokens = {raw_token} if raw_token else set()
-    stt_backend = "off" if visual_holo or getattr(args, "no_stt", False) else (
+    visual_local = visual_holo or visual_holo4 or visual_qwen4
+    stt_backend = "off" if visual_local or getattr(args, "no_stt", False) else (
         getattr(args, "stt_backend", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_BACKEND") or "auto"
     )
     if speech_only:
@@ -552,8 +597,8 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         backend=stt_backend,
         model=(getattr(args, "stt_model", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_MODEL") or "small"),
         device=(getattr(args, "stt_device", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_DEVICE") or "cpu"),
-        base_url="" if speech_only or visual_holo else (getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
-        api_key="" if speech_only or visual_holo else (getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
+        base_url="" if speech_only or visual_local else (getattr(args, "stt_base_url", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_URL") or ""),
+        api_key="" if speech_only or visual_local else (getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
     )
     if not stt.available and stt_backend not in {"auto", "off"}:
         print(f"error: STT backend '{stt_backend}' unavailable. Install openskydive[asr] or faster-whisper.", file=sys.stderr)
@@ -577,6 +622,19 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         print(f"  backend route   : {settings.provider} ({settings.effective_model})")
     if visual_holo:
         print(f"  visual stream   : {settings.effective_base_url}, image prefix warmup, separate ASR")
+    elif visual_holo4:
+        adapter = registry.adapters[0]
+        print(f"  holo4           : {settings.effective_base_url}, {adapter.model}, "
+              f"format={adapter.output_format}, max_actions={adapter.max_actions}, "
+              f"visual_budget={adapter.max_pixels}px/{adapter.max_width}w, "
+              f"confidence={adapter.confidence}, separate ASR")
+    elif visual_qwen4:
+        adapter = registry.adapters[0]
+        print(f"  qwen4           : {settings.effective_base_url}, {adapter.model}, "
+              f"format={adapter.output_format}, max_actions={adapter.max_actions}, "
+              f"visual_budget={adapter.max_pixels}px/{adapter.max_width}w, "
+              f"thinking={adapter.enable_thinking}, reasoning_effort={adapter.reasoning_effort}, "
+              f"confidence={adapter.confidence}, separate ASR")
     elif not speech_only and settings.provider == "qwen-stream":
         adapter = registry.adapters[0]
         print(f"  visual stream   : {adapter.pixels} pixels, cache={adapter.kv_mode}")

@@ -576,6 +576,7 @@ class GatewayServer:
                     temporal_frames=self.registry.max_temporal_frames(), heartbeat_ms=self.heartbeat_ms,
                     actions=self.registry.supported_actions(),
                     resumed_session_id=sess.session_id, replayed_events=len(replay),
+                    **self._welcome_caps(),
                 )
                 await ws.send_str(json.dumps(welcome, ensure_ascii=False))
                 for event in replay:
@@ -636,6 +637,7 @@ class GatewayServer:
                 temporal_frames=self.registry.max_temporal_frames(),
                 heartbeat_ms=self.heartbeat_ms,
                 actions=self.registry.supported_actions(),
+                **self._welcome_caps(),
             ),
         )
         return True, None
@@ -667,7 +669,40 @@ class GatewayServer:
             "action_schema": ACTIONS_V3_SCHEMA_VERSION,
             "actions": list(actions),
             "max_actions": int(getattr(caps, "max_actions", 3)),
-            "confidence": bool(getattr(caps, "confidence", True)),
+            "confidence": bool(getattr(caps, "confidence", False)),
+            "mtp": bool(getattr(caps, "mtp", False)),
+            "mtp_layers": int(getattr(caps, "mtp_layers", 0)),
+        }
+
+    def _welcome_caps(self) -> dict[str, Any]:
+        caps_list = [adapter.capabilities() for adapter in self.registry.adapters]
+        return {
+            "max_actions": max((int(caps.max_actions) for caps in caps_list), default=3),
+            "confidence": any(bool(caps.confidence) for caps in caps_list),
+            "mtp": any(bool(getattr(caps, "mtp", False)) for caps in caps_list),
+            "mtp_layers": max((int(getattr(caps, "mtp_layers", 0)) for caps in caps_list), default=0),
+        }
+
+    @staticmethod
+    def _adapter_status(adapter: InferenceAdapter) -> dict[str, Any]:
+        status_fn = getattr(adapter, "runtime_status", None)
+        if callable(status_fn):
+            try:
+                status = status_fn()
+                if isinstance(status, dict):
+                    return status
+            except Exception:  # noqa: BLE001
+                pass
+        caps = adapter.capabilities()
+        return {
+            "route": adapter.route,
+            "model": dict(caps.model) if isinstance(caps.model, dict) else None,
+            "readiness": {
+                "state": "unverified",
+                "checked": False,
+                "detail": "Adapter did not report runtime status.",
+                "checked_at": None,
+            },
         }
 
     async def _handle_session_create(
@@ -765,18 +800,20 @@ class GatewayServer:
             on_overflow=self._on_overflow,
         )
         self.sessions[sid] = sess
-        await sess.emit_event(
-            {
-                "type": "session.created",
-                "request_id": request_id,
-                "mode": mode,
-                "coordinate_space": COORDINATE_SPACE,
-                "action_schema": ACTIONS_V3_SCHEMA_VERSION,
-                "capabilities": negotiated_caps,
-                "route": primary.route,
-            },
-            window_s=self.resume_window_s,
-        )
+        created_event: dict[str, Any] = {
+            "type": "session.created",
+            "request_id": request_id,
+            "mode": mode,
+            "coordinate_space": COORDINATE_SPACE,
+            "action_schema": ACTIONS_V3_SCHEMA_VERSION,
+            "capabilities": negotiated_caps,
+            "route": primary.route,
+        }
+        status = self._adapter_status(primary)
+        if status.get("model") is not None:
+            created_event["model"] = status["model"]
+            created_event["readiness"] = status.get("readiness")
+        await sess.emit_event(created_event, window_s=self.resume_window_s)
         return sess
 
     async def _handle_media(self, sess: GatewaySessionState, data: dict[str, Any]) -> None:
@@ -1241,6 +1278,10 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
                 "stt": gateway.stt.available,
                 "stt_streaming": gateway.stt.supports_streaming,
                 "stt_backend": gateway.stt.backend_name,
+                "adapters": [
+                    gateway._adapter_status(adapter)
+                    for adapter in gateway.registry.adapters
+                ],
             }
         )
 

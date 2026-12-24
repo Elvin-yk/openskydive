@@ -128,6 +128,7 @@ class HoloVisualAdapter(InferenceAdapter):
         return AdapterCapabilities(
             modes=("step", "realtime"), live_vision=True, streaming_actions=False,
             temporal_frames=1, max_frame_width=1920, max_fps=4,
+            confidence=False, mtp=False, mtp_layers=0,
             actions=("click", "type", "key", "annotate", "ask", "done"),
         )
 

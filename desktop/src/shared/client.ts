@@ -5,6 +5,9 @@ import type {
   ConfirmRequest,
   DaemonStatus,
   FrameMessage,
+  GatewayCapabilities,
+  GatewayModelIdentity,
+  GatewayReadiness,
   OverlayEventMessage,
   ProviderTestResult,
   TimelineItem,
@@ -132,15 +135,35 @@ export interface DaemonClientHandlers {
 const plannerNames = new Map([
   ["flash", "DeepSeek Flash"], ["direct", "直连模型"], ["step", "Step 网关"],
   ["realtime", "实时网关"], ["continuous", "B 持续会话"], ["mock", "演示脚本"],
-  ["l0", "L0 本地快捷指令"],
+  ["l0", "L0 本地快捷指令"], ["qwen4", "Qwen4-35B-A3B"], ["holo4", "Holo4-35B-A3B"],
 ]);
 
-export function plannerSummary(planner?: string, proposal?: string): string {
+/** Protocol v2 response-level confidence: one finite scalar in 0..100. */
+export function validConfidence(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+}
+
+/** Negotiated action chunk size; never assume more than 1..8 from the wire. */
+export function validActionCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 8 ? value : null;
+}
+
+export function formatConfidence(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+export function plannerSummary(
+  planner?: string, proposal?: string, confidence?: number | null, actionCount?: number | null,
+): string {
   const name = plannerNames.get(planner || "");
   if (!name) return "";
-  return proposal && planner !== "l0"
-    ? name + " 已返回 " + proposal + "，执行前由本机核验"
-    : "本轮选用 " + name;
+  if (!proposal || planner === "l0") return "本轮选用 " + name;
+  const extras: string[] = [];
+  const count = validActionCount(actionCount);
+  const conf = validConfidence(confidence);
+  if (count !== null) extras.push(`${count} 动作块`);
+  if (conf !== null) extras.push(`置信度 ${formatConfidence(conf)}`);
+  return name + " 已返回 " + proposal + (extras.length ? `（${extras.join(" · ")}）` : "") + "，执行前由本机核验";
 }
 
 function controlFailure(code: string, cause: unknown): string {
@@ -597,24 +620,47 @@ export class DaemonClient {
     }
 
     if (etype === "gateway_session") {
-      this.handlers.onStatusPatch({ route: String(data.route || "") || null });
+      const patch: Partial<DaemonStatus> = { route: String(data.route || "") || null };
+      if (data.capabilities && typeof data.capabilities === "object") {
+        patch.gateway_capabilities = data.capabilities as GatewayCapabilities;
+      }
+      if (data.model && typeof data.model === "object") {
+        patch.gateway_model = data.model as GatewayModelIdentity;
+      }
+      if (data.readiness && typeof data.readiness === "object") {
+        patch.gateway_readiness = data.readiness as GatewayReadiness;
+      }
+      this.handlers.onStatusPatch(patch);
       return;
     }
 
     if (etype === "task" || (etype === "user_message" && !data.confirm)
         || (etype === "confirm_result" && data.alternative === "point")) {
-      this.handlers.onStatusPatch?.({ planner: "", first_proposal: "" });
+      this.handlers.onStatusPatch?.({
+        planner: "", first_proposal: "", first_confidence: null, first_action_count: null,
+      });
     }
 
     const local = etype === "tier" && data.tier === "L0";
     if (local || (etype === "observation" && data.path_start === true) || etype === "model_proposal") {
       const planner = local ? "l0" : String(data.planner || "");
       const proposal = etype === "model_proposal" ? String(data.kind || "") : "";
-      const text = plannerSummary(planner, proposal);
+      const confidence = etype === "model_proposal" ? validConfidence(data.confidence) : null;
+      const count = etype === "model_proposal" ? validActionCount(data.response_action_count) : null;
+      const text = plannerSummary(planner, proposal, confidence, count);
       if (text) {
-        this.handlers.onStatusPatch?.({ planner, first_proposal: proposal });
+        this.handlers.onStatusPatch?.({
+          planner, first_proposal: proposal,
+          ...(confidence !== null && { first_confidence: confidence }),
+          ...(count !== null && { first_action_count: count }),
+        });
         this.handlers.onTimeline({ id: etype + "-" + now, kind: "message", ts: now, text });
       }
+    }
+
+    if (etype === "confidence_decision") {
+      this.handlers.onStatusPatch?.({ confidence_decision: data });
+      return;
     }
 
     if (etype === "observation" && typeof data.control_hint_count === "number") {
@@ -711,19 +757,33 @@ export class DaemonClient {
       this.handlers.onStatusPatch({ step: Number(data.step || 0) });
       const description = String(data.describe || "action");
       const action = data.action as { type?: string } | undefined;
-      const text = data.denied === true ? "已拒绝这一步，未执行。" : data.focus_blocked
+      let text = data.denied === true ? "已拒绝这一步，未执行。" : data.focus_blocked
         ? `焦点不符，未执行 ${description}`
         : data.ok === false
           ? `未完成 ${description} · ${data.detail || "操作失败"}`
           : action?.type === "key" && data.ok
             ? `按键已发送 · ${description}`
             : description;
+      const confidence = validConfidence(data.confidence);
+      const chunkCount = validActionCount(data.response_action_count ?? data.count);
+      const chunkIndex = typeof data.index === "number" && Number.isInteger(data.index) && data.index >= 0
+        ? data.index : undefined;
+      const extras: string[] = [];
+      if (chunkCount !== null && chunkCount > 1) {
+        extras.push(chunkIndex !== undefined
+          ? `动作 ${Math.min(chunkIndex + 1, chunkCount)}/${chunkCount}`
+          : `${chunkCount} 动作块`);
+      }
+      if (confidence !== null) extras.push(`置信度 ${formatConfidence(confidence)}`);
+      if (extras.length) text += ` · ${extras.join(" · ")}`;
       this.handlers.onTimeline({
         id: `a-${now}-${Math.random()}`,
         kind: "action",
         text,
         detail: data.denied === true ? "" : String(data.detail || ""),
         ok: Boolean(data.ok),
+        ...(confidence !== null && { confidence }),
+        ...(chunkIndex !== undefined && chunkCount !== null && { chunkIndex, chunkCount }),
         ts: now,
       });
       return;

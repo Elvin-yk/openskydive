@@ -57,7 +57,7 @@ function DestinationCard({ title, route, saved }: { title: string; route: Destin
     {tier && <p>{saved.tier_mode === "L1" ? "截图只发至" : "截图也可能发至"} {tier}</p>}
     {monitor && <p>文字复核 · {monitor}</p>}
     {!codex && saved.grounder_base_url && saved.grounder_model &&
-      <p>定位截图 · {saved.grounder_base_url === "local://holo" ? "本机 Holo" : saved.grounder_base_url}</p>}
+      <p>定位截图 · {saved.grounder_base_url === "local://holo" ? "本机 Holo 3.1" : saved.grounder_base_url}</p>}
     <p>{voiceLabels[route.voice]}</p>
     <p>{route.controls_shared ? "共享控件提示" : "不共享控件提示"} · {route.has_key ? "已绑定密钥" : "未绑定密钥"}</p>
   </article>;

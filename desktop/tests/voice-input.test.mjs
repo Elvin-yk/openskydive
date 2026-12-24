@@ -765,14 +765,16 @@ test("recipes resolve to existing connection fields and round trip without a pre
   assert.deepEqual(modules, [
     { gateway_url: "", gateway_profile: "auto", realtime: false, temporal_context: false },
     { gateway_url: LOCAL_GATEWAY, gateway_profile: "step", realtime: false, temporal_context: false },
+    { gateway_url: LOCAL_GATEWAY, gateway_profile: "qwen4", realtime: false, temporal_context: false },
+    { gateway_url: LOCAL_GATEWAY, gateway_profile: "holo4", realtime: false, temporal_context: false },
     { gateway_url: LOCAL_GATEWAY, gateway_profile: "native-realtime", realtime: true, temporal_context: true },
     { gateway_url: LOCAL_GATEWAY, gateway_profile: "continuous", realtime: true, temporal_context: false },
   ]);
   for (const fields of modules) {
     assert.deepEqual(connectionFields(!!fields.gateway_url, fields.gateway_url, fields.gateway_profile, fields), fields);
   }
-  assert.deepEqual(modules.map(voiceInput), ["transcribe", "probe", "native", "off"]);
-  assert.equal(voiceInput({ ...modules[2], stt_base_url: "http://localhost:8178" }), "native");
+  assert.deepEqual(modules.map(voiceInput), ["transcribe", "probe", "probe", "probe", "native", "off"]);
+  assert.equal(voiceInput({ ...modules[4], stt_base_url: "http://localhost:8178" }), "native");
   assert.equal(voiceInput({ ...modules[1], stt_base_url: "http://localhost:8178" }), "transcribe");
 });
 

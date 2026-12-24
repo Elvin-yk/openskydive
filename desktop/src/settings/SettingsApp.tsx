@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 import { HoloPanel } from "./HoloPanel";
+import { Holo4Panel } from "./Holo4Panel";
+import { Qwen4Panel } from "./Qwen4Panel";
 import { LocalAsrPanel } from "./LocalAsrPanel";
 import { FlashDiagnostics } from "./FlashDiagnostics";
 import { SettingsImport } from "./SettingsImport";
 import {
   activeGateway, architectureFor, canShareControls, catalogNotice, changeProfile, CONNECTION_PRESETS, connectionDraft,
-  draftVoice, editConnection, localAsrError, settingsPatch, speechEndpoint, usesLocalAsr, type ConnectionDraft,
+  draftVoice, editConnection, holo4ProbeNotice, isQwen4Profile, isVisualGatewayProfile, localAsrError, qwen4ProbeNotice,
+  settingsPatch, speechEndpoint, usesLocalAsr, type ConnectionDraft,
 } from "../shared/connection";
 import type { ClientSettings, GatewayTestResult, ProviderTestResult } from "../shared/types";
 import { ApiFields, Destinations, GatewayFields, Toggle, VoiceFields, type Editor, type Protocols } from "./ConnectionForm";
@@ -20,7 +23,7 @@ function WindowsControls({ saved, draft: d, update }: Editor) {
     return <p>Windows 控件接口不可用。请在客户端 Python 环境安装 comtypes 并重启。</p>;
   }
   const supported = d.profile === null ? d.provider !== "mock"
-    : d.profile === "step" || d.profile === "continuous" ||
+    : d.profile === "step" || d.profile === "continuous" || isVisualGatewayProfile(d.profile) ||
       (d.profile === saved.gateway_profile && saved.connection?.mode === "step");
   return <>
     {typeof saved.share_controls === "boolean" && (canShareControls(d, saved) ? <>
@@ -31,7 +34,7 @@ function WindowsControls({ saved, draft: d, update }: Editor) {
       : <p>控件摘要共享支持 API 直连、分步网关和持续推流。</p>)}
     {(d.anchor || d.shareControls) && <p>{uia.status === "idle" ? "下一轮将读取前台窗口的控件。" :
       `上次读取了 ${uia.count} 个控件（${uia.status}）。`}完整控件树和输入值仅在本机使用。</p>}
-    {d.anchor && (d.profile === null || d.profile === "step" || d.profile === "continuous") &&
+    {d.anchor && (d.profile === null || d.profile === "step" || d.profile === "continuous" || isVisualGatewayProfile(d.profile)) &&
       (d.profile === "continuous" ? <p>持续推流通过鼠标单击。通过控件执行单击需选择按轮推理。</p>
       : d.policy === "guide" ? <p>只读指导仅标注位置。要配置控件单击，请先选择允许操作的执行策略。</p>
       : <>
@@ -126,28 +129,32 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
   const previousB = useRef(architectureFor(draft.profile) === "B" ? draft.profile : "continuous");
   const [busy, setBusy] = useState<"test" | "voice" | "save" | null>(null);
   const [probeResult, setTest] = useState<Notice | null>(null);
+  const [gatewayTest, setGatewayTest] = useState<GatewayTestResult | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [catalog, setCatalog] = useState<ProviderTestResult | null>(null);
   const [dirty, setDirty] = useState(false);
   const live = architectureFor(draft.profile) === "B";
   const direct = draft.profile === null;
   const test = direct && catalog ? catalogNotice(draft, catalog) : probeResult;
-  const legacy = !live && !direct && draft.profile !== "step";
-  const voice = draftVoice(draft, saved);
+  const legacy = !live && !direct && draft.profile !== "step" && !isVisualGatewayProfile(draft.profile);
+  const probeCaps = gatewayTest ? (gatewayTest.capabilities ?? {}) : undefined;
+  const voice = draftVoice(draft, saved, probeCaps);
   const [speechTest, setSpeechTest] = useState<Notice | null>(null);
 
   function clearTest() {
     setCatalog(null);
     setTest(null);
+    setGatewayTest(null);
     setSpeechTest(null);
   }
 
   function update(fields: Partial<ConnectionDraft>) {
     if ("voice" in fields || "sttKey" in fields || "sttUrl" in fields) {
       setSpeechTest(null);
-      if (live) setTest(null);
+      if (live || isVisualGatewayProfile(draft.profile)) setTest(null);
     }
-    if ("provider" in fields || "baseUrl" in fields || "apiKey" in fields || "gateway" in fields || "live" in fields) {
+    if ("provider" in fields || "baseUrl" in fields || "apiKey" in fields || "gateway" in fields
+        || "live" in fields || "frameWidth" in fields) {
       clearTest();
     }
     setDirty(true);
@@ -219,28 +226,39 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
       const body = direct
         ? { provider: draft.provider, base_url: draft.baseUrl.trim(), api_key: draft.apiKey.trim() || undefined }
         : { gateway_url: gw.url.trim(), gateway_token: gw.token.trim() || undefined,
-            gateway_profile: draft.profile, voice_input: voice };
+            gateway_profile: draft.profile, voice_input: voice,
+            ...(isVisualGatewayProfile(draft.profile) && { probe_session: true }) };
       const res = await fetch(`${http}/api/${direct ? "provider" : "gateway"}/test`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
       const result = await res.json() as ProviderTestResult | GatewayTestResult;
+      const gatewayResult = "modes" in result ? result : null;
+      if (gatewayResult && isVisualGatewayProfile(draft.profile)) setGatewayTest(gatewayResult);
       if (!res.ok || !result.ok) throw new Error(result.error || "服务不可用，请检查地址和密钥。");
-      if ("modes" in result) {
-        const required = live ? "realtime" : "step";
-        if (!legacy && result.modes?.length && !result.modes.includes(required)) {
-          throw new Error(`网关已连接，但未声明 ${required} 模式。`);
-        }
-        if (draft.profile === "continuous") {
-          if (result.capabilities?.continuous !== "continuous.v1" || !result.capabilities.live_vision ||
-              (voice === "native" && !result.capabilities.incremental_audio)) {
-            throw new Error("网关未确认持续画面或所选音频能力。请检查服务版本和模型。");
-          }
-          setTest({ ok: true, text: `已协商持续画面${voice === "native" ? "和原生语音" : ""} · ${result.latency_ms} ms。未发送画面或语音。` });
+      if (gatewayResult) {
+        if (isVisualGatewayProfile(draft.profile)) {
+          const check = isQwen4Profile(draft.profile)
+            ? qwen4ProbeNotice(gatewayResult, draft)
+            : holo4ProbeNotice(gatewayResult, draft);
+          if (!check.ok) throw new Error(check.text);
+          setTest({ ok: true, text: check.text });
         } else {
-          setTest({ ok: true, text: `握手成功 · ${result.latency_ms} ms。需另行验证模型能力。` });
+          const required = live ? "realtime" : "step";
+          if (!legacy && gatewayResult.modes?.length && !gatewayResult.modes.includes(required)) {
+            throw new Error(`网关已连接，但未声明 ${required} 模式。`);
+          }
+          if (draft.profile === "continuous") {
+            if (gatewayResult.capabilities?.continuous !== "continuous.v1" || !gatewayResult.capabilities.live_vision ||
+                (voice === "native" && !gatewayResult.capabilities.incremental_audio)) {
+              throw new Error("网关未确认持续画面或所选音频能力。请检查服务版本和模型。");
+            }
+            setTest({ ok: true, text: `已协商持续画面${voice === "native" ? "和原生语音" : ""} · ${gatewayResult.latency_ms} ms。未发送画面或语音。` });
+          } else {
+            setTest({ ok: true, text: `握手成功 · ${gatewayResult.latency_ms} ms。需另行验证模型能力。` });
+          }
         }
       } else {
-        setCatalog(result);
+        setCatalog(result as ProviderTestResult);
       }
     } catch (err) {
       setTest({ ok: false, text: err instanceof Error ? err.message : "连接失败。" });
@@ -254,7 +272,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
     setBusy("save");
     setNotice(null);
     try {
-      const patch = settingsPatch(draft, saved);
+      const patch = settingsPatch(draft, saved, probeCaps);
       const res = await fetch(`${http}/api/settings`, {
         method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
       });
@@ -309,7 +327,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
                 {direct && draft.output === "flash" && saved.openai_json_format === "flash" &&
                   !saved.openai_tool_calling && !saved.gateway_url && !dirty &&
                   <FlashDiagnostics http={http} revision={saved.connection_revision} />}
-                {!direct && !live && <details key={draft.profile} open={legacy}>
+                {!direct && !live && !isVisualGatewayProfile(draft.profile) && <details key={draft.profile} open={legacy}>
                   <summary>网关路由 · {draft.profile}</summary>
                   <label className="field">
                     兼容已有部署
@@ -323,15 +341,19 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
                 {(!direct || (draft.provider && !["mock", "codex"].includes(draft.provider))) && (
                   <div className="test">
                     <button type="button" className="btn" onClick={probe}>
-                      {busy === "test" ? "检测中…" : direct ? "测试连接并获取模型" : "测试网关连接"}
+                      {busy === "test" ? "检测中…" : direct ? "测试连接并获取模型"
+                        : isQwen4Profile(draft.profile) ? "测试 Qwen4 网关能力"
+                        : isVisualGatewayProfile(draft.profile) ? "测试 Holo4 网关能力" : "测试网关连接"}
                     </button>
                     {test && <p role="status" className={test.ok ? "ok" : "error"}>{test.text}</p>}
                   </div>
                 )}
               </section>
+              <Qwen4Panel {...editor} probe={gatewayTest} />
+              <Holo4Panel {...editor} probe={gatewayTest} />
               <section>
                 <h3>{draft.profile === "native-realtime" ? "原生语音" : "输入与播报"}</h3>
-                <VoiceFields {...editor} />
+                <VoiceFields {...editor} capabilities={probeCaps} />
                 {usesLocalAsr(draft, saved) && <LocalAsrPanel key={saved.connection_revision}
                   http={http} saved={saved} onDownload={() => setSpeechTest(null)} />}
                 {(voice === "stream" || voice === "gateway") &&

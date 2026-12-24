@@ -180,6 +180,18 @@ details p { margin-top: 8px; }
 .destinations dl { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 8px; font-size: 12px; }
 .destinations dt { color: var(--muted); }
 .destinations dd { overflow-wrap: anywhere; }
+.holo4-panel, .qwen4-panel { border-color: #2f4d63; }
+.holo4-capabilities, .qwen4-capabilities {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  gap: 6px 10px;
+  font-size: 12px;
+}
+.holo4-capabilities dt, .qwen4-capabilities dt { color: var(--muted); }
+.holo4-capabilities dd, .qwen4-capabilities dd { overflow-wrap: anywhere; }
+.holo4-capabilities small, .qwen4-capabilities small { display: block; margin-top: 3px; color: var(--muted); }
+.holo4-panel code, .qwen4-panel code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; }
+.qwen4-panel > small { display: block; margin-bottom: 10px; color: var(--muted); }
 .holo-status, .asr-status {
   display: grid;
   gap: 8px;

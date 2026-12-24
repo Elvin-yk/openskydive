@@ -214,11 +214,10 @@ class AgentEngine:
         self._last_settle_analysis: Any = None
         # Reuse one GatewayClient/WebSocket across tasks on this engine.
         self._gateway_client: GatewayClient | None = None
-        self._gateway_client_key: tuple[str, str, str] | None = None
+        self._gateway_client_key: tuple[str, str, str, int] | None = None
         self._speech_waiting: asyncio.Event = asyncio.Event()
         self._speech_waiting.set()
         self._speech_gen = 0
-
     # ------------------------------------------------------------------ status
     @property
     def active(self) -> bool:
@@ -270,6 +269,9 @@ class AgentEngine:
             "read_only": s.scope.read_only if s and self.active else self.settings.policy == "guide",
             "gateway_url": self.settings.gateway_url if gateway_mode else "",
             "route": self._gateway.route if self._gateway else None,
+            "gateway_capabilities": (
+                dict(self._gateway.session_capabilities) if gateway_mode and self._gateway else {}
+            ),
             "recording": bool(self.settings.record_trajectory),
             "recording_active": self.recording_active,
             "auto_overlay": bool(self.settings.auto_overlay),
@@ -405,7 +407,8 @@ class AgentEngine:
             elif self._gateway_override is not None:
                 self._gateway = self._gateway_override
             else:
-                key = (self.settings.gateway_url, self.settings.gateway_token, route.profile)
+                key = (self.settings.gateway_url, self.settings.gateway_token, route.profile,
+                       self.settings.gateway_frame_width)
                 if self._gateway_client is None or self._gateway_client_key != key:
                     old = self._gateway_client
                     if old is not None:
@@ -418,6 +421,8 @@ class AgentEngine:
                         profile=route.profile,
                         token=self.settings.gateway_token,
                         supported_action_types=self.runtime.supported_actions(),
+                        max_width=(self.settings.gateway_frame_width or None)
+                        if (route.holo4 or route.qwen4) else None,
                     )
                     self._gateway_client_key = key
                 self._gateway = self._gateway_client
@@ -666,9 +671,12 @@ class AgentEngine:
         return True
 
     def _new_live_client(self) -> GatewayClient:
+        plan = resolve_connection(self.settings, gateway=True)
         return self._gateway_override or GatewayClient.continuous(
             self.settings.gateway_url, token=self.settings.gateway_token,
             supported_action_types=self.runtime.supported_actions(),
+            max_width=(self.settings.gateway_frame_width or None)
+            if (plan.holo4 or plan.qwen4) else None,
         )
 
     def _capture_block(self, *, preview: bool = False) -> str:
@@ -2396,7 +2404,7 @@ class AgentEngine:
             await self._emit("action", {
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "ok": True, "detail": detail,
-                "thought": plan.thought, "message": plan.message,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
             })
             return "stopped"
         if t == "confirm_cancel":
@@ -2415,7 +2423,7 @@ class AgentEngine:
             await self._emit("action", {
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "ok": True, "detail": detail,
-                "thought": plan.thought, "message": plan.message,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
             })
             return "continue"
         if t == "inspect":
@@ -2431,7 +2439,7 @@ class AgentEngine:
             await self._emit("action", {
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "ok": True, "detail": detail,
-                "thought": plan.thought, "message": plan.message,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
             })
             await self._emit("reobserve", {"reason": "model_inspect", "step": step_no})
             return "replan"
@@ -2471,7 +2479,7 @@ class AgentEngine:
             await self._emit("action", {
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "ok": approved, "detail": detail,
-                "thought": plan.thought, "message": plan.message,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
             })
             return "replan"
         # task_* operations are client-side queue state, not desktop input.
@@ -2492,10 +2500,19 @@ class AgentEngine:
         await self._emit("action", {
             "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
             "describe": action.describe(), "ok": result.ok, "detail": result.detail,
-            "thought": plan.thought, "message": plan.message,
+            "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
         })
         return "continue" if result.ok else "replan"
 
+    @staticmethod
+    def _plan_meta(plan: ParsedPlan) -> dict[str, Any]:
+        """Protocol v2 response metadata forwarded to status and UI events."""
+        meta: dict[str, Any] = {}
+        if plan.confidence is not None:
+            meta["confidence"] = plan.confidence
+        if plan.response_action_count is not None:
+            meta["response_action_count"] = plan.response_action_count
+        return meta
     async def _handle_plan(
         self,
         session: SessionInfo,
@@ -2540,6 +2557,8 @@ class AgentEngine:
             await self._emit("model_proposal", {
                 "planner": session.planner, "kind": session.first_proposal, "step": session.step + 1,
                 **({"confidence": plan.confidence} if plan.confidence is not None else {}),
+                **({"response_action_count": plan.response_action_count}
+                   if plan.response_action_count is not None else {}),
             })
             if self._interrupted(session):
                 return "replan"
@@ -2696,7 +2715,7 @@ class AgentEngine:
                     ok=True,
                     detail=summary,
                 )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message})
+            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
             if self._interrupted(session):
                 return "replan"
             return await self._finish_task(session, {"step": step_no, "session_id": session.id, "text": summary})
@@ -2748,7 +2767,7 @@ class AgentEngine:
                 ok=True,
                 detail=detail,
             )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message})
+            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
             return "continue"
 
         if action.type in {
@@ -2917,7 +2936,7 @@ class AgentEngine:
                     detail=detail,
                     safety=safety_summary,
                 )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message})
+            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
             self.stop_reason = self.stop_reason or "safety_blocked"
             return "stopped"
 
@@ -2997,7 +3016,7 @@ class AgentEngine:
                         detail=detail,
                         safety=safety_summary,
                     )
-                await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message})
+                await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
                 self.stop_reason = self.stop_reason or "action_declined"
                 return "stopped"
 

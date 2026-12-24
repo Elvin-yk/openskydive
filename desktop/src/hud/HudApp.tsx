@@ -880,6 +880,7 @@ export function HudApp() {
           if (previous && (previous.connection_revision !== next.connection_revision ||
               previous.voice_input !== next.voice_input || previous.gateway_url !== next.gateway_url ||
               previous.gateway_profile !== next.gateway_profile ||
+              previous.gateway_frame_width !== next.gateway_frame_width ||
               previous.effective_base_url !== next.effective_base_url ||
               previous.effective_model !== next.effective_model ||
               previous.effective_stt_base_url !== next.effective_stt_base_url ||
@@ -1214,7 +1215,17 @@ export function HudApp() {
 
   const surface = status?.runtime === "virtual" ? "模拟桌面" : status?.runtime === "browser" ? "隔离网页" : "真实桌面";
   const planner = demo ? "脚本演示" : settings?.vision_only ? "纯视觉" : settings?.local_fast_commands ? "混合" : "模型";
-  const pathSummary = plannerSummary(status?.planner, status?.first_proposal);
+  const pathSummary = plannerSummary(
+    status?.planner, status?.first_proposal, status?.first_confidence, status?.first_action_count,
+  );
+  const gatewayModel = status?.gateway_model;
+  const gatewayIdentity = `${gatewayModel?.id ?? ""} ${gatewayModel?.repository ?? ""} ${gatewayModel?.fp8_repository ?? ""} ${status?.route ?? ""}`;
+  const qwen4Gateway = /qwen4/i.test(gatewayIdentity);
+  const holo4Gateway = !qwen4Gateway && /holo4/i.test(gatewayIdentity);
+  const gatewayReadiness = status?.gateway_readiness?.state === "ready" ? "ready"
+    : status?.gateway_readiness?.state === "unavailable" ? "failed" : "";
+  const gatewayReadinessLabel = gatewayReadiness === "ready" ? "就绪"
+    : gatewayReadiness === "failed" ? "不可用" : "未验证";
   const recent = history.slice(-8);
   const stateLabel = !connected
     ? "正在连接..."
@@ -1283,6 +1294,20 @@ export function HudApp() {
                       title={holo.state === "failed" ? holoFailure(holo) : "查看本机精定位和显存使用情况"}
                       onClick={() => window.skydiveShell?.openSettings()}>
                 Holo {holoSummary(holo)}
+              </button>
+            )}
+            {connected && qwen4Gateway && (
+              <button className={`pop-pill holo ${gatewayReadiness}`} type="button"
+                      title={`Qwen4 网关模型 · ${gatewayModel?.id || "Qwen4-35B-A3B"} · ${gatewayReadinessLabel}${status?.gateway_readiness?.detail ? " · " + status.gateway_readiness.detail : ""}`}
+                      onClick={() => window.skydiveShell?.openSettings()}>
+                Qwen4 · {gatewayReadinessLabel}
+              </button>
+            )}
+            {connected && holo4Gateway && (
+              <button className={`pop-pill holo ${gatewayReadiness}`} type="button"
+                      title={`Holo4 网关模型 · ${gatewayModel?.id || "Holo4-35B-A3B"} · ${gatewayReadinessLabel}${status?.gateway_readiness?.detail ? " · " + status.gateway_readiness.detail : ""}`}
+                      onClick={() => window.skydiveShell?.openSettings()}>
+                Holo4 · {gatewayReadinessLabel}
               </button>
             )}
             {status && status.runtime !== "real" && window.skydiveShell && (

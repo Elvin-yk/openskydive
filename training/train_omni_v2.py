@@ -100,6 +100,17 @@ from training.mtp_stages import (  # noqa: E402
     staged_mtp_schedule,
 )
 from training.omni_lora import lora_targets  # noqa: E402
+from training.qwen4_arch import (  # noqa: E402
+    QWEN4_FAMILY,
+    is_qwen4_config,
+    qwen4_chat_template_kwargs,
+    qwen4_lora_coverage,
+    qwen4_lora_parameter_count,
+    qwen4_lora_targets,
+    qwen4_model_metadata,
+    qwen4_mtp_audit_from_dir,
+    validate_qwen4_lora_coverage,
+)
 from training.v2_labels import OUTCOME_KEYS, has_review_blocker, usable_confidence_score  # noqa: E402
 
 MOCK_MODEL_NAME = "mock-tiny"
@@ -318,6 +329,8 @@ def detect_model_family(config: Any) -> str:
         or "liveomni" in joined
     ):
         return "tlive_omni"
+    if is_qwen4_config(raw if raw is not None else config) or "qwen4" in joined:
+        return "qwen4"
     if "qwen3_5" in joined or "qwen35" in joined:
         return "qwen3_5"
     if "qwen3_vl" in joined or "qwen3vl" in joined:
@@ -366,6 +379,9 @@ def resolve_model_classes(family: str) -> tuple[Any, Any, str]:
                 "transformers.AutoProcessor; refusing to substitute a different family class"
             )
         return cls, proc, "AutoProcessor"
+    if family == "qwen4":
+        cls = getattr(tf, "Qwen4MoeForConditionalGeneration", None) or auto_model
+        return cls, auto_processor, "AutoProcessor"
     if family == "qwen3_5":
         cls = getattr(tf, "Qwen3_5ForConditionalGeneration", None) or auto_model
         return cls, auto_processor, "AutoProcessor"
@@ -2279,6 +2295,10 @@ class ModelBundle:
             if isinstance(img_size, Mapping) and img_size.get("longest_edge"):
                 tlive_kwargs["images_kwargs"] = {"size": dict(img_size)}
             template_kwargs.update(tlive_kwargs)
+        elif family == "qwen4":
+            # Qwen4 thinks by default; OpenSkydive trains/serves the explicit
+            # compact_v2 think: prefix, so disable hidden thinking by default.
+            template_kwargs.update(qwen4_chat_template_kwargs())
         try:
             enc_raw = self.processor.apply_chat_template(messages, **template_kwargs)
         except Exception as exc:
@@ -3234,6 +3254,12 @@ def _load_real_base_and_processor(
             "TLive-Omni requires trust_remote_code=True (pass --trust-remote-code); "
             "refusing fallback to a different model class"
         )
+    if family == "qwen4" and not trust_remote_code:
+        raise RuntimeError(
+            "Qwen4-35B-A3B requires trust_remote_code=True (pass --trust-remote-code) "
+            "for the official Qwen4Tokenizer/Qwen4VLProcessor and qwen4_moe config; "
+            "refusing fallback to a generic processor"
+        )
 
     model_cls, processor_cls, processor_name = resolve_model_classes(family)
     if model_cls is None or processor_cls is None:
@@ -3274,8 +3300,14 @@ def _load_real_base_and_processor(
     }
     if local_only:
         model_kwargs["local_files_only"] = True
-    if family != "tlive_omni":
+    if family not in {"tlive_omni", "qwen4"}:
         model_kwargs["attn_implementation"] = "sdpa"
+    if load_in_4bit and family == "qwen4":
+        log(
+            "warning: bitsandbytes 4-bit quantizes Linear modules only; Qwen4 fused "
+            "routed-expert parameters and the 20B PLE/ngram embedding stay full precision. "
+            "Use the FP8/NVFP4 Qwen4 checkpoint path for 96GB training."
+        )
     if load_in_4bit:
         if importlib.util.find_spec("bitsandbytes") is None:
             raise RuntimeError(
@@ -4198,8 +4230,32 @@ def _train_sft(
     if is_mock and mock_info.get("mock_config") is not None:
         mock_info["mock_config"]["vocab_size"] = int(action_info["vocab_size"])
 
+    base_family = (
+        "mock_tiny"
+        if is_mock
+        else (
+            str(getattr(base_model, "_openskydive_model_family", "") or "")
+            or detect_model_family(config)
+            or "unknown"
+        )
+    )
     lora_mode = "vision-attn" if args.vision_lora else "none"
-    lora_opts = lora_targets(lora_mode)
+    qwen4_coverage: dict[str, Any] | None = None
+    expected_lora_params = 0
+    if base_family == "qwen4":
+        if lora_mode != "none":
+            log("ERROR: Qwen4 Skill LoRA keeps the vision tower frozen; --vision-lora is not supported for Qwen4")
+            return 2
+        lora_opts = qwen4_lora_targets("none")
+        qwen4_coverage = validate_qwen4_lora_coverage(base_model, config)
+        expected_lora_params = qwen4_lora_parameter_count(base_model, int(args.lora_r))
+        log(
+            "qwen4 LoRA targets: "
+            f"counts={qwen4_coverage['counts']} expected={qwen4_coverage['expected']} "
+            f"estimated_params={expected_lora_params:,} rank={int(args.lora_r)}"
+        )
+    else:
+        lora_opts = lora_targets(lora_mode)
     lora_cfg = LoraConfig(
         r=int(args.lora_r),
         lora_alpha=int(args.lora_alpha),
@@ -4209,6 +4265,30 @@ def _train_sft(
         task_type="CAUSAL_LM",
     )
     wrapped = get_peft_model(base_model, lora_cfg)
+    actual_lora_params = sum(
+        int(p.numel())
+        for name, p in wrapped.named_parameters()
+        if p.requires_grad and ".lora_" in name
+    )
+    if base_family == "qwen4":
+        if actual_lora_params != expected_lora_params:
+            raise RuntimeError(
+                "Qwen4 LoRA parameter mismatch after PEFT injection: "
+                f"expected={expected_lora_params} actual={actual_lora_params} "
+                f"targets={lora_opts.get('target_modules')}"
+            )
+        # Fail closed if any PEFT adapter landed outside the intended projections.
+        allowed_markers = (".linear_attn.in_proj_qkv.", ".linear_attn.in_proj_z.",
+                            ".linear_attn.out_proj.", ".self_attn.q_proj.",
+                            ".self_attn.k_proj.", ".self_attn.v_proj.",
+                            ".self_attn.o_proj.", ".mlp.shared_expert.gate_proj.",
+                            ".mlp.shared_expert.up_proj.", ".mlp.shared_expert.down_proj.")
+        bad_adapters = sorted(
+            name for name, p in wrapped.named_parameters()
+            if p.requires_grad and ".lora_" in name and not any(m in name for m in allowed_markers)
+        )
+        if bad_adapters:
+            raise RuntimeError(f"Qwen4 LoRA adapters outside allowed targets: {bad_adapters[:6]}")
     memory_info = _enable_training_memory_options(
         wrapped,
         base_model,
@@ -4258,6 +4338,7 @@ def _train_sft(
     branch_counts = _count_branch_params(wrapped)
     lora_info = {
         "mode": lora_mode,
+        "family": base_family,
         "r": int(args.lora_r),
         "lora_alpha": int(args.lora_alpha),
         "lora_dropout": float(args.lora_dropout),
@@ -4265,7 +4346,17 @@ def _train_sft(
         "exclude_modules": lora_opts.get("exclude_modules"),
         "vision_lora": bool(args.vision_lora),
         "trainable_by_branch": branch_counts,
+        "estimated_lora_params": int(expected_lora_params),
+        "actual_lora_params": int(actual_lora_params),
     }
+    if qwen4_coverage is not None:
+        lora_info["qwen4_coverage"] = {
+            "complete": qwen4_coverage["complete"],
+            "counts": qwen4_coverage["counts"],
+            "expected": qwen4_coverage["expected"],
+            "layers": qwen4_coverage["layers"],
+            "projections": qwen4_coverage["projections"],
+        }
     log(
         f"trainable params: {trainable_total:,} by branch: {branch_counts} "
         f"use_cache=False gradient_checkpointing={memory_info.get('gradient_checkpointing_enabled')}"
@@ -4595,6 +4686,13 @@ def _train_sft(
         "data": str(data_path),
         "created": now_iso(),
     }
+    if model_family == "qwen4":
+        meta["qwen4"] = qwen4_model_metadata(config)
+        if Path(str(args.model)).is_dir():
+            try:
+                meta["qwen4_mtp_audit"] = qwen4_mtp_audit_from_dir(args.model, config)
+            except Exception as exc:
+                meta["qwen4_mtp_audit_error"] = f"{type(exc).__name__}: {exc}"
     if has_general_qa_dataset:
         meta["general_qa_rows_in_data"] = int(general_qa_rows_in_data)
         meta["action_rows_in_data"] = int(len(records) - general_qa_rows_in_data)
@@ -4758,6 +4856,23 @@ def _train_mtp(
         param.requires_grad_(False)
     for param in unwrapped.parameters():
         param.requires_grad_(False)
+
+    if bundle.model_family == "qwen4":
+        # Qwen4 Gated Residual layers operate on hc_count * hidden (4x2048)
+        # HC streams before hyper_connection_mixer, and Hugging Face ignores
+        # checkpoint `mtp.*` weights.  The generic decoder-block-clone MTPStack
+        # is therefore incompatible; fail closed instead of training a broken
+        # stack.  See training/qwen4_arch.py::qwen4_mtp_weight_audit.
+        if Path(str(args.model)).is_dir():
+            qwen4_audit = qwen4_mtp_audit_from_dir(args.model, bundle.config)
+            log(f"Qwen4 MTP weight audit: {qwen4_audit}")
+        log(
+            "ERROR: Qwen4 MTP training requires the HC-stream Qwen4 MTP adapter "
+            "(pretrained mtp.* weights via custom loader / SGLang NEXTN); the generic "
+            "MTPStack clones a decoder layer expecting post-mixer hidden states and is "
+            "not supported for qwen4_moe. Use the S2b Qwen4 MTP implementation path."
+        )
+        return 2
 
     stack = MTPStack.from_base(unwrapped, num_layers=stage_index)
     previous_state_loaded = 0

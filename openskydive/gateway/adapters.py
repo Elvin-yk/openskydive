@@ -52,13 +52,26 @@ class AdapterCapabilities:
     incremental_audio: bool = False
     action_schema: str = "openskydive.actions.v3"
     max_actions: int = 3
-    confidence: bool = True
+    # Feature flags are fail-closed: an adapter advertises confidence/MTP only
+    # after implementing the corresponding parsing or decoding path.
+    confidence: bool = False
+    mtp: bool = False
+    mtp_layers: int = 0
+    # Optional JSON-serializable model identity/config exposed in gateway
+    # session metadata and `/gateway/v1/health`.
+    model: dict[str, Any] | None = None
     # Canonical action types this adapter can actually emit/validate.  Gateway
     # capability negotiation advertises only this subset.
     actions: tuple[str, ...] | None = CANONICAL_ACTION_TYPES
 
     def __post_init__(self) -> None:
         self.actions = canonical_action_subset(self.actions)
+        if not isinstance(self.model, dict):
+            self.model = None
+        if not isinstance(self.mtp_layers, int) or isinstance(self.mtp_layers, bool) or self.mtp_layers < 0:
+            self.mtp_layers = 0
+        if not self.mtp:
+            self.mtp_layers = 0
 
 
 @dataclass
@@ -142,6 +155,35 @@ class InferenceAdapter(ABC):
     @abstractmethod
     async def open(self, cfg: SessionConfig) -> AdapterSession:
         raise NotImplementedError
+
+    def runtime_status(self) -> dict[str, Any]:
+        """Advertised model identity, implemented features and runtime readiness."""
+        caps = self.capabilities()
+        model = dict(caps.model) if isinstance(caps.model, dict) else None
+        return {
+            "route": self.route,
+            "model": model,
+            "readiness": {
+                "state": "unverified",
+                "checked": False,
+                "detail": "Adapter has not probed its runtime.",
+                "checked_at": None,
+            },
+            "capabilities": {
+                "actions": list(canonical_action_subset(caps.actions)),
+                "max_actions": int(caps.max_actions),
+                "confidence": bool(caps.confidence),
+                "mtp": bool(caps.mtp),
+                "mtp_layers": int(caps.mtp_layers),
+                "audio": bool(caps.audio),
+                "incremental_audio": bool(caps.incremental_audio),
+                "live_vision": bool(caps.live_vision),
+                "streaming_actions": bool(caps.streaming_actions),
+                "temporal_frames": int(caps.temporal_frames),
+                "max_fps": int(caps.max_fps),
+                "max_frame_width": int(caps.max_frame_width),
+            },
+        }
 
 
 def _map_provider_error(exc: Exception) -> ProtocolError:
@@ -491,6 +533,8 @@ class StepProviderAdapter(InferenceAdapter):
             max_fps=max_fps,
             max_frame_width=1280,
             modes=("step",),
+            # _StepAdapterSession parses optional plan.confidence metadata.
+            confidence=True,
         )
 
     def capabilities(self) -> AdapterCapabilities:
@@ -637,6 +681,8 @@ class RealtimeProviderAdapter(InferenceAdapter):
             max_fps=max_fps,
             max_frame_width=1280,
             modes=("step", "realtime"),
+            # _RealtimeAdapterSession forwards optional parse_plans confidence.
+            confidence=True,
         )
 
     def capabilities(self) -> AdapterCapabilities:
@@ -741,6 +787,33 @@ class GatewayAdapterOptions:
     max_new_tokens: int | None = None
 
 
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+
+
 def build_default_registry(
     settings: Settings,
     *,
@@ -771,6 +844,56 @@ def build_default_registry(
         from .holo_visual import HoloVllmAdapter
 
         registry.register(HoloVllmAdapter(settings.effective_base_url, settings.effective_model))
+        return registry
+
+    if settings.provider == "holo4":
+        from .holo4 import Holo4Adapter
+
+        registry.register(
+            Holo4Adapter(
+                settings.effective_base_url,
+                settings.effective_model,
+                api_key=settings.effective_api_key,
+                output_format=os.environ.get("OPENSKYDIVE_HOLO4_FORMAT", "compact").strip().lower() or "compact",
+                max_actions=_env_int("OPENSKYDIVE_HOLO4_MAX_ACTIONS", 3),
+                confidence=_env_flag("OPENSKYDIVE_HOLO4_CONFIDENCE", True),
+                max_pixels=(opts.image_max_pixels if opts.image_max_pixels is not None else _env_int("OPENSKYDIVE_HOLO4_MAX_PIXELS", 1280 * 720)),
+                max_width=_env_int("OPENSKYDIVE_HOLO4_MAX_WIDTH", 1280),
+                max_tokens=(opts.max_new_tokens if opts.max_new_tokens is not None else _env_int("OPENSKYDIVE_HOLO4_MAX_TOKENS", 512)),
+                timeout=_env_float("OPENSKYDIVE_HOLO4_TIMEOUT", 120.0),
+                image_quality=_env_int("OPENSKYDIVE_HOLO4_IMAGE_QUALITY", 85),
+                high_res_crop=_env_flag("OPENSKYDIVE_HOLO4_HIGH_RES_CROP", False),
+                chat_template_kwargs=_env_flag("OPENSKYDIVE_HOLO4_CHAT_TEMPLATE_KWARGS", True),
+                max_fps=max(1, min(30, int(settings.fps or 4))),
+            )
+        )
+        return registry
+
+    if settings.provider == "qwen4":
+        from .qwen4 import Qwen4Adapter
+
+        registry.register(
+            Qwen4Adapter(
+                settings.effective_base_url,
+                settings.effective_model,
+                api_key=settings.effective_api_key,
+                output_format=os.environ.get("OPENSKYDIVE_QWEN4_FORMAT", "compact").strip().lower() or "compact",
+                max_actions=_env_int("OPENSKYDIVE_QWEN4_MAX_ACTIONS", 3),
+                confidence=_env_flag("OPENSKYDIVE_QWEN4_CONFIDENCE", True),
+                max_pixels=(opts.image_max_pixels if opts.image_max_pixels is not None else _env_int("OPENSKYDIVE_QWEN4_MAX_PIXELS", 1280 * 720)),
+                max_width=_env_int("OPENSKYDIVE_QWEN4_MAX_WIDTH", 1280),
+                max_tokens=(opts.max_new_tokens if opts.max_new_tokens is not None else _env_int("OPENSKYDIVE_QWEN4_MAX_TOKENS", 512)),
+                timeout=_env_float("OPENSKYDIVE_QWEN4_TIMEOUT", 120.0),
+                image_quality=_env_int("OPENSKYDIVE_QWEN4_IMAGE_QUALITY", 85),
+                high_res_crop=_env_flag("OPENSKYDIVE_QWEN4_HIGH_RES_CROP", False),
+                chat_template_kwargs=_env_flag("OPENSKYDIVE_QWEN4_CHAT_TEMPLATE_KWARGS", True),
+                enable_thinking=_env_flag("OPENSKYDIVE_QWEN4_THINKING", False),
+                reasoning_effort=(
+                    os.environ.get("OPENSKYDIVE_QWEN4_REASONING_EFFORT", "off").strip().lower() or "off"
+                ),
+                max_fps=max(1, min(30, int(settings.fps or 4))),
+            )
+        )
         return registry
 
     if settings.provider == "qwen-stream":
