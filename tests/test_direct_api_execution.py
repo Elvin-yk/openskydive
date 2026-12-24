@@ -142,7 +142,7 @@ def test_focus_change_discards_pending_typing():
 
     requests = asyncio.run(_run(runtime, [
         {"type": "key", "keys": "ctrl+l"}, {"type": "type", "text": "2048"},
-    ], on_request=change_during_inference, expected_status="error"))
-    assert [a.type for a in runtime.inputs] == ["key"]
-    assert len(requests) == 2
-    assert any(e["data"].get("cause") == "foreground_changed" for e in runtime.events if e["type"] == "error")
+    ], on_request=change_during_inference, expected_status="done"))
+    # Under D175, non-protected foreground changes in Route A no longer abort pending typing.
+    assert [a.type for a in runtime.inputs] == ["key", "type"]
+    assert len(requests) == 3

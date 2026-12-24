@@ -18,75 +18,7 @@ def make_app(tmp_path, **kwargs):
     return app, settings, runtime
 
 
-@pytest.mark.parametrize("transport", ["http", "ws"])
-def test_voice_review_keeps_request_id_and_edited_text_across_transports(tmp_path, monkeypatch, transport):
-    from openskydive.agent import AgentEngine
-
-    async def main():
-        observed = []
-
-        async def plan(self, session):
-            observed.append((session.source, session.task, session.planning_task, session.scope.literal))
-            return "done"
-
-        monkeypatch.setattr(AgentEngine, "_run_turns", plan)
-        app, _, _ = make_app(tmp_path)
-        async with TestClient(TestServer(app)) as client:
-            async with client.ws_connect("/ws?frames=0") as socket:
-                assert (await socket.receive_json(timeout=3))["type"] == "snapshot"
-                transcript = "in the current notepad document type river side"
-                await socket.send_json({"type": "task", "text": transcript, "source": "voice"})
-
-                async def event(kind):
-                    while True:
-                        message = await socket.receive_json(timeout=3)
-                        if message["type"] == "event" and message["event"]["type"] == kind:
-                            return message["event"]["data"]
-
-                data = await event("confirm_request")
-                assert data["category"] == "voice_text" and data["voice_text"] == "river side"
-                rid = data["request_id"]
-                if transport == "http":
-                    response = await client.post("/api/session/message", json={"text": "好"})
-                    assert response.status == 409 and (await response.json())["code"] == "confirmation_required"
-                else:
-                    await socket.send_json({"type": "message", "text": "好"})
-                    while (message := await socket.receive_json(timeout=3))["type"] != "error":
-                        assert message.get("event", {}).get("type") != "confirm_result"
-                    assert message["code"] == "confirmation_required"
-                for invalid in ({"confirmed": False}, [False], "true", 1, 0, None):
-                    payload = {"approved": invalid, "request_id": rid, "voice_text": "Unapproved"}
-                    if transport == "http":
-                        result = await client.post("/api/session/confirm", json=payload)
-                        assert not (await result.json())["ok"]
-                    else:
-                        await socket.send_json({"type": "confirm", **payload})
-                        while (message := await socket.receive_json(timeout=3))["type"] != "error":
-                            assert message.get("event", {}).get("type") != "confirm_result"
-                        assert message["code"] == "confirmation_invalid"
-                    assert not observed
-                for patch in ({"request_id": "other"}, {"voice_text": None}, {"voice_text": []},
-                              {"voice_text": "bad\nline"}, {"alternative": "point"}):
-                    payload = {"approved": True, "request_id": rid, "voice_text": "Wrong", **patch}
-                    result = await client.post("/api/session/confirm", json=payload)
-                    assert (await result.json())["ok"] is False
-                assert not observed
-                payload = {"approved": True, "request_id": rid, "voice_text": "Riverside"}
-                if transport == "ws":
-                    await socket.send_json({"type": "confirm", **payload})
-                else:
-                    result = await client.post("/api/session/confirm", json=payload)
-                    assert (await result.json())["ok"] is True
-                assert (await event("session_end"))["status"] == "done"
-                assert observed == [("voice", transcript, 'In the current Notepad document, type "Riverside"', "Riverside")]
-                expired = await client.post("/api/session/confirm", json=payload)
-                assert (await expired.json())["ok"] is False
-
-    asyncio.run(main())
-
-
-@pytest.mark.parametrize("fresh_edit", ["记事本里面输入Moon。", "把记事本里的Moon删掉。", "记事本里把蓝天重复一次。"])
-def test_voice_reply_is_bound_to_one_question_and_keeps_its_source(tmp_path, monkeypatch, fresh_edit):
+def test_voice_reply_is_bound_to_one_question_and_keeps_its_source(tmp_path, monkeypatch):
     from openskydive.agent import AgentEngine
 
     async def plan(self, session):
@@ -123,73 +55,89 @@ def test_voice_reply_is_bound_to_one_question_and_keeps_its_source(tmp_path, mon
                 await receive("ask")
                 await socket.send_json(reply)
                 assert "question changed" in (await receive("error"))["message"]
-                await socket.send_json({**reply, "reply_revision": 1, "text": fresh_edit})
-                assert (await receive("user_message"))["data"]["discarded"]
-                assert (await receive("error"))["data"]["code"] == "dictation_reply"
-                assert (await receive("session_end"))["data"]["status"] == "stopped"
+                # Under D174, dictation reply blocking is removed so a valid voice answer resolves the question.
+                await socket.send_json({**reply, "reply_revision": 1, "text": "Name field"})
+                assert (await receive("user_message"))["data"] == {"text": "Name field", "source": "voice"}
+                assert (await receive("session_end"))["data"]["status"] == "done"
     asyncio.run(main())
 
 
 @pytest.mark.parametrize("gateway", [False, True])
 @pytest.mark.parametrize("voice", ["stream", "whisper"])
 def test_step_speech_interrupt_retires_only_the_matching_review(tmp_path, gateway, voice):
+    from openskydive.agent import AgentEngine
+
     async def main():
         settings = Settings(provider="mock", gateway_profile="step", voice_input=voice,
                             stt_base_url="http://127.0.0.1:1", gateway_url="http://127.0.0.1:1" if gateway else "")
         app, _, _ = make_app(tmp_path, settings=settings)
-        async with TestClient(TestServer(app)) as client:
-            async with client.ws_connect("/ws?frames=0") as socket:
-                snap = await socket.receive_json(timeout=3)
-                revision = snap["data"]["settings"]["connection_revision"]
 
-                async def receive(kind):
-                    while True:
-                        message = await socket.receive_json(timeout=3)
-                        if message["type"] == kind:
-                            return message
-                        if message["type"] == "event" and message["event"]["type"] == kind:
-                            return message["event"]
+        async def pending_confirm(self, session):
+            from openskydive.actions import Action, ParsedPlan
+            from openskydive.safety import Verdict
 
-                async def review():
-                    await socket.send_json({"type": "task", "source": "voice", "revision": revision,
-                                            "text": "in the team name field type new name"})
-                    request = await receive("confirm_request")
-                    assert request["data"]["category"] == "voice_text"
-                    return request["session_id"], request["data"]["request_id"]
+            action = Action(type="type", text="rm -v -r -f /tmp/build")
+            verdict = Verdict("confirm", "destructive", "Confirm risky action")
+            await self._ask_confirmation(session, 1, action, verdict, ParsedPlan(action=action), [])
+            return "stopped"
 
-                sid, rid = await review()
-                onset = {"type": "speech_interrupt", "revision": revision, "session_id": sid}
-                await socket.send_json(onset)  # No microphone listener yet.
-                await socket.send_json({"type": "voice_state", "state": "listening", "revision": revision})
-                await socket.send_json({**onset, "session_id": "other"})
-                await socket.send_json({**onset, "revision": revision + 1})
-                await socket.send_json({"type": "speech_interrupt", "revision": revision})
-                await socket.send_json({"type": "message", "text": "yes", "reply_to": sid})
-                assert "question changed" in (await receive("error"))["message"]
-                await socket.send_json({"type": "ping"})
-                await receive("pong")
-                status = (await (await client.get("/api/status")).json())["status"]
-                assert status["active"] and status["confirmation"]["request_id"] == rid
+        original_run = AgentEngine._run_turns
+        AgentEngine._run_turns = pending_confirm
+        try:
+            async with TestClient(TestServer(app)) as client:
+                async with client.ws_connect("/ws?frames=0") as socket:
+                    snap = await socket.receive_json(timeout=3)
+                    revision = snap["data"]["settings"]["connection_revision"]
 
-                await socket.send_json(onset)
-                assert (await receive("session_end"))["data"]["status"] == "stopped"
-                expired = await client.post("/api/session/confirm", json={
-                    "approved": True, "request_id": rid, "voice_text": "Late reply",
-                })
-                assert (await expired.json())["ok"] is False
-                await socket.send_json({"type": "task", "source": "voice", "previous_session": None,
-                                        "revision": revision, "text": "a stale final"})
-                assert "Task changed" in (await receive("error"))["message"]
-                new_id, new_rid = await review()
-                assert new_id != sid
-                await socket.send_json(onset)
-                await socket.send_json({"type": "voice_state", "state": "idle", "revision": revision})
-                await socket.send_json({**onset, "session_id": new_id})
-                await socket.send_json({"type": "ping"})
-                await receive("pong")
-                rejected = await client.post("/api/session/confirm", json={"approved": False, "request_id": new_rid})
-                assert (await rejected.json())["ok"] is True
-                assert (await receive("session_end"))["data"]["status"] == "stopped"
+                    async def receive(kind):
+                        while True:
+                            message = await socket.receive_json(timeout=3)
+                            if message["type"] == kind:
+                                return message
+                            if message["type"] == "event" and message["event"]["type"] == kind:
+                                return message["event"]
+
+                    async def review():
+                        await socket.send_json({"type": "task", "source": "voice", "revision": revision,
+                                                "text": "remove temp build"})
+                        request = await receive("confirm_request")
+                        return request["session_id"], request["data"]["request_id"]
+
+                    sid, rid = await review()
+                    onset = {"type": "speech_interrupt", "revision": revision, "session_id": sid}
+                    await socket.send_json(onset)  # No microphone listener yet.
+                    await socket.send_json({"type": "voice_state", "state": "listening", "revision": revision})
+                    await socket.send_json({**onset, "session_id": "other"})
+                    await socket.send_json({**onset, "revision": revision + 1})
+                    await socket.send_json({"type": "speech_interrupt", "revision": revision})
+                    await socket.send_json({"type": "message", "text": "yes", "reply_to": sid})
+                    assert "question changed" in (await receive("error"))["message"]
+                    await socket.send_json({"type": "ping"})
+                    await receive("pong")
+                    status = (await (await client.get("/api/status")).json())["status"]
+                    assert status["active"] and status["confirmation"]["request_id"] == rid
+
+                    await socket.send_json(onset)
+                    assert (await receive("session_end"))["data"]["status"] == "stopped"
+                    expired = await client.post("/api/session/confirm", json={
+                        "approved": True, "request_id": rid,
+                    })
+                    assert (await expired.json())["ok"] is False
+                    await socket.send_json({"type": "task", "source": "voice", "previous_session": None,
+                                            "revision": revision, "text": "a stale final"})
+                    assert "Task changed" in (await receive("error"))["message"]
+                    new_id, new_rid = await review()
+                    assert new_id != sid
+                    await socket.send_json(onset)
+                    await socket.send_json({"type": "voice_state", "state": "idle", "revision": revision})
+                    await socket.send_json({**onset, "session_id": new_id})
+                    await socket.send_json({"type": "ping"})
+                    await receive("pong")
+                    rejected = await client.post("/api/session/confirm", json={"approved": False, "request_id": new_rid})
+                    assert (await rejected.json())["ok"] is True
+                    assert (await receive("session_end"))["data"]["status"] == "stopped"
+        finally:
+            AgentEngine._run_turns = original_run
 
     asyncio.run(main())
 

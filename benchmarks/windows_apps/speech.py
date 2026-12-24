@@ -8,7 +8,8 @@ from unicodedata import normalize
 
 from benchmarks.flash_compare import _percentiles
 from benchmarks.voice_replay import InvalidTranscript, RecognitionFailure, recognize, recognize_wav
-from openskydive.client.dictation import Dictation, incomplete_entry, parse_dictation, speech_handoff
+from openskydive.client.control_state import StateRequest, state_request
+from openskydive.client.dictation import Dictation, document_edit, incomplete_entry, parse_dictation, speech_handoff
 from openskydive.client.scope import TaskScope
 
 from . import Case
@@ -19,15 +20,15 @@ def _compact(text: str) -> str:
     return "".join(c for c in text.casefold() if c.isalnum())
 
 
-def _binding(scope: TaskScope, draft: Dictation | None) -> tuple[str, str]:
+def _binding(goal: StateRequest | None, op: str, draft: Dictation | None) -> tuple[str, str]:
     """Compare the requested operation and destination separately from the value."""
-    if goal := scope.control_goal:
+    if goal is not None:
         kind = "select" if goal.pattern == "SelectionItem" else ("check" if goal.desired else "uncheck")
         return kind, normalize("NFC", goal.name).casefold()
     if draft and draft.label:
         return "field", normalize("NFC", draft.label).casefold()
-    if draft or scope.document_op:
-        return (draft.operation if draft else scope.document_op), "notepad"
+    if draft or op:
+        return (draft.operation if draft else op), "notepad"
     return "unbound", ""
 
 
@@ -41,8 +42,9 @@ def _interpret(text: str) -> tuple[str, tuple[str, str], str]:
         draft = parse_dictation(text)
     except ValueError:
         return "ambiguous", ("handoff", ""), ""
+    op, literal = document_edit(text)
     return ("review" if draft and draft.review else "ordinary",
-            _binding(scope, draft), draft.text if draft else scope.literal)
+            _binding(state_request(text), op, draft), draft.text if draft else literal)
 
 
 def agreement(case: Case, transcript: str) -> dict:

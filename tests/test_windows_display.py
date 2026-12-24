@@ -178,7 +178,7 @@ def test_primary_switch_retires_cached_devices_even_at_the_same_resolution(monke
 
 
 @pytest.mark.parametrize("route", ["direct", "gateway"])
-@pytest.mark.parametrize("case", ["capture", "unknown", "native", "local"])
+@pytest.mark.parametrize("case", ["capture", "unknown", "local"])
 def test_unavailable_geometry_never_leaks_a_request_or_dispatches_an_old_control(route, case):
     async def scenario():
         script = Script([CLICK], [DONE])

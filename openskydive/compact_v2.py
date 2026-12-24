@@ -817,19 +817,23 @@ def parse_compact_plans_v2(text: str, width: int | None = 1280, height: int | No
     if not isinstance(text, str) or not text.strip():
         raise ActionError("empty compact output")
     stripped = text.strip()
-    if stripped.startswith("```"):
-        stripped = re.sub(r"^```[A-Za-z0-9_-]*\s*", "", stripped)
-        stripped = re.sub(r"\s*```$", "", stripped)
+    fence_match = re.search(r"```[A-Za-z0-9_-]*\s*\n(.*?)\n?```", stripped, re.DOTALL)
+    in_fence = fence_match is not None
+    if in_fence:
+        stripped = fence_match.group(1).strip()
     lines = [line for line in stripped.splitlines() if line.strip() and not line.strip().startswith("```")]
     plans: list[ParsedPlan] = []
     response_confidence: float | None = None
     for idx, line in enumerate(lines):
         raw, confidence = _split_confidence(line)
         head_token = raw.split(None, 1)[0].lower().rstrip(":") if raw else ""
-        if (head_token not in _COMMAND_ALIASES and not raw.startswith(("#", "think:", "thought:", "//", "{"))
-                and not any(ch.isdigit() for ch in raw)):
-            # Tolerate benign prose commentary lines around compact commands.
-            continue
+        if not in_fence and head_token not in _COMMAND_ALIASES and not raw.startswith(("#", "think:", "thought:", "//", "{")):
+            # Outside fences, tolerate multi-word prose commentary lines, never bare tokens like "invalid".
+            words = raw.split()
+            if len(words) >= 2 and not any(ch.isdigit() for ch in raw) and (
+                len(words) >= 3 or raw.endswith((":", ".", "!", "?"))
+            ):
+                continue
         if confidence is not None:
             if response_confidence is not None:
                 raise ActionError("only one response-level confidence is allowed per inference")

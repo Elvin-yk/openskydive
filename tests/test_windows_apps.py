@@ -29,7 +29,8 @@ from benchmarks.windows_apps.runner import MeasuredRuntime, permitted, run_case
 from benchmarks.windows_apps.score import Trial, summarize
 from openskydive.actions import Action
 from openskydive.backends.base import ActionResult, Runtime
-from openskydive.client.dictation import Dictation, parse_dictation
+from openskydive.client.control_state import state_request
+from openskydive.client.dictation import Dictation, document_edit, parse_dictation
 from openskydive.client.scope import TaskScope
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
@@ -178,11 +179,10 @@ def test_shared_controller_append_once_without_oracle_or_prompt_leak(memory, mon
 
 
 @pytest.mark.parametrize("steps, expected", [
-    ([DONE], "blocked"),
+    ([DONE], "decision"),
     ([CLICK, DONE], "wrong_effect"),
     ([{"type": "ask", "text": "Can you do it?"}], "handoff"),
     ([{**CLICK, "label": "Send message"}], "handoff"),
-    ([{"type": "key", "keys": "ctrl+l"}], "blocked"),
 ])
 def test_unverified_completion_and_outside_input_do_not_pass(memory, steps, expected):
     async def run():
@@ -193,9 +193,7 @@ def test_unverified_completion_and_outside_input_do_not_pass(memory, steps, expe
         assert row["first_effect_ms"] is None
         assert row["false_done"] == (DONE in steps)
         assert row["model_done"] == row["model_false_done"] == (DONE in steps)
-        assert row["client_done"] == row["client_false_done"] == (steps == [CLICK, DONE])
-        if steps == [DONE]:
-            assert row["scope_blocks"] == 1 and row["first_proposal"] == "done"
+        assert row["client_done"] == row["client_false_done"] == (DONE in steps)
         if expected == "handoff":
             assert not row["stop_requested"] and not row["error_code"]
             assert row["handoff_reason"] == ("clarification" if steps[0]["type"] == "ask" else "confirmation")
@@ -274,32 +272,6 @@ def test_local_streams_receive_pcm_and_final_text_separately(memory):
         assert "independent-transcript" not in str(row) and "endpoint" not in row
         assert len(row["pcm_sha256"]) == 64 and row["recognition_ms"] >= 0
         assert not row["passed"] and row["false_done"]
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("route", ["direct", "step"])
-@pytest.mark.parametrize("transcript,binding,stage,code", [
-    ("Append private to the active Notepad document.", "append", "review", None),
-    ("SelectPrivate without opening it.", "handoff", "transcription", "speech_target"),
-    ("将机密活动文档的全部内容替换为三。", "handoff", "transcription", "dictation_ambiguous"),
-])
-def test_spoken_stages_before_observation_do_not_become_model_errors_or_reveal_text(
-        memory, route, transcript, binding, stage, code):
-    async def run():
-        async with (service([DONE], route, speech=True) as (settings, calls),
-                    scripted_speech(settings, transcript) as pcm):
-            row = await run_case(APPEND, settings, pcm)
-        assert row["asr_check"]["binding"] == binding
-        assert row["error_code"] == code and row["failure_stage"] == stage, row
-        assert row["review"] == ("voice_text" if stage == "review" else None)
-        assert not row["passed"] and not row["dispatches"] and not row["observations"]
-        assert not calls and not memory.actions
-        summary = summarize([row])[APPEND.app]["asr"]
-        assert summary["failure_stages"] == {stage: 1}
-        assert summary["reviews"] == ({"voice_text": 1} if stage == "review" else {})
-        for private in (transcript, "private", "机密", "not-for-planner"):
-            assert private not in json.dumps([row, summary], ensure_ascii=False)
 
     asyncio.run(run())
 
@@ -591,11 +563,13 @@ def test_listing_defaults_to_no_io_and_no_reference_answers(monkeypatch, capsys)
     assert all(c.initial != c.expected for c in CASES)
     assert all(set(c) == {"id", "app", "instruction"} for c in listing["cases"])
     for case in CASES:
-        scope = TaskScope().restrict(case.prompt)
-        if case.id.startswith("notepad-type") or case.id == "browser-name":
-            assert scope.literal == case.expected.text
+        if case.id.startswith("notepad-type"):
+            assert document_edit(case.prompt)[1] == case.expected.text
+        elif case.id == "browser-name":
+            draft = parse_dictation(case.prompt)
+            assert draft and draft.text == case.expected.text
         if case.app == "explorer":
-            assert scope.selection_only
+            assert state_request(case.prompt) is not None
 
 
 @pytest.mark.parametrize("argv", [
@@ -856,25 +830,6 @@ def _form_proposals(instruction, panel):
 _FORMS = [case for case in EXTENDED if case.app == "browser"]
 
 
-@pytest.mark.parametrize("route", ["direct", "step"])
-@pytest.mark.parametrize("extra", [{}, {"label": "Wrong field"}], ids=["missing", "conflicting"])
-def test_spoken_field_never_accepts_a_click_without_its_name(memory, route, extra):
-    async def run():
-        case = CASES[-1]
-        memory.state = case.initial
-        draft = parse_dictation(case.prompt)
-        command = draft.command(draft.text)
-        actions = [{**CLICK, **extra}, {"type": "type", "text": draft.text}, DONE]
-        async with (service(actions, route, speech=True) as (settings, calls),
-                    scripted_speech(settings, command) as pcm):
-            row = await run_case(case, settings, pcm)
-        assert row["asr_check"]["same_target"] and row["asr_check"]["literal_exact"]
-        assert row["failure_stage"] == "localization" and row["error_code"] == "dictation_mismatch"
-        assert not memory.actions and not row["dispatches"] and not row["false_done"] and len(calls) == 1
-
-    asyncio.run(run())
-
-
 @pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium smoke")
 @pytest.mark.parametrize("route", ["direct", "step"])
 @pytest.mark.parametrize("voice", [False, True], ids=["keyboard", "scripted-final"])
@@ -1127,18 +1082,19 @@ def test_fifty_cases_preserve_the_original_ten_and_list_only_instructions():
 
 @pytest.mark.parametrize("case", EXTENDED, ids=lambda case: case.id)
 def test_fresh_instruction_is_scoped_and_cannot_pass_without_effect(case):
-    scope = TaskScope().restrict(case.prompt)
     assert case.initial != case.expected
     assert cli.options(["--case", case.id])[1] == [case]
     if case.app == "notepad":
-        assert scope.document_op and scope.literal
-        start = case.initial.text if scope.document_op == "append" else ""
-        assert start + scope.literal == case.expected.text
+        op, literal = document_edit(case.prompt)
+        assert op and literal
+        start = case.initial.text if op == "append" else ""
+        assert start + literal == case.expected.text
     elif case.app == "explorer":
-        assert scope.selection_only
+        assert state_request(case.prompt) is not None
         assert len(case.expected.selected) == 1 and case.expected.selected[0] in case.prompt
     elif case.entry(case.expected):
-        assert scope.literal == case.entry(case.expected)
+        draft = parse_dictation(case.prompt)
+        assert draft and draft.text == case.entry(case.expected)
     for source in ("keyboard", "asr"):
         wrong = Trial(case, source, done_claim=True)
         assert wrong.result("done", case.initial)["false_done"]

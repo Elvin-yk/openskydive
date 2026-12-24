@@ -4,10 +4,12 @@ import pytest
 
 from openskydive.actions import Action
 from openskydive.client.dictation import (
-    bare_notepad_dictation, completes_entry, form_clause, incomplete_entry, parse_dictation,
-    pending_field_after, preserves_form_clause, repeated_form_suffix, speech_handoff, valid_dictation,
+    bare_notepad_dictation, completes_entry, conflicting_notepad_entry, document_edit,
+    form_clause, incomplete_entry, parse_dictation,
+    pending_field_after, preserves_form_clause, repeated_form_suffix, speech_handoff,
+    spoken_editor_span, valid_dictation,
 )
-from openskydive.client.scope import TaskScope, conflicting_notepad_entry, spoken_editor_span
+from openskydive.client.scope import TaskScope
 
 
 @pytest.mark.parametrize("text,name", [
@@ -38,7 +40,8 @@ def test_bare_notepad_entry_preserves_punctuation_for_review(phrase, expected):
     else:
         assert draft.review and draft.text == expected
         scope = TaskScope().restrict(draft.command(expected))
-        assert scope.literal == expected and scope.document_op == "insert"
+        assert not scope.read_only
+        assert document_edit(draft.command(expected)) == ("insert", expected)
 
 
 @pytest.mark.parametrize("phrase", ["输入。", 'Type "blue" and press enter', "键入星期天，改成周三", "type confirm and send"])
@@ -106,11 +109,11 @@ def test_dictation_has_one_fixed_destination_and_never_guesses_case(raw, op, lab
     for literal in (value, "Revised, name and spaces.", "Try again 🦊"):
         command = draft.command(literal)
         scope = TaskScope().restrict(command)
-        assert scope.literal == literal and not scope.read_only
+        assert not scope.read_only
         if label:
             assert command.startswith(f"Do not submit the form. In the {label} field, ")
         else:
-            assert (scope.editor, scope.document_op) == ("notepad", op)
+            assert document_edit(command) == (op, literal)
 
 
 @pytest.mark.parametrize("text", [
@@ -192,7 +195,7 @@ def test_unknown_speech_before_notepad_can_only_block_or_hold(preamble):
 def test_notepad_prefix_cannot_be_an_argument_or_control_a_different_task(prefix):
     assert incomplete_entry(prefix)
     assert not completes_entry(prefix)
-    assert not TaskScope().restrict(prefix).document_op
+    assert not document_edit(prefix)[0]
     assert not conflicting_notepad_entry(prefix)
     assert completes_entry("记事本里面输入蓝天")
     assert completes_entry("请在记事本里输入“文稿第2版。”。")

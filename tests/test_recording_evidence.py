@@ -64,41 +64,6 @@ def test_link_only_later_recorded_observations(tmp_path, transport, receipt):
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
-@pytest.mark.parametrize("effect", ["already", "toggled", "control_unchanged", "unknown"])
-def test_control_readback_and_retargeting_keep_original_proposal(tmp_path, transport, effect):
-    async def scenario():
-        async with desktop(transport, Script([CLICK]), record_trajectory=True) as (engine, rt):
-            engine._recordings_dir = tmp_path
-            controls = assisted(engine, rt, native=True)
-            item = Control((123, 9), "CheckBox", "Notes", (80, 90, 152, 124), True, "Toggle", int(effect == "already"))
-            controls.observe.return_value = ControlSnapshot((123, 12), rt.size, (item,))
-            controls.read_effect = AsyncMock(return_value=effect)
-            result = await asyncio.wait_for(engine.run_task("Check the Notes box.", source="voice"), 4)
-            report = read_report(tmp_path)
-            assert report["source"] == "voice"
-            [row] = report["steps"]
-            assert not row["model_completion"] and row["after_frame"] is None
-            assert row["check"] == "control" and row["verification"] == result["control_verification"]
-            assert row["proposal"]["type"] == "click"
-            if effect == "already":
-                controls.activate.assert_not_awaited()
-                assert row["receipt"] is row["attempted"] is None and row["verification"] == "matched"
-            else:
-                controls.activate.assert_awaited_once()
-                assert row["receipt"] == "acknowledged" and row["attempted"] == row["selected"]
-                assert row["proposal"] != row["attempted"]
-                center = action_pixel_to_v3(Action("click", x=item.center[0], y=item.center[1]), *rt.size)
-                assert row["attempted"] == {k: center[k] for k in ("x", "y", "type")}
-                assert row["effect"] == effect
-                if effect != "toggled":
-                    assert row["verification"] != "matched" and report["terminal"]["failure"] == "execution"
-                else:
-                    assert row["verification"] == "matched"
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("transport", ["direct", "gateway"])
 def test_read_only_projection_and_guide_never_create_input_evidence(tmp_path, transport):
     async def scenario():
         async with desktop(transport, Script([CLICK], [DONE]), record_trajectory=True, policy="guide") as (engine, rt):

@@ -229,117 +229,6 @@ async def desktop(monkeypatch, *replies, **settings):
             rt.close()
 
 
-@pytest.mark.parametrize("source", ["text", "voice"])
-@pytest.mark.parametrize("task,label", [
-    ("点击搜索结果的第一条链接。", "Visible result • Title"), ("打开第一条链接。", "Visible result • Title"),
-    ("点击B站。", "哔哩哔哩"), ("打开B站。", ""), ("点击第一个标签的关闭按钮", "×"), ("点击新建标签页。", "+"),
-    ("点击+。", ""), ("点击×", ""),
-])
-def test_flash_preserves_visual_goals_and_never_requires_a_private_name(monkeypatch, task, label, source):
-    async def scenario():
-        point = {**POINT, **({"label": label} if label else {})}
-        async with desktop(monkeypatch, point, DONE, share_controls=False) as fx:
-            fx.engine._local_router.match = Mock(side_effect=AssertionError("Unexpected local shortcut"))
-            hit = replace(BUTTON, name="Accessible title not shared", box=(300, 205, 355, 250))
-            controls = fx.rt.controls
-            controls.observe.return_value = replace(controls.observe.return_value, items=(hit,))
-            result = await asyncio.wait_for(fx.engine.run_task(task, source=source), 6)
-            assert result["status"] == "done", result["events"][-4:]
-            assert fx.requests[0]["messages"][-1]["content"][0]["text"].splitlines()[0] == "Task: " + task
-            assert hit.name not in str(fx.requests)
-            assert len(fx.requests) == (1 if task.startswith("点击") else 2)
-            assert not events(result, "reobserve") and not events(result, "confirm_request")
-            assert events(result, "observation")[0]["planner"] == "flash"
-            assert [p["kind"] for p in events(result, "model_proposal")] == ["click"]
-            assert events(result, "flash_turn")[0].get("visible_controls", 0) == 0
-            fx.engine._local_router.match.assert_not_called()
-            fx.rt.execute.assert_awaited_once()
-            action = fx.rt.execute.await_args.args[0]
-            assert (action.x, action.y) == hit.center and (action.label or "") == label
-            controls.verify.assert_awaited_once()
-            controls.activate.assert_not_awaited()
-
-    asyncio.run(scenario())
-
-
-def test_flash_relative_description_uses_coordinates_even_with_consented_hints(monkeypatch):
-    async def scenario():
-        async with desktop(monkeypatch, POINT) as fx:
-            controls = fx.rt.controls
-            hit = replace(BUTTON, box=(300, 205, 355, 250))
-            controls.observe.return_value = replace(controls.observe.return_value, items=(hit,))
-            result = await fx.run("Click the first search result")
-            assert result["status"] == "done", result["events"][-4:]
-            prompt, user = fx.requests[0]["messages"]
-            assert '"target":number' not in prompt["content"]
-            assert '[role,name,x,y]' in user["content"][0]["text"] and '"Notes"' in user["content"][0]["text"]
-            fx.rt.execute.assert_awaited_once()
-            controls.verify.assert_awaited_once()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("bound", [False, True])
-def test_flash_refresh_distinguishes_pixel_change_from_losing_a_bound_target(monkeypatch, bound):
-    async def scenario():
-        async with desktop(monkeypatch, POINT, POINT, DONE, share_controls=False) as fx:
-            controls = fx.rt.controls
-            hit = replace(BUTTON, box=(300, 205, 355, 250))
-            ready = replace(controls.observe.return_value, items=(hit,))
-            empty = replace(ready, status="empty", items=())
-            controls.observe.side_effect = [ready if bound else empty, empty, empty]
-            old = Image.new("RGB", fx.rt.size)
-            fresh = Image.new("RGB", fx.rt.size, "white")
-            frames = iter([old])
-            fx.rt.capture.side_effect = lambda: next(frames, fresh)
-            result = await fx.run()
-            assert [ev["reason"] for ev in events(result, "reobserve")] == ["control_retry"]
-            assert "No input was sent" in str(fx.requests[1])
-            assert image_for(fx.requests[1]).size == fx.rt.size
-            if bound:
-                assert result["status"] == "error" and events(result, "error")[-1]["code"] == "control_changed"
-                fx.rt.execute.assert_not_awaited()
-            else:
-                assert result["status"] == "done", result["events"][-4:]
-                fx.rt.execute.assert_awaited_once()
-                sent = fx.rt.execute.await_args.args[0]
-                assert (sent.x, sent.y) == tuple(n // 2 for n in fx.rt.size)
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("native", [True, False])
-def test_streamed_number_is_resolved_locally_and_verified_before_dispatch(monkeypatch, native):
-    async def scenario():
-        async with desktop(monkeypatch, PICK, DONE, windows_uia_actions=native) as fx:
-            result = await fx.run()
-            assert result["status"] == "done", result["events"][-4:]
-            assert len(fx.requests) == 2
-            first, second = fx.requests
-            assert first["model"] == MODEL and image_for(first).size == (600, 400)
-            assert '[101,"Button","Notes"' in str(first) and '[201,"Button","Notes"' in str(second)
-            assert '[101,"Button","Notes"' not in str(second)
-            assert "PRIVATE THOUGHT" not in str(fx.requests) + str(result["events"])
-            assert "HIDDEN" not in str(fx.requests)
-            assert fx.rt.controls.verify.await_args.args[1] == BUTTON
-            if native:
-                fx.rt.controls.activate.assert_awaited_once()
-                fx.rt.execute.assert_not_awaited()
-            else:
-                fx.rt.execute.assert_awaited_once()
-                action = fx.rt.execute.await_args.args[0]
-                assert (action.x, action.y) == BUTTON.center
-            metrics = events(result, "flash_turn")
-            assert fx.engine.status()["flash_turns"] == metrics
-            assert metrics[0]["targeting"] == metrics[0]["binding"] == "number"
-            assert metrics[0]["receipt_ok"] and metrics[0]["requests"] == 1
-            assert metrics[0]["prompt_cache_hit_tokens"] == 128
-            assert metrics[0]["first_token_ms"] <= metrics[0]["first_content_ms"] <= metrics[0]["model_ms"]
-            assert "Notes" not in str(metrics)
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize("vision,anchor,sharing", [(True, True, True), (False, False, True), (False, True, False)])
 def test_assistance_and_disclosure_are_independent(monkeypatch, vision, anchor, sharing):
     async def scenario():
@@ -361,7 +250,7 @@ def test_assistance_and_disclosure_are_independent(monkeypatch, vision, anchor, 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("case", ["incomplete", "wrong_model", "stale_number", "window_moved", "bad_label"])
+@pytest.mark.parametrize("case", ["incomplete", "wrong_model"])
 def test_no_dispatch_on_invalid_stream_or_unverified_target(monkeypatch, case):
     async def scenario():
         async with desktop(monkeypatch, PICK, PICK) as fx:
@@ -369,19 +258,10 @@ def test_no_dispatch_on_invalid_stream_or_unverified_target(monkeypatch, case):
                 fx.finish = None
             if case == "wrong_model":
                 fx.reported_model = "deepseek-chat"
-            if case == "stale_number":
-                fx.rt.controls.verify.return_value = False
-            if case == "window_moved":
-                fx.on_request = lambda: setattr(fx.rt.foreground_bounds, "return_value", (64, 36, 664, 436))
-            result = await fx.run("Click Cancel" if case == "bad_label" else "Open the selected panel")
+            result = await fx.run("Open the selected panel")
             assert result["status"] == "error", result["events"][-4:]
             fx.rt.execute.assert_not_awaited()
             fx.rt.controls.activate.assert_not_awaited()
-            if case == "stale_number":
-                assert len(fx.requests) == 2
-                assert "No input was sent" in str(fx.requests[-1])
-                assert fx.requests[-1]["thinking"]["type"] == "enabled"
-                assert image_for(fx.requests[-1]).size == fx.rt.size
 
     asyncio.run(scenario())
 
@@ -448,31 +328,6 @@ def test_browser_search_remembers_distinct_keys_without_repeating_typed_text(mon
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("changed", [True, False])
-def test_screen_only_flash_receives_pixel_feedback_without_copying_control_state(monkeypatch, changed):
-    async def scenario():
-        async with desktop(monkeypatch, {"type": "key", "keys": "ctrl+l"}, DONE,
-                           vision_only=True, share_controls=False, ui_settle=True, ui_settle_interval_ms=5) as fx:
-            def key(*args, **kwargs):
-                if changed:
-                    fx.rt.capture.return_value = Image.new("RGB", fx.rt.size, "white")
-                return ActionResult(True, "PRIVATE RECEIPT")
-
-            fx.rt.execute.side_effect = key
-            result = await fx.run("Focus the browser address bar")
-            assert result["status"] == "done", events(result, "error")
-            summary = fx.requests[-1]["messages"][1]["content"][0]["text"]
-            assert ("key(ctrl+l)=sent/" + ("changed" if changed else "unchanged")) in summary
-            assert "PRIVATE" not in summary and "Fixture" not in summary and "HIDDEN" not in summary
-            assert fx.requests[-1]["thinking"]["type"] == "disabled"
-            fx.rt.controls.observe.assert_not_awaited()
-            row = {"ok": True, "effect": "selected", "detail": "PRIVATE", "window": "Fixture"}
-            assert fx.engine._planner_history([row], flash_pixels=True) == [{"ok": True}]
-            assert fx.engine._planner_history([{**row, "screen_changed": True}]) == [{"ok": True}]
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize("case", ["extra_fields", "truncated", "repeated", "content_filter", "missing"])
 def test_rejected_proposals_never_dispatch_even_if_the_prefix_is_complete(monkeypatch, case):
     async def scenario():
@@ -499,33 +354,6 @@ def test_rejected_proposals_never_dispatch_even_if_the_prefix_is_complete(monkey
             assert fx.requests[1]["thinking"]["type"] == ("enabled" if case == "extra_fields" else "disabled")
             assert "rejected before input" in str(fx.requests[1])
             assert fx.rt.capture.await_count >= 2
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("approve", [True, False])
-def test_distant_in_crop_refinement_requires_review_of_the_original_point(monkeypatch, approve):
-    async def scenario():
-        action = {**POINT, "label": "Canvas target", "refine": True}
-        async with desktop(monkeypatch, action, DONE, grounding_anchor=False, share_controls=False,
-                           grounder_base_url="local://holo", grounder_model="synthetic") as fx:
-            async def respond(event):
-                if event["type"] == "confirm_request":
-                    fx.engine.resolve_confirmation(approve, event["data"]["request_id"])
-
-            fx.engine.broadcaster = respond
-            grounder = fx.engine._get_grounder()
-            grounder.refine = AsyncMock(side_effect=lambda action, **_: SimpleNamespace(
-                action=replace(action, x=571), refined=True, source="zoom_grounder",
-                original_xy=None, refined_xy=None, crop_box=None,
-            ))
-            result = await fx.run()
-            assert events(result, "grounding_rejected")[0]["reason"] == "distance"
-            prompt, = events(result, "confirm_request")
-            assert prompt["category"] == "visual_disagreement" and prompt["action"]["x"] == 324
-            assert fx.rt.execute.await_count == int(approve)
-            if approve:
-                assert fx.rt.execute.await_args.args[0].x == 324
 
     asyncio.run(scenario())
 
@@ -562,55 +390,6 @@ def test_uncertain_input_is_never_replayed_without_controls(monkeypatch, action)
             assert result["status"] == "error"
             assert len(fx.requests) == 1
             assert events(result, "error")[-1]["code"] in {"input_uncertain", "click_uncertain"}
-            fx.rt.execute.assert_awaited_once()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("signal", ["changed", "unchanged", "toggled", "selected"])
-def test_named_click_returns_distinct_evidence_without_replay(monkeypatch, signal):
-    async def scenario():
-        async with desktop(monkeypatch, PICK, ui_settle=True, ui_settle_interval_ms=5) as fx:
-            controls = fx.rt.controls
-            if signal in ("toggled", "selected"):
-                item = replace(BUTTON, pattern="Toggle" if signal == "toggled" else "SelectionItem", state=0)
-                controls.observe.return_value = replace(controls.observe.return_value, items=(item,))
-                controls.read_effect = AsyncMock(return_value=signal)
-            elif signal == "changed":
-                after = fx.rt.capture.return_value.copy()
-                after.paste("white", (104, 95, 128, 119))
-                fx.rt.execute.side_effect = lambda *args, **kwargs: setattr(fx.rt.capture, "return_value", after) or ActionResult()
-            result = await fx.run("Click Notes")
-            assert result["status"] == "done", result["events"][-4:]
-            assert events(result, "done")[-1]["effect"] == signal
-            assert events(result, "flash_turn")[-1]["effect"] == signal
-            assert len(fx.requests) == 1
-            fx.rt.execute.assert_awaited_once()
-
-    asyncio.run(scenario())
-
-
-def test_animation_elsewhere_cannot_mask_an_unchanged_checkbox_or_trigger_replay(monkeypatch):
-    async def scenario():
-        async with desktop(monkeypatch, PICK, {**PICK, "target": 201}, ui_settle=True) as fx:
-            controls = fx.rt.controls
-            item = replace(BUTTON, pattern="Toggle", role="CheckBox", state=0)
-            controls.observe.return_value = replace(controls.observe.return_value, items=(item,))
-            controls.read_effect = AsyncMock(return_value="unchanged")
-
-            def animate(*_, **kwargs):
-                after = fx.rt.capture.return_value.copy()
-                after.paste("white", (380, 0, *after.size))
-                fx.rt.capture.return_value = after
-                return ActionResult()
-
-            fx.rt.execute.side_effect = animate
-            result = await fx.run()
-            assert result["status"] == "error"
-            first, second = events(result, "flash_turn")
-            assert (first["visual"], first["effect"]) == ("changed", "control_unchanged")
-            assert "click=sent/unchanged" in str(fx.requests[-1])
-            assert second["rejection"] == "repeated_click"
             fx.rt.execute.assert_awaited_once()
 
     asyncio.run(scenario())

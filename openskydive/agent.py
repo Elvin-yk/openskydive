@@ -71,6 +71,26 @@ _MEMORY_RE = re.compile(r"^(?:remember(?:\s+that)?|请?记住|记一下)\s*[:：
 _LEGACY_AUDIO_TASK = "Listen to the spoken instruction in the audio clip and act on the screenshot."
 
 
+@dataclass(frozen=True)
+class GuideMarker:
+    """Local identity after grounding. Ignore label and TTL churn for a drawn shape."""
+
+    surface: tuple
+    shape: str | None
+    points: tuple[int | None, ...]
+    literal: str | None
+
+    @classmethod
+    def from_action(cls, action: Action, surface: tuple) -> GuideMarker:
+        literal = action.text if action.shape in ("text", "label") else None
+        return cls(surface, action.shape, (action.x, action.y, action.to_x, action.to_y), literal)
+
+    def matches(self, other: GuideMarker) -> bool:
+        return (self.surface == other.surface and self.shape == other.shape and self.literal == other.literal
+                and all(a == b or (a is not None and b is not None and abs(a - b) <= 3)
+                        for a, b in zip(self.points, other.points)))
+
+
 @dataclass
 class SessionInfo:
     id: str
@@ -88,6 +108,7 @@ class SessionInfo:
     planner: str = ""
     first_proposal: str = ""
     scope: TaskScope = field(default_factory=TaskScope)
+    guide_markers: list[GuideMarker] = field(default_factory=list, repr=False)
     flash_turns: list[dict[str, Any]] = field(default_factory=list, repr=False)
     input_tokens: int = 0
     output_tokens: int = 0
@@ -481,6 +502,7 @@ class AgentEngine:
     def _advance_revision(self, session: SessionInfo) -> None:
         session.revision += 1
         session.planner = session.first_proposal = ""
+        session.guide_markers.clear()
         self.last_tier = None
 
     def _interrupted(self, session: SessionInfo) -> bool:
@@ -2781,6 +2803,18 @@ class AgentEngine:
                 )
 
         # ---- Safety review ------------------------------------------------
+        marker: GuideMarker | None = None
+        if self.settings.loop_guard and action.type == "annotate":
+            surface = (turn.window_id, turn.window, turn.context.screen_size) if turn else (self.runtime.size,)
+            marker = GuideMarker.from_action(action, surface)
+            if any(previous.matches(marker) for previous in session.guide_markers):
+                if self._interrupted(session):
+                    return "replan"
+                detail = "This marker was already shown. Check the location or give a new instruction."
+                self.stop_reason = "guide_repeated"
+                await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
+                await refuse("guide_repeated", detail)
+                return "stopped"
         if held_input_conflict(action, *self.runtime.held_inputs()):
             return await reject_held_input()
         if self.runtime.input_obscured(action, ctx.screen if ctx else None):
@@ -3147,6 +3181,8 @@ class AgentEngine:
             finally:
                 dispatch_open = False
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        if marker is not None and result.ok and not result.cancelled and not self._interrupted(session):
+            session.guide_markers.append(marker)
         if self._recorder is not None and focus_blocked_detail is None and action.type in GUIDE_BLOCKED_INPUTS:
             self._recorder.evidence.receipt(step_no, canonical_action, ok=result.ok, cancelled=result.cancelled)
         if flash:

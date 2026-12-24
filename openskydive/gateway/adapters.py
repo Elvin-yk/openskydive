@@ -171,7 +171,7 @@ def model_action_to_wire(action: Action, width: int, height: int, *, normalized:
         if updates:
             action = replace(action, **updates)
         return action_pixel_to_v3(action, width, height)
-    raw = sanitize_model_action(action.to_dict())
+    raw = sanitize_model_action(action.to_dict(), clamp_boundary=False)
     return validate_v3_action(raw)
 
 

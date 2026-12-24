@@ -23,25 +23,7 @@ Missing or ambiguous targets stop the task. Disable native activation
 to use the model for these proposals. Classic lists and list items with
 an unknown framework use a guarded pointer even when activation is enabled.
 
-For A Direct or Step on the isolated browser, add `--browser-form-checks`
-alongside `--browser` to [check a named control locally](ARCHITECTURE.md#outcome-checks).
-This one-launch option supports one visible, uniquely labelled HTML
-checkbox or an empty plain text input in the top document. It checks a
-proposed point, focus and the final value without providing any DOM data
-to the model. An ambiguous or changed target stops the action. Approval
-rules still apply. This cannot attach to an existing desktop browser or
-run with vision-only or continuous inference. Omit the option to disable it.
-
-Local editor macros (`local_macros`) are a separate, optional L0 setting.
-They allow a compound editor launch and text entry. On Windows, A with
-local control assistance also supports [confirmed short Notepad edits](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document).
-When focus and takeover protection are on, A can [insert at the Notepad
-caret, append or replace the document](DECISIONS.md#d164--2026-12-23--verify-two-local-notepad-steps-with-a-fresh-observation)
-locally. These operations require a typed instruction or reviewed
-dictation and an accessible text range. A spoken replacement requires
-another confirmation before selection. The configured recognizer still
-receives speech. Local edits send neither frames nor readback to the
-planning model. Disable macros to keep standalone shortcuts only.
+Legacy `browser_form_checks` and Notepad dictation/edit macros were removed from the live runtime in [D174](DECISIONS.md#d174--2026-12-24--remove-pre-model-dictation-and-macro-blockers-and-decouple-streaming-asr) and [D175](DECISIONS.md#d175--2026-12-24--remove-post-model-uiapixel-blockers-slim-taskscope-and-disconnect-dead-acceleration-hooks); pre-input L0 shortcuts now fall back to the vision model on failure instead of blocking or expanding compound macros. Old config keys remain readable for compatibility.
 
 ### Direct protocol checks
 
@@ -145,13 +127,13 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 | `deepseek` | Experimental | A's [direct Flash trial](../QUICKSTART.md#test-deepseek-flash-with-the-direct-api) uses the OpenAI-compatible adapter with screenshots and normalized JSON objects. Set `deepseek-flash` explicitly. [Flash desktop](ARCHITECTURE.md#flash-desktop-turns-on-a-direct) is a separate opt-in output for the official HTTPS API. The [legacy gateway adapter](../openskydive/gateway/deepseek_realtime.py) requires images with every request. Use a vision-capable endpoint with keyboard input or separate ASR. See [D131](DECISIONS.md#d131--2026-12-23--require-vision-on-the-legacy-deepseek-desktop-adapter). |
 | `local-omni` | Experimental | [Local Transformers](../openskydive/gateway/local_omni.py) supports step clips and continuous visual and speech prefill. Use JSON v2 on the original Thinker or [Compact v4 on a merged Compact v2 Thinker](../QUICKSTART.md#try-the-1080p-compact-policy). A [fully merged export](V4_LOCAL.md) also supports single-frame v4 inference. |
 | `qwen-stream` | Experimental | [Local PyTorch vision streaming](QWEN_STREAM.md) supports continuous video with text from keyboard or streaming ASR. It never requests a raw audio channel. A local LoRA directory is optional. Treat [Holo 4B](QWEN_STREAM.md#evaluate-the-holo-4b-adapter) as a pointing experiment. |
-| `tlive-omni` | Experimental | [Local TLive-Omni-9B](../openskydive/gateway/tlive_omni.py) serves a v2 compact S2/S2b/S3 checkpoint (`--checkpoint` via `OPENSKYDIVE_TLIVE_CHECKPOINT`) with one norm1000 action per turn. Supports step and continuous (`live_vision`) sessions; no raw audio channel (pair with streaming ASR). |
+| `tlive-omni` | Experimental | [Local TLive-Omni-9B](../openskydive/gateway/tlive_omni.py) serves a v2 compact S2/S2b/S3 checkpoint (`--adapter` via `GatewayAdapterOptions` or `OPENSKYDIVE_TLIVE_CHECKPOINT`, plus `--no-4bit` and `--image-max-pixels`) with one norm1000 action per turn and forwards `user_messages`. Supports step and continuous (`live_vision`) sessions; no raw audio channel (pair with streaming ASR). |
 | `vllm` | Experimental | [Holo 3.1 4B](VLLM.md) on loopback vLLM serves Step or Continuous. Send one image per inference and type a command or choose separate ASR. No audio channel. |
 | `mock` | Test | The [scripted planner](../openskydive/providers/mock.py) tests the virtual desktop and protocol. Never use it as a silent fallback after model failure. |
 
 **vLLM.** Use `--provider vllm --base-url http://127.0.0.1:8000/v1` for the Holo visual worker. The older `l2_base_url` setting selects [LocalVllmRealtimeAdapter](../openskydive/gateway/local_realtime.py) or the direct tiered provider for compatible models. Those routes can attach audio clips. Keep the two deployments separate.
 
-**Entry points.** New `Settings` default to `provider=openai`. With no `gateway_url`, [the factory](../openskydive/providers/factory.py) builds a direct TieredProvider except for the isolated Codex CLI connection. A gateway connection uses [GatewayClient](../openskydive/client/) and [AdapterRegistry](../openskydive/gateway/adapters.py). Some provider registration paths return early, so filling in multiple settings does not activate them all. Explicit direct CLI options can override a saved gateway.
+**Entry points.** New `Settings` default to `provider=openai`, `monitor="off"`, and `grounding_anchor=False`. With no `gateway_url`, [the factory](../openskydive/providers/factory.py) returns the L3 provider directly unless an L2 endpoint or mock-L1 tier is configured (excluding the isolated Codex CLI connection). A gateway connection uses [GatewayClient](../openskydive/client/) and [AdapterRegistry](../openskydive/gateway/adapters.py) configured via `GatewayAdapterOptions` without mutating `os.environ`. Some provider registration paths return early, so filling in multiple settings does not activate them all. Explicit direct CLI options can override a saved gateway.
 
 **Failure handling.** Explicit `step` pins the first compatible adapter. Legacy `auto` may use `sglang-fallback` [before the first action if no audio has been delivered and the error is retryable](../openskydive/gateway/server.py). It needs a separate endpoint and its own key. Low confidence, incorrect targets, and task completion require explicit handoff or verification in the controller. The legacy L1/L2/L3 tiers and monitor do not provide an independent planner.
 

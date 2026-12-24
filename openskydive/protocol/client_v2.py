@@ -1650,8 +1650,14 @@ def extract_json_object(text: str) -> str | None:
     return None
 
 
-def sanitize_model_action(raw: dict[str, Any]) -> dict[str, Any]:
-    """Tolerant adapter-boundary cleanup before strict wire ``validate_v3_action``."""
+def sanitize_model_action(raw: dict[str, Any], *, clamp_boundary: bool = True) -> dict[str, Any]:
+    """Tolerant adapter-boundary cleanup before strict wire ``validate_v3_action``.
+
+    When ``clamp_boundary`` is True (used for raw model decoders such as
+    TLive-Omni), integer coordinates within ``[-5, 0)`` or ``(1000, 1005]`` are
+    clamped to ``0`` / ``1000``. Normalized gateway adapters pass
+    ``clamp_boundary=False`` so out-of-range values fail closed.
+    """
     if not isinstance(raw, dict):
         raise ProtocolError(INVALID_ACTION, "Model action must be a JSON object")
     out: dict[str, Any] = {}
@@ -1661,13 +1667,20 @@ def sanitize_model_action(raw: dict[str, Any]) -> dict[str, Any]:
         if key in _NORM_COORD_FIELDS and isinstance(val, (int, float)) and not isinstance(val, bool):
             if not math.isfinite(val):
                 raise ProtocolError(INVALID_ACTION, f"Coordinate {key!r} must be finite")
-            ival = int(round(val))
-            if -5 <= ival < 0:
-                ival = 0
-            elif 1000 < ival <= 1005:
-                ival = 1000
-            elif ival < -5 or ival > 1005:
-                raise ProtocolError(COORDINATE_OUT_OF_RANGE, f"Coordinate {key!r}={val!r} outside [-5, 1005]")
+            if clamp_boundary:
+                ival = int(round(val))
+                if -5 <= ival < 0:
+                    ival = 0
+                elif 1000 < ival <= 1005:
+                    ival = 1000
+                elif ival < -5 or ival > 1005:
+                    raise ProtocolError(COORDINATE_OUT_OF_RANGE, f"Coordinate {key!r}={val!r} outside [-5, 1005]")
+            else:
+                if not float(val).is_integer():
+                    raise ProtocolError(INVALID_ACTION, f"Coordinate {key!r}={val!r} must be an integer")
+                ival = int(val)
+                if ival < 0 or ival > 1000:
+                    raise ProtocolError(COORDINATE_OUT_OF_RANGE, f"Coordinate {key!r}={val!r} outside [0, 1000]")
             out[key] = ival
             continue
         if isinstance(val, float) and math.isfinite(val) and val.is_integer():
