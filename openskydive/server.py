@@ -1141,7 +1141,10 @@ def create_app(
             if route.continuous and media_owner is client and msg.get("revision") == connection_revision:
                 if not client.asr_speaking:
                     client.asr_utterance = None
-                await engine.stop("speech_onset", keep_listening=True)
+                if route.voice != "native" and engine.active:
+                    await engine.pause_for_speech()
+                else:
+                    await engine.stop("speech_onset", keep_listening=True)
             elif (route.mode == "step" and route.voice in {"stream", "gateway", "whisper", "shared"}
                   and client.step_listening and client.audio_revision == connection_revision
                   and msg.get("revision") == connection_revision and engine.active and engine.session
@@ -1209,6 +1212,11 @@ def create_app(
                     return
             if route.continuous and media_owner and not media_owner.asr_speaking:
                 media_owner.asr_utterance = None
+            if route.continuous and source == "voice" and engine.active:
+                ok = await engine.send_message(text, source="voice")
+                if not ok:
+                    client.enqueue({"type": "error", "message": "Could not steer the active task.", "code": "busy"})
+                return
             try:
                 engine.start_task(text, source=source)
             except BusyError as exc:

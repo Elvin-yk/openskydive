@@ -20,6 +20,7 @@ class ContinuousTurns(GatewayTurns):
     def __init__(self, client: GatewayClient, settings: Settings, plan: ConnectionPlan) -> None:
         super().__init__(client, settings, plan)
         self.listening = self.speaking = self.bound = self.closing = False
+        self.capture_paused = False
         self.failure = ""
         self.created: dict[str, Any] = {}
 
@@ -51,6 +52,17 @@ class ContinuousTurns(GatewayTurns):
         self.executed.clear()
         return self.created
 
+    async def interrupt_turn(self, turn_id: str | None = None) -> None:
+        """Cancel only the in-flight turn without clearing the active goal/session."""
+        if self.client.connected and turn_id:
+            await self.client.cancel_turn(turn_id, reason="speech_onset")
+
+    async def steer_goal(self, text: str) -> None:
+        """Send steering guidance into the active session without calling goal.clear."""
+        self.check()
+        if self.bound and text.strip():
+            await self.client.send_user_message(text.strip())
+
     async def finish_goal(self) -> None:
         if self.bound and not self.closing and self.client.connected:
             await self.client.media_control("goal.clear")
@@ -67,13 +79,13 @@ class ContinuousTurns(GatewayTurns):
             while not self.closing:
                 self.check()
                 start = time.monotonic()
-                if not self.frame_lock.locked() and not suspended():
+                if not self.frame_lock.locked() and not self.capture_paused and not suspended():
                     async with self.frame_lock:
                         size = runtime.size
                         image = await runtime.capture()
                         if self.closing:
                             return
-                        if not suspended() and size == runtime.size:
+                        if not self.capture_paused and not suspended() and size == runtime.size:
                             thumbnail = image.resize((128, 80)).tobytes()
                             if previous != thumbnail or start >= heartbeat:
                                 await asyncio.wait_for(self.client.send_frame(

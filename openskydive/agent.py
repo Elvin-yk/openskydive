@@ -193,6 +193,9 @@ class AgentEngine:
         # Reuse one GatewayClient/WebSocket across tasks on this engine.
         self._gateway_client: GatewayClient | None = None
         self._gateway_client_key: tuple[str, str, str] | None = None
+        self._speech_waiting: asyncio.Event = asyncio.Event()
+        self._speech_waiting.set()
+        self._speech_gen = 0
 
     # ------------------------------------------------------------------ status
     @property
@@ -360,6 +363,7 @@ class AgentEngine:
         self._pre_action_frame = None
         self._last_screen_changed = None
         self._last_settle_analysis = None
+        self._speech_waiting.set()
         self._recorder = None
         if self.settings.record_trajectory:
             self._recorder = TrajectoryRecorder(
@@ -537,6 +541,7 @@ class AgentEngine:
         if self.stop_reason != "input_release_failed":
             self.stop_reason = reason
         self._cancel.set()
+        self._speech_waiting.set()
         self._interrupt_turn()
         await self._release_owned_inputs()
         if runner is not self._runner:
@@ -563,7 +568,13 @@ class AgentEngine:
         if not text or not self.active or self.session is None or self._cancel.is_set():
             return False
         if source == "voice":
-            if self.state != "waiting_user":
+            continuous_steering = (
+                self._continuous is not None
+                and self._continuous.bound
+                and isinstance(self._gateway_turns, ContinuousTurns)
+                and self.state == "running"
+            )
+            if self.state != "waiting_user" and not continuous_steering:
                 return False
         # Capture the ID before yielding to the broadcaster. A delayed answer
         # must never approve or dismiss the next request.
@@ -612,6 +623,13 @@ class AgentEngine:
         if not await self._release_owned_inputs():
             return False
         await self._emit("user_message", {"text": text, "source": source})
+        if (self._continuous is not None and self._continuous.bound
+                and isinstance(self._gateway_turns, ContinuousTurns)):
+            try:
+                await self._continuous.steer_goal(text)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("continuous steer_goal failed: %s", exc)
+        self._speech_waiting.set()
         if self.settings.memory_enabled:
             m = _MEMORY_RE.match(text)
             if m:
@@ -706,6 +724,17 @@ class AgentEngine:
         for pending in tuple(self._media_closures):
             await asyncio.shield(pending)
 
+    async def pause_for_speech(self) -> None:
+        """Cancel the active continuous turn and await spoken steering without clearing the goal."""
+        live = self._continuous
+        if live is None or not live.bound or not self.active or not isinstance(self._gateway_turns, ContinuousTurns):
+            return
+        self._speech_gen += 1
+        self._speech_waiting.clear()
+        turn_id = self._active_turn_id
+        self._interrupt_turn()
+        await live.interrupt_turn(turn_id)
+
     async def speech_started(self, *, pcm: bool) -> None:
         """Invalidate every pre-speech proposal before waiting for a transcript or network."""
         live = self._continuous
@@ -717,7 +746,10 @@ class AgentEngine:
         live.speaking = True
         capture_ms = int(time.monotonic() * 1000)
         if self.active:
-            await self.stop("speech_onset", keep_listening=True)
+            if not pcm and live.bound and isinstance(self._gateway_turns, ContinuousTurns):
+                await self.pause_for_speech()
+            else:
+                await self.stop("speech_onset", keep_listening=True)
         if pcm:
             await live.client.begin_speech(capture_ms)
 
@@ -1205,6 +1237,13 @@ class AgentEngine:
         format_retry: tuple[int, int] | None = None
         truncated_retry = False
         while not self._cancel.is_set():
+            if not self._speech_waiting.is_set():
+                try:
+                    await asyncio.wait_for(self._speech_waiting.wait(), timeout=12.0)
+                except asyncio.TimeoutError:
+                    self._speech_waiting.set()
+                if self._cancel.is_set():
+                    break
             if session.step >= self.settings.max_steps:
                 await self._emit("error", {
                     "message": f"Reached the maximum of {self.settings.max_steps} steps.",
@@ -1619,6 +1658,7 @@ class AgentEngine:
 
             # Stop and guidance cancel just the pending read, never the
             # WebSocket reader or an action that's already being dispatched.
+            speech_gen = self._speech_gen
             read = asyncio.create_task(gateway.next_event(), name="openskydive-gateway-event")
             self._stream_task = read
             try:
@@ -1641,6 +1681,8 @@ class AgentEngine:
                         return "replan"
                 ev = read.result()
             except asyncio.CancelledError:
+                if not self._speech_waiting.is_set() or self._speech_gen != speech_gen:
+                    return "replan"
                 if self._interrupted(session):
                     continue
                 raise
@@ -3227,7 +3269,7 @@ class AgentEngine:
             return "stopped"
         if ((preview_only and (self.settings.policy != "guide" or live))
                 or (session.spoken and session.scope.read_only and action.type == "annotate")
-                or (session.scope.single_location and action.type == "annotate")):
+                or ((session.scope.single_location or session.scope.location_question) and action.type == "annotate")):
             # A requested single preview is a deliverable. Its accuracy has
             # not been verified. Do not let the model redraw it indefinitely.
             if not result.ok:

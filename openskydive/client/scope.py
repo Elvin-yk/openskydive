@@ -69,6 +69,7 @@ def _read_only_correction(text: str) -> str:
 class TaskScope:
     read_only: bool = False
     single_location: bool = False
+    location_question: bool = False
 
     def restrict(self, user_text: str) -> TaskScope:
         if self.read_only and _CANCEL_MARK.search(user_text):
@@ -77,9 +78,11 @@ class TaskScope:
         if _READ_ONLY.search(request):
             if _TEXT_ONLY.search(request):
                 return TaskScope(read_only=True, single_location=False)
-            single = not _MULTIPLE.search(request) and bool(_LOCATE.search(request))
-            return TaskScope(read_only=True, single_location=single)
-        if self.single_location and _MULTIPLE.search(user_text):
+            single = not _MULTIPLE.search(request)
+            marker = single and bool(_LOCATE.search(request))
+            question = single and not marker and bool(_LOCATION_QUESTION.search(request))
+            return TaskScope(read_only=True, single_location=marker, location_question=question)
+        if (self.single_location or self.location_question) and _MULTIPLE.search(user_text):
             return TaskScope(read_only=True)
         if self.read_only:
             return self

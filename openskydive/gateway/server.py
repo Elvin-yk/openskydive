@@ -41,6 +41,7 @@ from ..protocol import (
     GATEWAY_SUBPROTOCOL,
     GATEWAY_WS_PATH,
     INTERNAL,
+    INVALID_ACTION,
     MODEL_UNAVAILABLE,
     RATE_LIMITED,
     SESSION_EXPIRED,
@@ -92,8 +93,9 @@ class GatewaySessionState:
     expiry_task: asyncio.Task | None = None
     closing: asyncio.Task | None = None
 
-    # Vision ring buffer: latest 2 frames only (never persisted to disk).
+    # Vision ring buffer: latest 8 frames plus active turn pins (never persisted to disk).
     frames: "OrderedDict[int, FramePacket]" = field(default_factory=OrderedDict)
+    pinned_frames: dict[int, FramePacket] = field(default_factory=dict)
     last_frame_seq: int | None = None
 
     # Turn / history / audio state
@@ -162,26 +164,27 @@ class GatewaySessionState:
     def push_frame(self, packet: FramePacket) -> None:
         self.frames[packet.frame_seq] = packet
         self.last_frame_seq = packet.frame_seq
-        while len(self.frames) > 2:
+        while len(self.frames) > 8:
             self.frames.popitem(last=False)
         self.last_activity = time.monotonic()
 
     def snapshot_frames(self, obs_seq: int, include_prev: bool) -> tuple[FramePacket, FramePacket | None]:
-        if obs_seq not in self.frames:
+        current = self.frames.get(obs_seq) or self.pinned_frames.get(obs_seq)
+        if current is None:
             raise ProtocolError(
                 STALE_OBSERVATION,
                 f"obs_seq {obs_seq} is not in the gateway frame buffer (available: {list(self.frames.keys())})",
                 retryable=True,
             )
-        current = self.frames[obs_seq]
         prev_packet: FramePacket | None = None
         if include_prev:
-            if current.prev_frame_seq is not None and current.prev_frame_seq in self.frames:
-                prev_packet = self.frames[current.prev_frame_seq]
+            available = {**self.pinned_frames, **self.frames}
+            if current.prev_frame_seq is not None and current.prev_frame_seq in available:
+                prev_packet = available[current.prev_frame_seq]
             else:
-                keys = [k for k in self.frames.keys() if k < obs_seq]
+                keys = [k for k in sorted(available.keys()) if k < obs_seq]
                 if keys:
-                    prev_packet = self.frames[keys[-1]]
+                    prev_packet = available[keys[-1]]
         return current, prev_packet
 
     def prune_buffer(self, window_s: float) -> None:
@@ -473,7 +476,10 @@ class GatewayServer:
                     await self._send_raw(ws, exc.to_payload())
                     sid = data.get("session_id")
                     affected = attached_sessions.get(sid) if isinstance(sid, str) else None
-                    if affected and affected.live:
+                    recoverable = exc.code in {STALE_OBSERVATION, INVALID_ACTION, TURN_IN_PROGRESS} or (
+                        exc.code == BAD_MESSAGE and bool(exc.turn_id)
+                    )
+                    if affected and affected.live and not recoverable:
                         # A missing chunk or stale goal invalidates the entire
                         # stream, including any request queued behind the gap.
                         await self._close_session(affected, notify=True)
@@ -794,6 +800,7 @@ class GatewayServer:
         )
         sess.active_turn_id = turn_id
         sess.completed_turn_id = None
+        sess.pinned_frames[obs_seq] = current_frame
         sess.active_turn_task = asyncio.create_task(
             self._run_turn(sess, req),
             name=f"openskydive-gw-turn-{sess.session_id}-{turn_id}",
@@ -990,6 +997,7 @@ class GatewayServer:
                 window_s=self.resume_window_s,
             )
         finally:
+            sess.pinned_frames.pop(req.obs_seq, None)
             sess.cancel_reasons.pop(req.turn_id, None)
             if sess.active_turn_id == req.turn_id:
                 sess.active_turn_id = None

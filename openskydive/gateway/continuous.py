@@ -68,14 +68,20 @@ class ContinuousInput:
         """Return whether the adapter has new media. Never repair missing samples."""
         if not self.native:
             raise ProtocolError(UNSUPPORTED_CAPABILITY, "Native audio was not negotiated")
-        if self.active:
-            raise ProtocolError(BAD_MESSAGE, "Interrupt the current goal before new speech")
         utterance = _number(data, "utterance")
         kind = data["type"]
+        if self.active and kind != "media.begin":
+            raise ProtocolError(BAD_MESSAGE, "Interrupt the current goal before new speech")
         if kind == "media.begin":
             ts = _number(data, "capture_ms")
-            if self.recording or self.complete or utterance <= self.utterance or ts < self.capture_ms:
+            if self.recording or utterance <= self.utterance or ts < self.capture_ms:
                 raise ProtocolError(BAD_MESSAGE, "Out-of-order speech start")
+            if self.complete and not self.active:
+                raise ProtocolError(BAD_MESSAGE, "Out-of-order speech start")
+            if self.active and self.complete:
+                # Allow new speech to steer an already-active goal cleanly.
+                self.complete = False
+                self.pcm.clear()
             self.recording = True
             self.utterance, self.capture_ms = utterance, ts
             return False

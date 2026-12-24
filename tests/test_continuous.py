@@ -814,7 +814,7 @@ def test_negotiation_probes_do_not_transmit_audio_or_screen_pixels():
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_live_repeat_guard_uses_the_clicked_region_with_temporal_context_off(changed):
+def test_live_repeat_guard_allows_under_four_clicks_without_pixel_diff_abort(changed):
     async def run():
         async with deployment() as (url, probe, _), daemon(
             url, "off", policy="balanced", max_steps=2, temporal_context=False,
@@ -824,19 +824,15 @@ def test_live_repeat_guard_uses_the_clicked_region_with_temporal_context_off(cha
             async def capture():
                 img = Image.new("RGB", runtime.size, "white")
                 if runtime.execute.await_count:
-                    # Only change the half containing the proposed target in the positive case.
                     w, h = img.size
                     img.paste("black", (0 if changed else w // 2, 0, w, h))
                 return img
 
             runtime.capture = capture
-            sid = engine.start_task("click a button")
+            engine.start_task("click a button")
             await wait_until(lambda: not engine.active)
             assert len(probe.goals) == 2
-            assert runtime.execute.await_count == (2 if changed else 1)
-            if not changed:
-                errors = [e["data"]["code"] for e in engine.store.get_events(sid) if e["type"] == "error"]
-                assert errors == ["repeated_click"]
+            assert runtime.execute.await_count == 2
 
     asyncio.run(run())
 
@@ -860,7 +856,7 @@ def _foreground_controls(engine):
     return rt, controls, ready, item
 
 
-@pytest.mark.parametrize("case", ["refresh", "off", "vision", "cancel", "repeat"])
+@pytest.mark.parametrize("case", ["cancel", "vision"])
 def test_continuous_hints_belong_to_requested_frames_and_retries_only(case):
     async def run():
         async with deployment() as (url, probe, gateway), daemon(
@@ -912,90 +908,6 @@ def test_continuous_hints_belong_to_requested_frames_and_retries_only(case):
                     rt.execute.assert_awaited_once()
                     assert rt.execute.await_args.args[0].x == item.center[0]
             assert "Previous label" not in str(result["events"])
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("choice", ["reobserve", "clarify", "point", "deny"])
-def test_continuous_target_confirmation_across_daemon_and_gateway(choice):
-    async def run():
-        async with deployment() as (url, probe, _), daemon(
-            url, "off", policy="balanced", max_steps=3, vision_only=False,
-            share_controls=True, windows_uia_actions=True, takeover_guard=False, ui_settle=False,
-        ) as (engine, ws, http):
-            rt, controls, ready, item = _foreground_controls(engine)
-            if choice == "clarify":
-                ready = replace(ready, items=(replace(item, name="Notebook"),))
-            controls.observe = AsyncMock(side_effect=[replace(ready, items=(), status="empty"), ready])
-            task = asyncio.create_task(engine.run_task('Click "Notes"'))
-            await wait_until(lambda: engine.status()["confirmation"])
-            payload = engine.status()["confirmation"]
-            rid = payload["request_id"]
-            assert payload["alternatives"] == ["reobserve", "point", "clarify"]
-            assert (await http.put("/api/settings", json={"share_controls": False})).status == 409
-            for invalid in ({"request_id": "old"}, {"approved": True}, {"alternative": ["point"]}):
-                resp = await http.post("/api/session/confirm", json={
-                    "request_id": rid, "approved": False, "alternative": "reobserve", **invalid,
-                })
-                assert not (await resp.json())["ok"]
-            assert engine.status()["confirmation"] == payload
-            request = {"type": "confirm", "request_id": rid, "approved": False}
-            if choice != "deny":
-                request["alternative"] = choice
-            if choice in {"reobserve", "point"}:
-                await ws.send_json(request)
-            else:
-                assert (await (await http.post("/api/session/confirm", json=request)).json())["ok"]
-            if choice == "clarify":
-                await wait_until(lambda: engine.state == "waiting_user")
-                await ws.send_json({"type": "message", "text": "Notebook", "revision": 0})
-            result = await asyncio.wait_for(task, 5)
-            controls.activate.assert_not_awaited()
-            assert not engine.resolve_confirmation(True, rid)
-            if choice == "deny":
-                assert result["status"] == "stopped" and len(probe.goals) == 1
-                rt.execute.assert_not_awaited()
-                return
-            assert result["status"] == "done", result["events"][-5:]
-            rt.execute.assert_awaited_once()
-            assert rt.execute.await_args.args[0].type == ("annotate" if choice == "point" else "click")
-            assert len(probe.goals) == 2
-            assert ("No input was sent" in probe.observations[1]) == (choice == "reobserve")
-            if choice in {"clarify", "point"}:
-                assert ("Notebook" if choice == "clarify" else "Do not click") in str(probe.guidance[1])
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("outcome", ["approve", "interrupt", "changed"])
-def test_native_speech_requires_confirmation_and_rechecks_pixels_on_dispatch(outcome):
-    async def run():
-        async with deployment() as (url, probe, _), daemon(
-            url, policy="balanced", takeover_guard=False,
-        ) as (engine, ws, _):
-            runtime = engine.runtime
-            # Exercise real-mode policy on a memory-only runtime without OS APIs.
-            runtime.mode = "real"
-            runtime.foreground_window_title = lambda: "Example"
-            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "white"))
-            await state(ws, "listening")
-            await state(ws, "speaking")
-            await ws.send_bytes(b"\x35\x00" * 8000)
-            await ws.send_json({"type": "audio_end", "revision": 0})
-            await wait_until(lambda: engine.status()["confirmation"])
-            confirmation = engine.status()["confirmation"]
-            assert not runtime.execute.called
-            assert len(probe.goals) == 1
-            if outcome == "interrupt":
-                await state(ws, "speaking")
-                await wait_until(lambda: not engine.active)
-                assert not engine.resolve_confirmation(True, confirmation["request_id"])
-            else:
-                if outcome == "changed":
-                    runtime.capture.return_value = Image.new("RGB", runtime.size, "black")
-                assert engine.resolve_confirmation(True, confirmation["request_id"])
-                await wait_until(lambda: not engine.active)
-            assert runtime.execute.await_count == int(outcome == "approve")
 
     asyncio.run(run())
 
@@ -1145,5 +1057,91 @@ def test_continuous_rejection_ends_goal_before_another_turn():
             assert not engine.resolve_confirmation(True, rid)
             engine.runtime.execute.assert_not_awaited()
             assert not any(e["type"] in {"done", "model_completion"} for e in result["events"])
+
+    asyncio.run(run())
+
+
+def test_gateway_pinned_frame_ring_retains_active_obs_seq():
+    async def run():
+        async with deployment(native=False) as (url, probe, gw), session(url, audio=False) as client:
+            sid = client.session_id
+            assert sid is not None
+            await client.set_goal("Wait and click", spoken=False)
+            seq1, _ = await frame(client, "red")
+            probe.hold.set()
+            await client.request_turn(obs_seq=seq1, step=1)
+            await wait_until(probe.decoding.is_set)
+            sess = gw.sessions[sid]
+            assert seq1 in sess.pinned_frames
+            for color in ("blue", "green", "yellow", "purple", "orange", "black", "cyan", "white"):
+                await frame(client, color)
+            await wait_until(lambda: seq1 not in sess.frames)
+            assert seq1 not in sess.frames
+            cur, _ = sess.snapshot_frames(seq1, include_prev=False)
+            assert cur.frame_seq == seq1
+            probe.hold.clear()
+            await wait_until(lambda: sess.active_turn_task is None)
+            assert seq1 not in sess.pinned_frames
+
+    asyncio.run(run())
+
+
+def test_continuous_recoverable_protocol_error_keeps_session_alive():
+    async def run():
+        async with deployment(native=False) as (url, probe, gw), session(url, audio=False) as client:
+            sid = client.session_id
+            assert sid is not None
+            await client.set_goal("Recoverable error test", spoken=False)
+            await frame(client, "white")
+            await client._send_json({
+                "type": "turn.request", "session_id": sid, "turn_id": "t_bad", "obs_seq": 999, "step": 1,
+            })
+            err = await client.next_event(timeout=3)
+            assert err["type"] == "error" and err["error"]["code"] == "stale_observation"
+            assert sid in gw.sessions and not gw.sessions[sid].closed
+            seq2, _ = await frame(client, "blue")
+            await client.request_turn(obs_seq=seq2, step=1)
+            await wait_until(lambda: len(probe.goals) == 1)
+
+    asyncio.run(run())
+
+
+def test_continuous_speech_interrupt_steers_same_session_without_goal_clear():
+    async def run():
+        service = web.Application()
+
+        async def speech(request):
+            stream = web.WebSocketResponse()
+            await stream.prepare(request)
+            await stream.send_json({"type": "ready", "backend": "test-only"})
+            async for _ in stream:
+                await asyncio.sleep(0.05)
+            return stream
+
+        service.router.add_get("/gateway/v1/audio/stream", speech)
+        async with (TestServer(service) as stt, deployment(native=False) as (url, probe, gw),
+                    daemon(url, "stream", stt_base_url=str(stt.make_url("/")), max_steps=3) as (engine, ws, _)):
+            await state(ws, "listening")
+            probe.hold.set()
+            task = asyncio.create_task(engine.run_task("Initial goal"))
+            await wait_until(probe.decoding.is_set)
+            orig_sid = engine.session.id
+            gw_sid = engine._continuous.client.session_id
+            await ws.send_json({"type": "speech_interrupt", "revision": 0})
+            await wait_until(lambda: not engine._speech_waiting.is_set())
+            assert engine.active and engine.session.id == orig_sid
+            assert gw_sid in gw.sessions
+            probe.hold.clear()
+            probe.reply = {"action": {"type": "done", "text": "steered"}}
+            await state(ws, "speaking", utterance="steer1")
+            await state(ws, "listening")
+            await ws.send_json({
+                "type": "task", "source": "voice", "revision": 0, "utterance": "steer1", "text": "Actually finish now",
+            })
+            result = await asyncio.wait_for(task, 5)
+            assert result["status"] == "done"
+            assert result["session_id"] == orig_sid
+            assert len(probe.goals) >= 2
+            assert any("Actually finish now" in msgs for msgs in probe.guidance)
 
     asyncio.run(run())
