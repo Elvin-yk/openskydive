@@ -33,8 +33,7 @@ from .providers.transcription import read_transcription
 from .routing import VOICE_INPUTS, resolve_connection
 from .settings_import import ImportPreview, StaleImport, import_patch
 from .store import Store
-from .streaming import FastUICheckHook, StreamingVideoMonitor, apply_fast_ui_hook
-from .tiers import tier_status
+from .streaming import StreamingVideoMonitor
 
 logger = logging.getLogger("openskydive.server")
 WEB_DIR = Path(__file__).parent / "web"
@@ -260,8 +259,6 @@ class ServerContext:
         self.frame_seq: int = 0
         self.perf = {"capture_ms": 0.0, "encode_ms": 0.0, "diff_ms": 0.0, "fps": 0.0}
         self.stream = StreamingVideoMonitor(runtime.size[0], runtime.size[1], max_keyframes=3)
-        # Optional 0.5-1B fast UI-check model hook: (prev_keyframe, image, analysis) -> dict
-        self.fast_ui_hook: FastUICheckHook | None = None
         self.frame_task: asyncio.Task | None = None
         self.stop_esc: Any = None
         self.stop_hotkey: Any = None
@@ -422,7 +419,6 @@ def create_app(
             "memories": store.list_memories(60),
             "usage_total": store.total_usage(),
             "streaming": ctx.stream.snapshot(),
-            "tiers": tier_status(settings),
             "server_time": time.time(),
         }
 
@@ -440,7 +436,6 @@ def create_app(
                 "usage_total": store.total_usage(),
                 "perf": {k: round(v, 2) for k, v in ctx.perf.items()},
                 "streaming": ctx.stream.snapshot(),
-                "tiers": tier_status(settings),
             }
         )
 
@@ -1293,10 +1288,8 @@ def create_app(
             fps = max(1, min(30, int(settings.fps or 4)))
             await asyncio.sleep(1.0 / fps)
             have_subscribers = hub.frame_subscribers > 0
-            # Keep the L1 streaming monitor alive while a task is running even when
-            # only the frameless Electron HUD is connected; skip preview JPEG encoding
-            # when nobody subscribes to frames.
-            if (not have_subscribers and not engine.active) or preview_blocked():
+            # Never capture preview frames when no subscriber is attached.
+            if not have_subscribers or preview_blocked():
                 continue
             t0 = time.perf_counter()
             try:
@@ -1304,13 +1297,7 @@ def create_app(
                 if preview_blocked():
                     continue
                 t1 = time.perf_counter()
-                # Streaming Video-to-Action front-end: tile diff, local-change regions,
-                # keyframe selection and UI-ready state (bounded in-memory keyframe ring).
-                prev_kf = ctx.stream.latest_keyframe()
                 analysis = await asyncio.to_thread(ctx.stream.update, img)
-                if ctx.fast_ui_hook is not None:
-                    prev_img = prev_kf["image"] if prev_kf else None
-                    analysis = await asyncio.to_thread(apply_fast_ui_hook, analysis, ctx.fast_ui_hook, prev_img, img)
                 stream_payload = analysis.to_dict()
                 t_diff = time.perf_counter()
                 jpeg: bytes | None = None

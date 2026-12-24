@@ -825,3 +825,87 @@ def test_physical_mouse_hook_deadzone_allows_10px_and_flags_50px():
     assert hook._deadzone == 32
     assert abs(10) < hook._deadzone
     assert abs(50) >= hook._deadzone
+
+
+def test_type_followed_by_enter_not_blocked_by_scope():
+    class TypeEnterDone(Provider):
+        name = "type-enter-done"
+        streaming = True
+        def __init__(self):
+            super().__init__()
+            self.i = 0
+        async def stream_raw(self, ctx):
+            self.i += 1
+            if self.i == 1:
+                yield '{"action": {"type": "open_app", "text": "notes"}}'
+            elif self.i == 2:
+                yield '{"action": {"type": "type", "text": "hello"}}'
+            elif self.i == 3:
+                yield '{"action": {"type": "key", "keys": "enter"}}'
+            else:
+                yield '{"action": {"type": "done", "text": "sent"}}'
+
+    async def scenario():
+        settings = Settings(
+            provider="mock",
+            local_fast_commands=False,
+            local_macros=False,
+            grounding_anchor=False,
+            monitor="off",
+            step_delay_ms=0,
+            ui_settle=False,
+            takeover_guard=False,
+        )
+        engine, rt, store, events, _ = make_engine(settings=settings, provider=TypeEnterDone())
+        try:
+            res = await asyncio.wait_for(engine.run_task("Type hello and press enter"), timeout=4)
+            assert res["status"] == "done"
+            acts = [e["data"] for e in events if e["type"] == "action"]
+            assert [a["action"]["type"] for a in acts] == ["open_app", "type", "key", "done"]
+            assert all(a["ok"] for a in acts)
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_server_frame_loop_skips_capture_with_zero_subscribers(tmp_path):
+    from unittest.mock import AsyncMock
+    from openskydive.agent import AgentEngine
+    from openskydive.backends.virtual import VirtualRuntime
+    from openskydive.server import create_app
+
+    async def scenario():
+        rt = VirtualRuntime()
+        rt.capture = AsyncMock(wraps=rt.capture)
+        store = Store(tmp_path / "srv.db")
+        engine = AgentEngine(Settings(provider="mock", fps=30), rt, store)
+        engine._runner = asyncio.create_task(asyncio.sleep(1.0))
+        app = create_app(Settings(provider="mock", fps=30), runtime=rt, store=store, engine=engine, persist_settings=False)
+        app.freeze()
+        try:
+            await app.startup()
+            await asyncio.sleep(0.15)
+            assert engine.active is True
+            assert rt.capture.await_count == 0
+        finally:
+            engine._runner.cancel()
+            try:
+                await engine._runner
+            except asyncio.CancelledError:
+                pass
+            await app.cleanup()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_create_provider_returns_direct_openai_without_tiered_wrapper():
+    from openskydive.providers.factory import create_provider
+    from openskydive.providers.openai_compat import OpenAICompatProvider
+    from openskydive.tiers import TieredProvider
+
+    p = create_provider(Settings(provider="openai", base_url="http://127.0.0.1:1/v1", model="m", api_key="k"))
+    assert isinstance(p, OpenAICompatProvider)
+    assert not isinstance(p, TieredProvider)

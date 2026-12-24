@@ -354,7 +354,7 @@ def test_tier_settings_and_factory():
     assert s2.l2_api_key == "secret" and s2.tier_mode == "L1"
 
     p = create_provider(Settings(provider="mock", tier_mode="auto"))
-    assert isinstance(p, TieredProvider) and p.l2 is None and p.name == "mock"
+    assert not isinstance(p, TieredProvider) and p.name == "mock"
     p2 = create_provider(Settings(provider="mock", l2_base_url="http://127.0.0.1:8000/v1", l2_model="local-omni", tier_mode="auto", tier_latency_budget_ms=350))
     assert isinstance(p2, TieredProvider) and p2.l2 is not None and p2.l2.name == "openai"
     assert p2.policy.latency_budget_ms == 350
@@ -370,9 +370,7 @@ def test_auto_skips_an_uncredentialed_duplicate_without_sharing_keys():
     s = Settings(**base)
     provider = create_provider(s)
     assert s.public_dict()["skip_duplicate_l2"] and not tier_status(s)["L2"]["available"]
-    assert provider.l2 is None and not s.effective_l2_api_key
-    decision = provider.choose_tier(ctx("Click OK"))
-    assert decision["tier"] == "L3" and "duplicate" in decision["reason"]
+    assert not isinstance(provider, TieredProvider) and not s.effective_l2_api_key
     for patch in ({"tier_mode": "L1"}, {"tier_mode": "L2"}, {"l2_api_key": "separate"},
                   {"l2_model": "other"}, {"l2_base_url": "http://localhost:9999/v1"}, {"api_key": ""}):
         independent = Settings(**{**base, **patch})

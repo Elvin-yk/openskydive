@@ -657,7 +657,7 @@ def test_sglang_preload_sends_one_vision_warmup_request():
     asyncio.run(scenario())
 
 
-def test_gateway_mode_local_monitor_escalates_confirm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_gateway_mode_skips_blind_tier2_monitor_and_keeps_tier1_confirm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     async def scenario():
         monitor_payloads: list[dict[str, Any]] = []
 
@@ -730,20 +730,24 @@ def test_gateway_mode_local_monitor_escalates_confirm(tmp_path: Path, monkeypatc
                     cursor_speed=0,
                 )
                 engine = AgentEngine(settings, runtime, store)
+                async def deny_on_confirm(ev):
+                    if ev["type"] == "confirm_request":
+                        engine.resolve_confirmation(False, ev["data"].get("request_id"))
+                engine.broadcaster = deny_on_confirm
                 try:
                     res = await engine.run_task("Click send")
                 finally:
                     await engine.close()
                     runtime.close()
                     store.close()
-                assert res["status"] == "stopped" and engine.stop_reason == "safety_blocked"
+                assert res["status"] == "stopped" and engine.stop_reason == "action_declined"
                 assert step_idx == 1
-                assert monitor_payloads, "local monitor was not called in gateway mode"
+                assert not monitor_payloads, "tier-2 text monitor must stay disconnected from live runtime"
                 safety_events = [e for e in res["events"] if e["type"] == "safety"]
                 assert safety_events
                 first = safety_events[0]["data"]
-                assert first["decision"] == "block"
-                assert len(first["tiers"]) == 2 and first["tiers"][1]["decision"] == "block"
+                assert first["decision"] == "confirm"
+                assert len(first["tiers"]) == 1 and first["tiers"][0]["tier"] == 1
                 assert not any(e["type"] in {"done", "model_completion"} for e in res["events"])
                 assert not any(
                     e["type"] == "action"

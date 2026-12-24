@@ -54,12 +54,17 @@ def create_provider(settings: Settings, *, codex_server: CodexAppServer | None =
 
         return CodexProvider(model=settings.effective_model, fast=settings.codex_fast, server=codex_server)
 
+    l3 = _create_external(settings)
+    has_l2 = bool(settings.l2_base_url and not settings.skip_duplicate_l2)
+    l1_mock = settings.tier_mode == "L1" and settings.provider == "mock"
+    if not has_l2 and not l1_mock:
+        return l3
+
     # Local import avoids a circular import when openskydive.tiers is imported first.
     from ..tiers import TierPolicy, TieredProvider
 
-    l3 = _create_external(settings)
     l2: Provider | None = None
-    if settings.l2_base_url and not settings.skip_duplicate_l2:
+    if has_l2:
         is_compact = settings.l2_format != "json"
         raw_l2 = OpenAICompatProvider(
             model=settings.l2_model or "local-omni",
@@ -72,7 +77,7 @@ def create_provider(settings: Settings, *, codex_server: CodexAppServer | None =
             reuse_connections=True,
         )
         l2 = CompactAdapterProvider(raw_l2) if is_compact else raw_l2
-    elif settings.tier_mode == "L1" and settings.provider == "mock":
+    elif l1_mock:
         # The offline demo already has a local scripted action provider.
         l2 = MockProvider()
     policy = TierPolicy(mode=settings.tier_mode, latency_budget_ms=settings.tier_latency_budget_ms)

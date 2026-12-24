@@ -483,9 +483,6 @@ def test_agent_confidence_calibration_loaded_and_length_aware(tmp_path):
         seen: list[dict] = []
         engine.broadcaster = lambda ev: _append_event(seen, ev)
         try:
-            status = engine.status()
-            assert status["confidence_calibration_loaded"] is True
-            assert status["confidence_target_per_step"] == pytest.approx(0.90)
             result = await asyncio.wait_for(engine.run_task("check confidence"), 5)
             status = engine.status()
         finally:
@@ -493,17 +490,8 @@ def test_agent_confidence_calibration_loaded_and_length_aware(tmp_path):
             store.close()
             rt.close()
         assert result["status"] == "done", result["events"][-4:]
-        decisions = [e["data"] for e in seen if e["type"] == "confidence_decision"]
-        assert len(decisions) == 1
-        d = decisions[0]
-        assert d["n_actions"] == 3
-        assert d["raw_semantics"] == "joint"
-        assert d["calibrated_joint_success"] == pytest.approx(0.9, abs=1e-4)
-        assert d["calibrated_per_step_success"] == pytest.approx(0.9 ** (1 / 3), abs=1e-4)
-        assert d["target_joint_success"] == pytest.approx(0.729)
-        assert d["route"] == "L1" and d["upgrade_to_l2"] is False
-        assert d["calibration_loaded"] is True
-        assert status["confidence_decision"]["route"] == "L1"
+        assert "confidence_decision" not in status
+        assert not [e for e in seen if e["type"] == "confidence_decision"]
 
         # Same raw 95 for a single action uses the independent length-1 table -> L2.
         single = decide_route(calibrator, 95, 1, 0.90)

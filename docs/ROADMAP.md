@@ -91,19 +91,10 @@ withheld all 14. Only one spoken selection passed with local checks.
 Keep these controls separate from real Notepad and Explorer trials
 when reporting pass rates.
 
-- **Windows handoff.** A can return an incomplete Notepad command for correction before observation. Step ends a generic abstention so that the next command starts with a fresh scope. [Local edit tests](../tests/test_notepad_edit.py) and [turn tests](../tests/test_snapshot_turns.py) cover opt-in, confirmed short edits, selection drift and partial writes. [Field validation](EVALUATION.md#windows-speech-handoff-checks) remains open.
+- **Windows handoff.** Step ends a generic abstention so that the next command starts with a fresh scope. Legacy local Notepad edit planners and pre-model dictation gates were removed from the live runtime. [Field validation](EVALUATION.md#windows-speech-handoff-checks) remains open.
 - **Implemented.** The [Windows range check](../openskydive/backends/windows_text.py) can verify one insertion in an accessible field. A matching insertion ends that request locally. The [Win32 fixture](EVALUATION.md#windows-control-check) uses real control ranges with a synthetic caret. Live focus in each supported editor remains unverified.
 - **Evaluation.** The [first Windows comparisons](EVALUATION.md#windows-results-from-22-december-2026) cover ten independently checked Notepad, Explorer and local browser tasks with keyboard and synthetic ASR. The [extended suite](../benchmarks/windows_apps/extended.py) has fifty tasks. Offline checks exercise all cases and a headless browser checks the form layouts. Native paired runs, other speakers and microphone timing require separate validation.
 - **Selection and checkboxes.** [State checks](../tests/test_control_state.py) cover typed and final-transcript requests on both A paths, including duplicate names, passive Explorer cells, already matching states, indeterminate toggles, stale observations and late results. The local check verifies only a single control. Document identity, opening and broader application outcomes still need independent checks.
-
-The [progress tests](../tests/test_progress.py) cover ambiguous click, type, paste, Enter and Delete receipts, a handoff after two unchanged pointer attempts, a small target change, stop and correction. No input is sent just to reach that threshold. Keep manual handoff on ambiguity or evidence that contradicts the goal.
-
-[Clarification tests](../tests/test_handoff.py) use an optional local
-callback with withheld inputs, late responses, cancellation, a deadline,
-wrong references and a restricted message shape. It can only select a
-question for a stopped task. Product routing stays unchanged. Measure
-whether the next independent instruction succeeds more often before
-enabling any planner.
 
 **Acceptance.** In the [regression tasks](../QUICKSTART.md), selection produces no subsequent deletion proposal. English and Chinese text each appear once. A false `done` on a blank screen cannot pass. Rejection and stop leave no actions queued. Evaluate real models and scripted substitutes separately.
 

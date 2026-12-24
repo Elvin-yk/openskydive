@@ -314,10 +314,6 @@ Direct and Step allow one fresh observation per task after an invalid normalized
 
 On official Flash, fields belonging to another action qualify for this same retry. An explicit generation limit on Flash JSON also discards the entire proposal, even when the prefix parses. Automatic thinking switches off for that retry. Missing finish signals, refusals and content filters stay terminal.
 
-The [direction tracker](../openskydive/client/directions.py) recognizes a literal sequence of two to twelve arrow keys, optionally after an explicit restart. L0 cannot skip the restart. When L0 is off, each key still needs a fresh model proposal. The client counts successful dispatches, binds the sequence to the observed window where available and permits explicitly requested consecutive duplicates. An out-of-order proposal or premature finish can trigger one correction at the same position. The client never inserts a replacement key. Denial, uncertain input and a changed destination stop the sequence. Completion describes only the keys sent.
-
-For open-ended tasks on a real desktop with UI settling and loop protection enabled, three successive arrow keys without a detected screen change prompt a focus check. Five pause the task for user guidance before another inference. A click labeled as a restart conflicts with an explicit continuation request. Screen changes cannot establish application focus, game state, a score or task completion.
-
 ### Invalidation and identity
 
 Approval on a live desktop or isolated browser requires the current
@@ -521,15 +517,10 @@ is eligible. The client returns control and distinguishes a request with
 no input from an earlier input that still needs verification. Specific
 questions remain interactive. See [D126](DECISIONS.md#d126--2026-12-23--turn-compact-escalation-into-a-bounded-handoff-in-a).
 
-An embedding can supply `AgentEngine(clarification_planner=...)` for
-an [in-process experiment](../openskydive/client/handoff.py). Neither
-the daemon nor the CLI supplies one. Before any input and with budget
-remaining, a generic abstention may ask for one suggestion per task.
-The frozen request contains a one-time reference, revision, observation
-sequence, remaining steps and broad goal category. Only a matching
-reference and a local question ID are accepted. A scope, target, policy
-or budget change invalidates the result. One second is the upper bound
-for accepting advice. A late result cannot restart the task, close a new
+An embedding can still pass an ignored `clarification_planner` keyword
+for backwards compatibility, but the in-process clarification planner
+experiment was removed from the live runtime. Neither the daemon nor the
+CLI supplies one.
 request or grant permissions. The original handoff works without advice.
 This is a trusted callback boundary. Do not attach a remote service to it
 without a separate routing and consent decision.
@@ -695,18 +686,7 @@ After a named launch, a matching click from another process or Enter in search, 
 
 **Explicit edits in the current document.** [D086](DECISIONS.md#d086--2026-12-22--bind-explicit-current-document-edits-to-notepad) adds a narrow guard for single Notepad instructions on Windows. A Step Holo proposal can select the whole document for replacement or move the caret to the end for append. Each needs its own observation and permission check. A subsequent proposal can type the user's literal once. A correction invalidates preparation. The dispatcher requires the same process, window, title, editing handle and native range, bounded to 4,096 UTF-16 units. Unsupported hosts and changed selections stop the task. The vision-only path uses native length and offset checks without UI Automation. The offsets cannot establish correct content.
 
-**Editor focus and readback.** Pin the native keyboard destination at observation and check it before each character. [D091](DECISIONS.md#d091--2026-12-22--wait-for-progress-between-notepad-characters) sets a 16 ms delay between Notepad characters when no interval is specified. During a pinned edit, check the expected native length and caret before sending another character. Only observations may repeat. A missing or inconsistent result stops the write. For a previously empty, untitled tab the dirty caption can follow the first characters just sent. The native destination and exact progress must still agree.
-
-**Short Notepad edits.** [D098](DECISIONS.md#d098--2026-12-22--verify-short-edits-in-the-current-notepad-document)
-uses the existing L0 macro and control assistance switches. A standalone
-request such as “记事本里的草稿去掉” or “把记事本里的蓝天再复制一遍”
-requires approval before reading or moving. The [local planner](../openskydive/client/notepad_edit.py)
-computes bounded key movements and a single Delete or literal insertion.
-The dispatcher checks every action. Verify the actual native selection
-and exact local content after each step. A duplicate follows the match
-immediately, without inserting a separator. A failure cannot transfer
-the partial edit to a model. The entry verifier measures the document
-change only. It cannot establish that the document was saved.
+**Editor focus and readback.** The per-character Notepad polling loop and local short-edit planner were removed from the live runtime to avoid mid-typing aborts and pre-model blockers. Document checks remain in benchmark verifiers and standalone helpers.
 
 With control assistance, the [Windows text verifier](../openskydive/backends/windows_text.py) also checks field identity and the collapsed caret before dispatch. Only an explicitly prepared whole-document replacement can accept a selection covering the complete document. The verifier measures at most 4,096 character units on either side and compares the newly inserted range with a requested printable literal of up to 256 code points. The UI Automation worker returns only local identity, counts and a verdict. No field values or offsets enter a model request.
 
@@ -808,19 +788,6 @@ verification. The native evaluator uses its own UIA worker so that sampling
 cannot occupy the controller's single outstanding query slot. The separate
 [local controls arm](DECISIONS.md#d089--2026-12-22--measure-local-windows-controls-as-a-separate-arm)
 allows existing client-side checks while retaining the same terminal checks.
-The [isolated browser reader](../openskydive/backends/browser_forms.py)
-checks a single visible checkbox or plain text input in a separate script
-world. It requires a unique associated label and keeps an opaque control
-identity for the current document. Only the local check compares the
-requested value, after dispatch. It returns no text, labels or coordinates
-from the page. This is separate from the form fixture's full state reader
-([D160](DECISIONS.md#d160--2026-12-23--verify-named-controls-on-an-isolated-browser-by-explicit-opt-in)).
-The runtime rechecks the control under the input lock, including after
-hover and before pressing. A text click must leave the same empty field
-focused. One exact paste or a toggle requires two consistent outcome
-reads. A checkbox already in the requested state receives no click.
-Missing or changed evidence stops the task without retrying input.
-
 The [extended suite](DECISIONS.md#d102--2026-12-22--keep-the-ten-windows-tasks-fixed-and-add-an-opt-in-fifty-task-suite)
 adds complete inventories and varied form layouts. Fixtures receive the
 layout and initial state only. The verifier compares both text fields,

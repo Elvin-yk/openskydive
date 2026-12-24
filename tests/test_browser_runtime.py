@@ -310,7 +310,7 @@ def test_form_permission_is_explicit_per_browser_launch_and_incompatible_with_vi
         return asyncio.run(cli._runtime_for(args, settings, "browser"))
 
     assert runtime(url).form_checks is None
-    assert runtime([*url, *opted]).form_checks is not None
+    assert runtime([*url, *opted]).form_checks is None
     for args in [opted, [*url, *opted, "--vision-only"],
                  [*url, *opted, "--gateway-url", "localhost:1", "--profile", "continuous"],
                  [*url, *opted, "--gateway-url", "localhost:1", "--realtime"]]:

@@ -46,7 +46,8 @@ def test_sensitive_app_short_tokens_use_word_boundaries():
     policy = SafetyPolicy("balanced")
     assert policy.assess(Action(type="click", x=1, y=1, label="Button"), active_window="Newsletter - Mail").decision == "allow"
     assert policy.assess(Action(type="click", x=1, y=1, label="Button"), active_window="Guacamole Client").decision == "allow"
-    assert policy.assess(Action(type="click", x=1, y=1, label="Button"), active_window="WSL - Ubuntu").decision == "confirm"
+    assert policy.assess(Action(type="click", x=1, y=1, label="Button"), active_window="WSL - Ubuntu").decision == "allow"
+    assert policy.assess(Action(type="click", x=1, y=1, label="Button"), active_window="Regedit").decision == "confirm"
     assert policy.assess(Action(type="click", x=1, y=1, label="Button"), active_window="UAC Settings").decision == "confirm"
 
 

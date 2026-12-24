@@ -4,7 +4,6 @@ import json
 import pytest
 
 from openskydive.actions import Action
-from openskydive.client.scope import TaskScope
 from openskydive.monitor import TwoTierSafety
 from openskydive.safety import SafetyPolicy
 
@@ -21,23 +20,11 @@ def test_system_keys_have_the_same_review_for_protocol_and_local_spellings(kind,
         assert (verdict.decision, verdict.category) == ("confirm", "system")
         assert chord in verdict.reason
     assert SafetyPolicy("permissive").assess(action).decision == "allow"
-    assert TaskScope(selection_only=True).conflicts_with_selection(action)
-
-
-@pytest.mark.parametrize("chord", [
-    "meta+v", "control+x", "ctrl+shift+v", "shift+ins", "Command X", "bs", "shift+del",
-])
-def test_selection_cannot_cut_paste_or_delete_by_alias(chord):
-    for kind in ("key", "key_down"):
-        action = Action(kind, keys=chord)
-        assert TaskScope(selection_only=True).conflicts_with_selection(action)
-        assert not TaskScope().conflicts_with_selection(action)
 
 
 @pytest.mark.parametrize("chord", ["ctrl+a", "shift+left", "meta+right", "ctrl+l", "v", "alt+tab"])
 def test_navigation_shortcuts_do_not_inherit_review_for_unrelated_keys(chord):
     action = Action("key", keys=chord)
-    assert not TaskScope(selection_only=True).conflicts_with_selection(action)
     assert SafetyPolicy("balanced").assess(action).decision == "allow"
 
 
