@@ -113,6 +113,24 @@ excludes related responses from the same source episode. See
 elsewhere in the episode. A failed conversion or invalid evidence can leave
 the remaining rows under `dropped.incomplete_desktop_episode`.
 
+### Optional speech after mixing
+
+Keep the original desktop draft with `descriptions.jsonl`. After mixing,
+use the [speech exporter](../video_pipeline/README.md#descriptions-and-speech)
+with that draft and the filtered preview from the same source.
+
+```bash
+python -m training.video_pipeline.speech --input labelled --dataset preview-ordered --out voice-plan
+```
+
+It follows the surviving response IDs and ordered member IDs. Three
+descriptions form one utterance for a triple. Only the current and previous
+input images are copied. Use `--field instruction` for spoken task inputs.
+Review materials are local and absent from worker payloads and release ZIPs.
+The exporter rejects unknown members, so use a dedicated desktop preview
+for the given draft. Neither a voice plan nor a rendered clip grants training
+permission.
+
 ### Local pools and reuse
 
 The default pool is `local`. To use both local CPU and CUDA workers, add

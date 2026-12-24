@@ -327,6 +327,43 @@ def _ordered_plan(root):
     return jobs.read(manifest)
 
 
+def test_speech_matches_only_surviving_desktop_responses(tmp_path):
+    folder, base, manifest = _ordered_draft(tmp_path)
+    from training.video_pipeline import descriptions, speech
+
+    descriptions.describe(folder, "en", model=None, device="cpu", include_typed_text=False)
+    import_video(folder, base, manifest, "auto", "fixture_public_source", "auto")
+    preview = tmp_path / "preview"
+    run_pipeline(manifest, tmp_path / "work", preview)
+    group, single = sorted(build.lines(preview / "train.jsonl"), key=lambda x: x["target_kind"])
+    assert group["target_kind"] == "chunk" and single["target_kind"] == "single"
+    # A subset may be selected by the mixer. Never put excluded members back.
+    build.write_rows(preview / "train.jsonl", [group])
+    out = tmp_path / "speech"
+    assert speech.export(folder, out, dataset=preview)["samples"] == 1
+    row, = build.lines(out / "samples.jsonl")
+    assert [s["id"] for s in row["steps"]] == group["meta"]["member_single_ids"]
+    assert row["description"] == " ".join(s["description"] for s in row["steps"])
+    assert row["target"] == group["target"] and row["pending_review"]
+    assert list((out / "images").iterdir()) == [out / row["image"]]
+    assert not (out / "chunk-evidence").exists()
+    evidence = preview / intermediate_refs(group)[0]
+    original = evidence.read_bytes()
+    evidence.write_bytes(original[:-1])
+    with pytest.raises(ValueError, match="intermediate evidence"):
+        speech.export(folder, tmp_path / "stale", dataset=preview)
+    evidence.write_bytes(original)
+    group["meta"]["steps"][1] += 1
+    build.write_rows(preview / "train.jsonl", [group])
+    with pytest.raises(ValueError, match="sequence or timing"):
+        speech.export(folder, tmp_path / "stale", dataset=preview)
+    group["meta"]["steps"][1] -= 1
+    group["meta"]["member_single_ids"].reverse()
+    build.write_rows(preview / "train.jsonl", [group])
+    with pytest.raises(ValueError, match="order"):
+        speech.export(folder, tmp_path / "stale", dataset=preview)
+
+
 @pytest.mark.parametrize("reason", ["image", "base_task_id"])
 def test_only_middle_step_matches_frozen_set(tmp_path, reason):
     folder, base, manifest = _ordered_draft(tmp_path, separate_last=False)

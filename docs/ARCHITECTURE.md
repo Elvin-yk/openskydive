@@ -606,6 +606,13 @@ overlaps a holdout or loses its required evidence.
 For screen-only video, [optional manual labelling](DECISIONS.md#d176--2026-12-23--offer-bounded-manual-labelling-for-unresolved-screen-changes)
 retains a limited number of unresolved changes in the private review queue.
 Each starts with an empty action and needs an explicit label.
+The [optional description and speech export](../training/video_pipeline/README.md#descriptions-and-speech)
+preserves this boundary. Rules or a local Qwen-VL classifier name the
+operation. Later observations can describe a change in review only.
+Descriptions and synthetic narration stay outside policy inputs. The
+separate spoken-instruction preview pairs audio of the task with its
+observations and one or three actions. Neither export changes v2 release
+eligibility ([D177](DECISIONS.md#d177--2026-12-24--keep-action-descriptions-and-spoken-instructions-distinct)).
 The runtime has no dependency on this importer.
 
 [D076](DECISIONS.md#d076--2026-12-22--apply-the-inclusive-grid-to-desktop-action-targets) defines how to label individual desktop actions for Windows. Pair each instruction and pre-action observation with the demonstrated action. For first-party models, construct the required three-action prediction windows from consecutive steps in the same trajectory, respecting the [model output protocol](protocols/model-output-v1.md). A short or terminal sequence can end early. The controller checks each proposal against the current observation, task revision and permissions, then observes again after input.

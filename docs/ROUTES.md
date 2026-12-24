@@ -172,6 +172,14 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 
 **Prototype references.** [Full-duplex vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/full_duplex_api/) requires a model plugin and `session_mode: duplex`. The current local vLLM path uses ordinary HTTP requests. [MiniCPM-o](https://github.com/OpenBMB/MiniCPM-o-Demo/blob/main/docs-app/content/docs/en/architecture/duplex.md) alternates `streaming_prefill` and `streaming_generate` with audiovisual input grouped by second. Measure the delay from the model's minimum processing unit separately from client chunk size. These references guide interface experiments without selecting a training base or adding a product entry point.
 
+**Offline training data.** The [desktop description and speech commands](../training/video_pipeline/README.md#descriptions-and-speech)
+run independently of the live drivers. Description rules run locally.
+An explicitly chosen Qwen-VL directory enables local inference. Speech
+planning writes files only. Rendering can import supplied WAVs or send the
+selected text, voice and model to an explicit loopback speech service.
+The operator must verify the service itself stays local. The preview
+does not record a microphone or transmit a screenshot.
+
 ## Caching and streaming
 
 | Path | Current reuse | What to check |

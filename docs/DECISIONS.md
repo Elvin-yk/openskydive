@@ -2348,6 +2348,34 @@ Use original input logs when available. The optional queue costs local storage
 and manual inspection time. Set the limit to zero or omit it to revert to the
 original behavior. No change to action semantics or automatic admission.
 
+## D177 — 2026-12-24 — Keep action descriptions and spoken instructions distinct
+
+**Accepted for offline experiments.** A desktop step often has a task and an
+action but no description. The same task can span a search, typing, a key
+press and selection. Repeating the task cannot explain each step. Giving a
+policy the description of its target would disclose the answer.
+
+Keep the original v2 rows and actions unchanged. Opt in to a private sidecar
+with one description per step. Use the structured action for the verb. A
+local Qwen-VL model may identify the pointed control from the observation.
+Later frames may describe an unresolved change for human review only.
+No generated text supplies an action, task, success signal or approval.
+Hide literal typed content in rule descriptions unless explicitly requested.
+
+Bind speech requests to exact text. Narration stays separate from model
+inputs. Only speech of the original instruction can populate the input
+audio field in a separate, pending multimodal preview. Validate alignment
+after filtering or grouping. Keep raw media, weights and synthetic voices
+out of the repository and the existing v2 release. Never infer a recording
+timestamp from synthesized speech duration.
+
+**Evaluation and rollback.** Compare rules and local model descriptions
+against held-out human labels for control names, errors, privacy and cost.
+Check speech by listening and reviewing its transcript. Require a separate
+release decision before using audio for training. Disable descriptions and
+omit speech export to recover the original desktop workflow. No migration
+of historical manifests or review decisions is needed.
+
 ## Decision template
 
 ```text

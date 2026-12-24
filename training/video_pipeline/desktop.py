@@ -23,7 +23,7 @@ from training.v2_labels import has_negative_outcome, has_review_blocker
 from . import CATEGORIES
 from .config import PipelineConfig
 from .desktop_labels import MissingCoordinateSpace, build_sample, normalize_label
-from .desktop_media import Frame, Item, digest, local_image, read, records, sources
+from .desktop_media import Frame, Item, digest, local_image, publish, read, records, sources
 from .desktop_vision import (
     ChangeMask, TextReader, classify, ground, hint, propose_change,
 )
@@ -42,6 +42,9 @@ class Options:
     fps: float = 5.
     label_space: str | None = None
     review_missed: int = 0
+    describe: str | None = None
+    vlm_model: Path | None = None
+    include_typed_text: bool = False
 
 
 def _json(value: object) -> str:
@@ -364,6 +367,10 @@ def run(options: Options) -> dict:
         raise ValueError("fps must be in (0, 60]")
     if type(options.review_missed) is not int or options.review_missed < 0:
         raise ValueError("review-missed must be a non-negative integer")
+    if options.describe not in (None, "zh", "en"):
+        raise ValueError("description language must be zh or en")
+    if not options.describe and (options.vlm_model is not None or options.include_typed_text):
+        raise ValueError("--vlm-model and --include-typed-text require --describe")
     if not re.fullmatch(r"auto|cpu|cuda(?::[0-9]+)?", options.device):
         raise ValueError("device must be auto, cpu or cuda[:index]")
     if options.events and (src.is_dir() or src.suffix.lower() == ".jsonl"):
@@ -402,10 +409,22 @@ def run(options: Options) -> dict:
                     pipeline.process(item, cfg, name)
             if pipeline.decisions:
                 raise ValueError("unknown or stale review ID, rerun with the original inputs and options")
+        if options.describe:
+            from .descriptions import describe
+            pipeline.stats["descriptions"] = describe(
+                stage, options.describe, model=options.vlm_model, device=options.device,
+                include_typed_text=options.include_typed_text,
+            )
         if pipeline.stats["counts"]["review"]:
             template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
             # OCR and instructions are untrusted data, including literal HTML.
-            data = _json(list(records(stage / "review.jsonl"))).replace("<", "\\u003c")
+            reviews = list(records(stage / "review.jsonl"))
+            if options.describe:
+                hints = {r["id"]: r for r in records(stage / "descriptions.jsonl") if r["split"] == "review"}
+                for row in reviews:
+                    note = hints[row["id"]]
+                    row.update(description=note["description"], description_source=note["description_source"])
+            data = _json(reviews).replace("<", "\\u003c")
             (stage / "review.html").write_text(template.replace("__ROWS__", data), encoding="utf-8")
         report = {
             **pipeline.stats, "review_decisions": pipeline.review_decisions,
@@ -414,7 +433,7 @@ def run(options: Options) -> dict:
             "sample_fps": options.fps,
         }
         (stage / "report.json").write_text(_json(report) + "\n", encoding="utf-8")
-        stage.rename(out)
+        publish(stage, out)
     return report
 
 
@@ -433,6 +452,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fps", type=float, default=5., help="Unlabelled video samples per second")
     parser.add_argument("--review-missed", type=int, default=0, metavar="N",
                         help="Keep up to N additional unresolved UI changes per video for manual labels")
+    parser.add_argument("--describe", choices=("zh", "en"), help="Write private action descriptions in this language")
+    parser.add_argument("--vlm-model", type=Path, help="Local Qwen2.5-VL or Qwen3-VL directory for --describe")
+    parser.add_argument("--include-typed-text", action="store_true",
+                        help="Include short literal input in descriptions. Use only with redacted data.")
     try:
         result = run(Options(**vars(parser.parse_args(argv))))
     except (ValueError, OSError, RuntimeError, cv2.error) as exc:

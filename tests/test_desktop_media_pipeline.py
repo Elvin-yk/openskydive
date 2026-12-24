@@ -396,6 +396,69 @@ def test_unresolved_video_needs_a_real_label_and_respects_per_file_limit(tmp_pat
         _run(clips, tmp_path / "invalid", review_missed=-1)
 
 
+def test_visual_change_text_is_never_an_input_label(tmp_path, monkeypatch):
+    from training.video_pipeline import speech, vlm_stage
+
+    class TestModel:
+        device, model_name = "cpu", "change-test"
+
+        def generate_multi(self, images, prompt, max_new_tokens):
+            assert len(images) == 3 and "chronological" in prompt
+            return "TEXT"
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(vlm_stage.VlmClient, "for_descriptions", lambda *_: TestModel())
+    a = _screen()
+    b = a.copy()
+    b[60:94, 90:155] = b[60:94, 340:405] = 10
+    video = _movie(tmp_path / "browser.avi", [a] * 3 + [b] * 3)
+    out = tmp_path / "pending"
+    _run(video, out, review_missed=1, describe="zh", vlm_model=tmp_path)
+    note, = _rows(out, "descriptions")
+    proposal, = _rows(out, "review")
+    assert note["timestamp_source"] == "visual_window" and note["id"] == proposal["id"]
+    assert note["description_source"] == "visual_change" and note["action_type"] is None
+    assert note["description"] in (out / "review.html").read_text("utf8")
+    assert not _rows(out) and not proposal["action"] and "description" not in proposal
+    with pytest.raises(ValueError, match="no eligible actions"):
+        speech.export(out, tmp_path / "bad", proposals=True)
+    fixes = _jsonl(tmp_path / "decisions.jsonl",
+                   dict(id=note["id"], decision="correct", action=dict(type="key", keys="enter"),
+                        instruction="Submit the form"))
+    decision = tmp_path / "labelled"
+    _run(out / "review.jsonl", decision, decisions=fixes, describe="zh")
+    fixed, = _rows(decision, "descriptions")
+    assert fixed["description"] == "按回车键。" and fixed["description_source"] == "action"
+    assert fixed["row_sha256"] != note["row_sha256"]
+
+
+def test_known_proposal_can_be_narrated_without_acceptance(tmp_path):
+    from training.video_pipeline import speech
+
+    a = np.random.default_rng(22).integers(25, 225, (360, 640, 3), dtype=np.uint8)
+    b = np.roll(a, -64, axis=0)
+    a[:48] = b[:48] = 180
+    video = _movie(tmp_path / "browser.avi", [a] * 3 + [b] * 3)
+    out = tmp_path / "proposed"
+    _run(video, out, describe="en")
+    assert not _rows(out)
+    with pytest.raises(ValueError, match="no eligible actions"):
+        speech.export(out, tmp_path / "empty")
+    with pytest.raises(ValueError, match="separate"):
+        speech.export(out, tmp_path / "bad", proposals=True, field="instruction")
+    plan = tmp_path / "listen"
+    speech.export(out, plan, proposals=True)
+    sample, = _rows(plan, "samples")
+    assert sample["pending_review"] and "target" not in sample and "task" not in sample
+    assert sample["proposal"]["type"] == "scroll" and sample["description"] == "Scroll down."
+    step, = sample["steps"]
+    assert step["obs_timestamp_s"] < step["timestamp_s"]
+    assert step["timestamp_source"] == "visual_window"
+    assert not (plan / "train.jsonl").exists()
+
+
 def test_manual_label_queue_excludes_noise_motion_and_outside_canvas(tmp_path):
     a = _screen()
     tiny = a.copy()

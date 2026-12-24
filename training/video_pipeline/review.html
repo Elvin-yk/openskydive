@@ -33,6 +33,7 @@ img{width:100%;display:block;border-radius:5px}#stage{position:relative;margin:1
 <aside>
 <strong id="method"></strong>
 <p id="hint"></p>
+<p id="description" hidden></p>
 <label for="button">Action type</label>
 <select id="button">
   <option value="click">Click</option><option value="right_click">Right click</option>
@@ -126,6 +127,10 @@ function render() {
   } else {
     el("hint").textContent = "Check the original observation and any later evidence before approving.";
   }
+  const caption = el("description");
+  caption.hidden = !r.description;
+  const kind = r.description_source==="visual_change" ? "Observed change" : "Proposed description";
+  caption.textContent = kind + " · " + (r.description ?? "") + " · Check against the original evidence.";
   el("category").value = d?.category ?? r.category;
   el("task").value = d?.instruction ?? r.instruction;
   const a = d?.action ?? r.action;
