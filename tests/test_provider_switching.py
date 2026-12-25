@@ -1,6 +1,7 @@
 """Exercise real HTTP clients with throwaway loopback providers only."""
 
 import asyncio
+import json
 
 import pytest
 from aiohttp import web
@@ -236,7 +237,8 @@ def test_switch_protocols_list_models_and_send_images(tmp_path):
                 return web.json_response({"content": [{"type": "text", "text": "ok"}]})
             assert "key" not in req.query and req.headers["x-goog-api-key"] == "g"
             assert "inlineData" in msg["contents"][0]["parts"][0]
-            return web.json_response({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]})
+            done = '{"action": {"type": "done", "text": "ok"}}'  # Gemini has to propose an action.
+            return web.json_response({"candidates": [{"content": {"parts": [{"text": done}]}}]})
 
         app.router.add_get("/v1/models", models)
         app.router.add_get("/v1beta/models", models)
@@ -255,7 +257,8 @@ def test_switch_protocols_list_models_and_send_images(tmp_path):
                 model = _create_external(s)
                 ctx = PlanContext(task="test", step=1, screen=Image.new("RGB", (64, 64)), screen_size=(64, 64))
                 try:
-                    assert "".join([part async for part in model.stream_raw(ctx)]) == "ok"
+                    text = "".join([part async for part in model.stream_raw(ctx)])
+                    assert (json.loads(text)["action"]["text"] if provider == "gemini" else text) == "ok"
                 finally:
                     await model.aclose()
             assert calls == ["/v1/chat/completions", "/v1/messages", "/v1beta/models/vision:streamGenerateContent"]

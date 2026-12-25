@@ -1,3 +1,4 @@
+import { t } from "../shared/i18n";
 import { useEffect, useState } from "react";
 import { daemonHeaders } from "../shared/client";
 
@@ -12,27 +13,27 @@ type Turn = {
   execute_ms?: number; settle_ms?: number;
 };
 
-const views: Record<string, string> = { screen: "整屏", window: "窗口", region: "局部" };
+const views: Record<string, string> = { screen: t("Full screen"), window: t("Window"), region: t("Crop") };
 const effects: Record<string, string> = {
-  toggled: "已核对开关变化", selected: "已核对选中状态", changed: "画面有变化",
-  unchanged: "未检测到画面变化", unknown: "效果待核对",
-  control_unchanged: "目标控件状态未变",
+  toggled: t("Toggle change verified"), selected: t("Selection verified"), changed: t("Screen changed"),
+  unchanged: t("No screen change detected"), unknown: t("Effect not confirmed"),
+  control_unchanged: t("Target control unchanged"),
 };
 
-function outcome(t: Turn) {
-  if (t.input_attempted && !t.receipt_ok) return "输入结果不确定";
-  if (t.rejection) return "已拦截 · " + t.rejection;
-  if (t.safety === "block") return "安全检查拦截";
-  if (t.effect) return effects[t.effect];
-  if (t.input_attempted) return "已发送输入";
-  return t.outcome === "done" ? "本轮结束" : "未发送输入";
+function outcome(turn: Turn) {
+  if (turn.input_attempted && !turn.receipt_ok) return t("Input result uncertain");
+  if (turn.rejection) return t("Blocked · {rejection}", { rejection: turn.rejection });
+  if (turn.safety === "block") return t("Blocked by the safety check");
+  if (turn.effect) return effects[turn.effect];
+  if (turn.input_attempted) return t("Input sent");
+  return turn.outcome === "done" ? t("Turn finished") : t("No input sent");
 }
 
-function timing(t: Turn) {
+function timing(turn: Turn) {
   const items: [string, number | undefined][] = [
-    ["截图", t.capture_ms], ["控件", t.uia_ms], ["编码", t.encode_ms], ["摘要", t.hints_ms],
-    ["模型", t.model_ms], ["首段正文", t.first_content_ms], ["精定位", t.refinement_ms],
-    ["安全检查", t.safety_ms], ["等待确认", t.confirmation_ms], ["执行", t.execute_ms], ["观察结果", t.settle_ms],
+    [t("Capture"), turn.capture_ms], [t("Controls"), turn.uia_ms], [t("Encode"), turn.encode_ms], [t("Summary"), turn.hints_ms],
+    [t("Model"), turn.model_ms], [t("First text"), turn.first_content_ms], [t("Precise targeting"), turn.refinement_ms],
+    [t("Safety check"), turn.safety_ms], [t("Confirmation"), turn.confirmation_ms], [t("Execute"), turn.execute_ms], [t("Observe"), turn.settle_ms],
   ];
   return items.flatMap(([name, ms]) => ms == null ? [] : [name + " " + Math.round(ms)]).join(" · ");
 }
@@ -58,10 +59,10 @@ export function FlashDiagnostics({ http, token = "", revision }: { http: string;
         if (!res.ok) throw new Error();
         const data = await res.json();
         if (controller.signal.aborted) return;
-        setError(data.settings.connection_revision === revision ? "" : "连接已更改，请重新打开设置。");
+        setError(data.settings.connection_revision === revision ? "" : t("The connection changed. Open Settings again."));
         setTurns(data.status.flash_turns || []);
       } catch {
-        if (!controller.signal.aborted) setError("无法读取本机诊断。");
+        if (!controller.signal.aborted) setError(t("Couldn't read diagnostics on this computer."));
       }
     }
     void load();
@@ -70,27 +71,27 @@ export function FlashDiagnostics({ http, token = "", revision }: { http: string;
 
   return (
     <details onToggle={e => setOpen(e.currentTarget.open)}>
-      <summary>最近的 Flash 请求 · 本机诊断</summary>
+      <summary>{t("Recent Flash requests · Local diagnostics")}</summary>
       <div className="stack flash-log">
         <div className="row">
-          <small>最近一次任务，最多 8 轮。耗时单位为 ms，部分步骤并行。</small>
-          <button type="button" className="btn subtle" onClick={() => setRefresh(n => n + 1)}>刷新</button>
+          <small>{t("The latest task, up to 8 turns. Times are in ms, and some steps overlap.")}</small>
+          <button type="button" className="btn subtle" onClick={() => setRefresh(n => n + 1)}>{t("Refresh")}</button>
         </div>
-        {error ? <p className="error">{error}</p> : !turns.length ? <p>暂无 Flash 请求。命中本地快捷指令时无需请求模型。</p> :
-          turns.slice().reverse().map((t, i) => (
+        {error ? <p className="error">{error}</p> : !turns.length ? <p>{t("No Flash requests yet. Local shortcuts don't need the model.")}</p> :
+          turns.slice().reverse().map((turn, i) => (
             <div className="flash-step" key={i}>
               <div className="row">
-                <strong>第 {t.step} 步 · {t.action || "未取得动作"}</strong>
-                <span>{Math.round(t.turn_ms)} ms</span>
+                <strong>{t("Step {step} · {action}", { step: turn.step, action: turn.action || t("no action") })}</strong>
+                <span>{Math.round(turn.turn_ms)} ms</span>
               </div>
-              <p>{outcome(t)}</p>
-              <small>{[views[t.view], t.model_frame?.join(" × "), t.thinking === "low" ? "轻量思考" : "关闭思考",
-                t.hints_timeout ? "摘要超时" : t.visible_controls ? t.visible_controls + " 个控件" : "",
-                t.binding === "number" ? "按编号定位" : t.binding === "control" ? "本机控件匹配" : t.targeting === "point" ? "视觉坐标" : "",
-                t.refine_requested && (t.binding ? "已跳过精定位" : t.refinement === "unchanged" ? "保留原坐标" : t.refinement && "已精定位"),
-                t.holo_state && "Holo " + t.holo_state].filter(Boolean).join(" · ")}</small>
-              <small>{timing(t)}</small>
-              {t.reported_model && <small>服务返回 {t.reported_model} · {t.requests} 次请求</small>}
+              <p>{outcome(turn)}</p>
+              <small>{[views[turn.view], turn.model_frame?.join(" × "), turn.thinking === "low" ? t("Light thinking") : t("Thinking off"),
+                turn.hints_timeout ? t("Summary timed out") : turn.visible_controls ? t("{visible_controls} controls", { visible_controls: turn.visible_controls }) : "",
+                turn.binding === "number" ? t("Targeted by number") : turn.binding === "control" ? t("Matched a local control") : turn.targeting === "point" ? t("Visual coordinates") : "",
+                turn.refine_requested && (turn.binding ? t("Precise targeting skipped") : turn.refinement === "unchanged" ? t("Kept original coordinates") : turn.refinement && t("Precisely targeted")),
+                turn.holo_state && "Holo " + turn.holo_state].filter(Boolean).join(" · ")}</small>
+              <small>{timing(turn)}</small>
+              {turn.reported_model && <small>{t("Service returned {reported_model} · {requests} requests", { reported_model: turn.reported_model, requests: turn.requests })}</small>}
             </div>
           ))}
       </div>

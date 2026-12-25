@@ -157,8 +157,8 @@ def test_gemini_streaming():
         resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
         await resp.prepare(request)
         events = [
-            {"candidates": [{"content": {"parts": [{"text": "par"}]}}]},
-            {"candidates": [{"content": {"parts": [{"text": "ts"}]}}], "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 4, "totalTokenCount": 13}},
+            {"candidates": [{"content": {"parts": [{"text": '{"action": {"type": "click", '}]}}]},
+            {"candidates": [{"content": {"parts": [{"text": '"x": 500, "y": 250}}'}]}}], "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 4, "totalTokenCount": 13}},
         ]
         for ev in events:
             await resp.write(f"data: {json.dumps(ev)}\n\n".encode())
@@ -177,7 +177,7 @@ def test_gemini_streaming():
             provider = GeminiProvider(model="gemini-test", base_url=f"http://127.0.0.1:{port}", api_key="gk")
             async with aclosing(provider):
                 text = await collect(provider, make_ctx())
-                assert text == "parts"
+                assert json.loads(text)["action"] == {"type": "click", "x": 32, "y": 12}
                 assert provider.last_usage.total_tokens == 13
         finally:
             await runner.cleanup()

@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
 import { daemonHeaders } from "../shared/client";
+import { listOf, t } from "../shared/i18n";
 import type { ClientSettings } from "../shared/types";
 import { voiceLabels } from "./ConnectionForm";
 
@@ -11,35 +12,35 @@ type Preview = {
 };
 
 const credential: Record<string, string> = {
-  api_key: "视觉 API 密钥", api_key_env: "密钥变量绑定", stt_api_key: "转写密钥", gateway_token: "网关令牌",
+  api_key: t("vision API key"), api_key_env: t("key variable binding"), stt_api_key: t("transcription key"), gateway_token: t("gateway token"),
 };
 
 function address(value: unknown) {
   if (typeof value !== "string" || /[@?#\\\s\u0000-\u001f]/u.test(value)) {
-    throw new Error("请检查服务地址，移除内嵌凭据、空白、查询参数和片段。");
+    throw new Error(t("Check the service address. Remove embedded credentials, spaces, query parameters and fragments."));
   }
   return value;
 }
 
 async function readRoute(file: File) {
-  if (file.size > 1024 * 1024) throw new Error("请选择不超过 1 MB 的 config.json。");
+  if (file.size > 1024 * 1024) throw new Error(t("Choose a config.json of 1 MB or less."));
   let config;
   try {
     config = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()));
   } catch {
-    throw new Error("文件无法读取，请选择 UTF-8 编码的 JSON 配置。");
+    throw new Error(t("Couldn't read the file. Choose a UTF-8 JSON configuration."));
   }
-  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("未找到连接配置。");
+  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error(t("No connection settings found."));
   // Only primitives from the active route can leave this renderer. Never send the file itself.
   if ("gateway_url" in config && address(config.gateway_url)) {
     const { gateway_url, gateway_profile = "auto", realtime = false } = config;
-    if (gateway_profile === "native-realtime") throw new Error("此配置需要开启语音，请在持续会话中手动设置。");
-    if (typeof gateway_profile !== "string" || typeof realtime !== "boolean") throw new Error("网关配置格式不正确。");
+    if (gateway_profile === "native-realtime") throw new Error(t("This configuration needs voice. Set it up by hand under Continuous session."));
+    if (typeof gateway_profile !== "string" || typeof realtime !== "boolean") throw new Error(t("The gateway settings have the wrong format."));
     return { gateway_url, gateway_profile, realtime };
   }
   const { provider, model = "", base_url } = config;
   if (typeof provider !== "string" || !provider || typeof model !== "string" || typeof base_url !== "string") {
-    throw new Error("缺少直连服务或 API 地址，请手动配置。");
+    throw new Error(t("The direct service or API address is missing. Set it up by hand."));
   }
   return { provider, model, base_url: address(base_url) };
 }
@@ -51,16 +52,16 @@ function DestinationCard({ title, route, saved }: { title: string; route: Destin
   const monitor = saved.monitor === "auto" && (gateway ? saved.gateway_monitor_origin : tier && route.url);
   return <article>
     <h3>{title}</h3>
-    <div>{route.architecture} · {route.transport === "gateway" ? "网关" : "直连"} · {route.service}</div>
+    <div>{route.architecture} · {route.transport === "gateway" ? t("Gateway") : t("Direct")} · {route.service}</div>
     {route.url && <div>{route.url}</div>}
     {codex && <div>Codex CLI → OpenAI</div>}
     {route.model && <div>{route.model}</div>}
-    {tier && <p>{saved.tier_mode === "L1" ? "截图只发至" : "截图也可能发至"} {tier}</p>}
-    {monitor && <p>文字复核 · {monitor}</p>}
+    {tier && <p>{saved.tier_mode === "L1" ? t("Screenshots go only to") : t("Screenshots may also go to")} {tier}</p>}
+    {monitor && <p>{t("Text review · {monitor}", { monitor })}</p>}
     {!codex && saved.grounder_base_url && saved.grounder_model &&
-      <p>定位截图 · {saved.grounder_base_url === "local://holo" ? "本机 Holo" : saved.grounder_base_url}</p>}
+      <p>{t("Targeting screenshots · {value}", { value: saved.grounder_base_url === "local://holo" ? t("Holo 3.1 on this computer") : saved.grounder_base_url })}</p>}
     <p>{voiceLabels[route.voice]}</p>
-    <p>{route.controls_shared ? "共享控件提示" : "不共享控件提示"} · {route.has_key ? "已绑定密钥" : "未绑定密钥"}</p>
+    <p>{route.controls_shared ? t("Control hints shared") : t("Control hints not shared")} · {route.has_key ? t("Key linked") : t("No key linked")}</p>
   </article>;
 }
 
@@ -85,9 +86,9 @@ export function SettingsImport({ http, token = "", saved, dirty, onApplied }: {
         method: "POST", headers: daemonHeaders(token, { "Content-Type": "application/json" }), redirect: "error",
         body: JSON.stringify({ ...body, connection_revision: saved.connection_revision }),
       });
-      if (response.status === 409) throw new Error("请停止任务和语音，重新打开设置并再次预览。");
+      if (response.status === 409) throw new Error(t("Stop the task and voice, open Settings again and preview once more."));
       if (!response.ok) throw new Error(response.status === 400
-        ? "没有可导入的变更，请检查连接是否已相同或不受支持。" : "导入失败，请检查本机配置目录能否写入。");
+        ? t("Nothing to import. The connection may already match or be unsupported.") : t("Import failed. Check that the local configuration folder is writable."));
       const result = await response.json();
       if (selected) setPreview(result);
       else {
@@ -96,21 +97,21 @@ export function SettingsImport({ http, token = "", saved, dirty, onApplied }: {
       }
     } catch (err) {
       setPreview(null);
-      setError(err instanceof Error ? err.message : "无法处理此配置。");
+      setError(err instanceof Error ? err.message : t("Couldn't process this configuration."));
     } finally {
       setBusy(false);
     }
   }
 
   return <>
-    <button type="button" className="link" disabled={dirty} title={dirty ? "请先保存或撤销修改" : ""}
-      onClick={() => dialog.current?.showModal()}>导入旧连接</button>
+    <button type="button" className="link" disabled={dirty} title={dirty ? t("Save or discard your changes first") : ""}
+      onClick={() => dialog.current?.showModal()}>{t("Import an old connection")}</button>
     <dialog ref={dialog} className="import" aria-labelledby="import-title"
       onCancel={event => { if (busy) event.preventDefault(); }}
       onClose={() => { setPreview(null); setError(""); }}>
-      <h2 id="import-title">导入旧连接</h2>
-      <p>选择旧的 config.json。仅提取当前服务的地址、协议和模型。密钥、权限、录制和语音设置均不导入。</p>
-      <input ref={file} type="file" hidden accept=".json,application/json" aria-label="选择旧配置"
+      <h2 id="import-title">{t("Import an old connection")}</h2>
+      <p>{t("Choose an old config.json. Only the address, protocol and model of the current service are read. Keys, permissions, recording and voice settings are not imported.")}</p>
+      <input ref={file} type="file" hidden accept=".json,application/json" aria-label={t("Choose an old configuration")}
         onChange={event => {
           const selected = event.target.files?.[0];
           event.target.value = "";
@@ -118,20 +119,20 @@ export function SettingsImport({ http, token = "", saved, dirty, onApplied }: {
         }} />
       {preview && <>
         <div className="fields">
-          <DestinationCard title="当前连接" route={preview.before} saved={saved} />
-          <DestinationCard title="导入后" route={preview.after} saved={saved} />
+          <DestinationCard title={t("Current connection")} route={preview.before} saved={saved} />
+          <DestinationCard title={t("After import")} route={preview.after} saved={saved} />
         </div>
         {preview.cleared.length > 0 &&
-          <p className="error">将清除{preview.cleared.map(key => credential[key]).join("、")}，需要时请重新填写。</p>}
-        <p>请核对画面接收地址。导入后只用键盘，语音需重新选择。</p>
-        <p>确认会覆盖同目录的 {preview.backup}，其中可能包含原密钥，请勿分享。恢复时先关闭客户端服务，再用该文件替换 config.json。</p>
+          <p className="error">{t("This clears the {cleared}. Enter them again if you need them.", { cleared: listOf(preview.cleared.map(key => credential[key])) })}</p>}
+        <p>{t("Check where the screen will be sent. After import, input is keyboard only, and you need to choose voice again.")}</p>
+        <p>{t("Confirming overwrites {backup} in the same folder. It may contain your old keys, so don't share it. To restore, quit the local service and replace config.json with that file.", { backup: preview.backup })}</p>
       </>}
       {error && <p className="error" role="alert">{error}</p>}
       <div className="row">
-        <button type="button" className="btn" disabled={busy} onClick={() => dialog.current?.close()}>取消</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => dialog.current?.close()}>{t("Cancel")}</button>
         {preview
-          ? <button type="button" className="btn primary" disabled={busy} onClick={() => void request()}>备份并导入</button>
-          : <button type="button" className="btn primary" disabled={busy} onClick={() => file.current?.click()}>选择文件并预览</button>}
+          ? <button type="button" className="btn primary" disabled={busy} onClick={() => void request()}>{t("Back up and import")}</button>
+          : <button type="button" className="btn primary" disabled={busy} onClick={() => file.current?.click()}>{t("Choose a file and preview")}</button>}
       </div>
     </dialog>
   </>;

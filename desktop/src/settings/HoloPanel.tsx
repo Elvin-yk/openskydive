@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { daemonHeaders } from "../shared/client";
 import { holoFailure, holoLabels, holoReasons, holoStages, useHoloWorker } from "../shared/holo";
+import { t } from "../shared/i18n";
 import { Toggle, type Editor } from "./ConnectionForm";
 
 type Command = "load" | "restart" | "unload";
@@ -18,19 +19,19 @@ function HoloStatus({ http, token, revision, dirty, manual }: { http: string; to
         method: "POST", headers: daemonHeaders(token, { "Content-Type": "application/json" }),
         body: JSON.stringify({ action, connection_revision: revision }),
       });
-      if (!response.ok) throw new Error(response.status === 409 ? "请停止任务并重新打开设置。" : "操作失败，请检查本机服务。");
+      if (!response.ok) throw new Error(response.status === 409 ? t("Stop the task and open Settings again.") : t("That didn't work. Check the local service."));
       setWorker(await response.json());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "无法连接本机服务。");
+      setError(err instanceof Error ? err.message : t("Can't reach the service on this computer."));
     } finally {
       setCommand(null);
     }
   }
 
-  if (!worker) return <p>正在连接本机定位服务…</p>;
-  if (worker.connection_revision !== revision) return <p>连接已更改，请重新打开设置。</p>;
+  if (!worker) return <p>{t("Connecting to the local targeting service…")}</p>;
+  if (worker.connection_revision !== revision) return <p>{t("The connection changed. Open Settings again.")}</p>;
   const state = worker.state;
-  const note = manual && worker.reason === "idle" ? "空闲后已释放。点击加载即可继续使用。" :
+  const note = manual && worker.reason === "idle" ? t("Released after being idle. Choose Load to use it again.") :
     state === "failed" ? holoFailure(worker) : holoStages[worker.stage || ""] || holoReasons[worker.reason || ""];
   const stopped = state === "unloaded" || state === "failed";
   return (
@@ -39,28 +40,28 @@ function HoloStatus({ http, token, revision, dirty, manual }: { http: string; to
         <strong className={state === "ready" ? "ok" : state === "failed" ? "error" : ""} role="status">
           {holoLabels[state]}{worker.precision && " · " + worker.precision.toUpperCase()}
         </strong>
-        {worker.load_ms != null && <small>加载 {(worker.load_ms / 1000).toFixed(1)} 秒</small>}
-        {worker.last_ms != null && <small>上次 {worker.last_ms} ms</small>}
+        {worker.load_ms != null && <small>{t("Loaded in {load_ms} s", { load_ms: (worker.load_ms / 1000).toFixed(1) })}</small>}
+        {worker.last_ms != null && <small>{t("Last run {last_ms} ms", { last_ms: worker.last_ms })}</small>}
       </div>
       {note && <p>{note}</p>}
-      {worker.recovery_attempted && <small>{state === "ready" || state === "busy" ? "已从异常退出中恢复。" :
-        state === "failed" ? "自动重启后仍然失败，已停止重试。" : "正在尝试恢复进程。"}</small>}
+      {worker.recovery_attempted && <small>{state === "ready" || state === "busy" ? t("Recovered from an unexpected exit.") :
+        state === "failed" ? t("Still failing after an automatic restart. No more retries.") : t("Trying to recover the process.")}</small>}
       {(state === "ready" || state === "busy") && worker.completed != null &&
-        <small>{worker.completed ? `本进程已完成 ${worker.completed} 次定位，返回 ${worker.points || 0} 个候选点。` :
-          "模型已加载，尚未完成定位。键盘操作和已绑定的控件无需调用 Holo。"}</small>}
-      {state === "loading" && <progress aria-label="加载 Holo" />}
+        <small>{worker.completed ? t("This process has completed {completed} targeting requests and returned {points} candidate points.", { completed: worker.completed, points: worker.points || 0 }) :
+          t("The model is loaded but hasn't targeted anything yet. Keyboard actions and bound controls don't need Holo.")}</small>}
+      {state === "loading" && <progress aria-label={t("Loading Holo")} />}
       {worker.allocated_mib != null && worker.total_mib != null && <>
-        <progress aria-label="模型显存占比" max={worker.total_mib} value={worker.allocated_mib} />
-        <small>模型分配 {worker.allocated_mib} MiB · 预留 {worker.reserved_mib} MiB · 显卡容量 {worker.total_mib} MiB</small>
+        <progress aria-label={t("Share of GPU memory used by the model")} max={worker.total_mib} value={worker.allocated_mib} />
+        <small>{t("Model {allocated_mib} MiB · Reserved {reserved_mib} MiB · GPU total {total_mib} MiB", { allocated_mib: worker.allocated_mib, reserved_mib: worker.reserved_mib, total_mib: worker.total_mib })}</small>
       </>}
-      {dirty ? <p>保存或撤销更改后可管理进程。</p> : worker.active ? <p>请先停止任务再管理进程。</p> :
+      {dirty ? <p>{t("Save or discard your changes to manage the process.")}</p> : worker.active ? <p>{t("Stop the task before managing the process.")}</p> :
         state !== "disabled" && state !== "unloading" && (
           <div className="test">
             <button type="button" className="btn" disabled={!!command} onClick={() => run(stopped ? "load" : "restart")}>
-              {stopped ? "加载" : "重启"}
+              {stopped ? t("Load") : t("Restart")}
             </button>
             {!stopped && <button type="button" className="btn subtle" disabled={!!command} onClick={() => run("unload")}>
-              {state === "loading" ? "停止加载" : "卸载并释放显存"}
+              {state === "loading" ? t("Stop loading") : t("Unload and free GPU memory")}
             </button>}
           </div>
         )}
@@ -74,49 +75,49 @@ export function HoloPanel({ saved, draft: d, update, http, token = "", dirty }: 
   return (
     <section>
       <div className="row">
-        <h3>本机精定位</h3>
-        <Toggle label="Holo" checked={d.holoEnabled} change={holoEnabled => update({ holoEnabled })} />
+        <h3>{t("Local precise targeting · Holo 3.1")}</h3>
+        <Toggle label={t("Turn on Holo 3.1")} checked={d.holoEnabled} change={holoEnabled => update({ holoEnabled })} />
       </div>
       {d.holoEnabled && <>
         {local && saved.grounder_model && <HoloStatus http={http} token={token} revision={saved.connection_revision} dirty={dirty}
           manual={saved.holo_load === "manual"} />}
-        <p>在独立进程中运行。未就绪时继续使用主模型和已启用的本地检查。{d.output === "flash" && d.profile === null &&
-          "Flash 电脑操作仅在模型请求精定位时调用 Holo。"}</p>
-        {!local && saved.grounder_base_url && <p className="error">保存后会替换现有定位服务并清除其密钥。</p>}
+        <p>{t("Runs the Holo 3.1 4B precise targeting model on this computer in its own process. It is separate from the Holo4-35B-A3B gateway preset. Until it is ready, the main model and any local checks you turned on keep working. {output}", { output: d.output === "flash" && d.profile === null &&
+          t("Flash computer use calls Holo only when the model asks for precise targeting.") })}</p>
+        {!local && saved.grounder_base_url && <p className="error">{t("Saving replaces the current targeting service and clears its key.")}</p>}
         <details open={!local}>
-          <summary>模型与显存 · {d.holoPrecision !== "auto" ? d.holoPrecision.toUpperCase() :
-            saved.holo_precision !== "auto" ? "沿用启动环境" : saved.holo_nf4 ? "NF4" : "BF16"}</summary>
+          <summary>{t("Model and GPU memory · {value}", { value: d.holoPrecision !== "auto" ? d.holoPrecision.toUpperCase() :
+            saved.holo_precision !== "auto" ? t("Follow the launch environment") : saved.holo_nf4 ? "NF4" : "BF16" })}</summary>
           <div className="stack">
             <label className="field">
-              本地模型目录
+              {t("Local model folder")}
               <input spellCheck={false} value={d.holoPath} onChange={e => update({ holoPath: e.target.value })}
-                placeholder="包含 config.json 的目录" />
+                placeholder={t("Folder that contains config.json")} />
             </label>
             <label className="field">
-              权重精度
+              {t("Weight precision")}
               <select value={d.holoPrecision} onChange={e => update({ holoPrecision: e.target.value as typeof d.holoPrecision })}>
-                <option value="auto">沿用启动环境</option>
+                <option value="auto">{t("Follow the launch environment")}</option>
                 <option value="nf4">NF4 · 4 bit</option>
                 <option value="bf16">BF16 · 16 bit</option>
               </select>
-              <small>NF4 需要独立的已合并权重和 bitsandbytes。</small>
+              <small>{t("NF4 needs separately merged weights and bitsandbytes.")}</small>
             </label>
             <label className="field">
-              加载方式
+              {t("When to load")}
               <select value={d.holoLoad} onChange={e => update({ holoLoad: e.target.value as typeof d.holoLoad })}>
-                <option value="auto">自动 · NF4 随启动，BF16 按需</option>
-                <option value="startup">随客户端后台加载</option>
-                <option value="on_demand">需要定位时后台加载</option>
-                <option value="manual">仅手动加载</option>
+                <option value="auto">{t("Auto · NF4 at launch, BF16 on demand")}</option>
+                <option value="startup">{t("Load in the background at launch")}</option>
+                <option value="on_demand">{t("Load in the background when needed")}</option>
+                <option value="manual">{t("Load manually only")}</option>
               </select>
             </label>
             <label className="field">
-              空闲释放显存（分钟）
+              {t("Free GPU memory after (idle minutes)")}
               <input type="number" min="0" max="1440" step="1" value={d.holoIdle}
                 onChange={e => update({ holoIdle: e.target.value })} />
-              <small>填 0 保持常驻。主动卸载后本次运行暂停自动加载。</small>
+              <small>{t("Use 0 to keep it loaded. Unloading it yourself pauses automatic loading until the next launch.")}</small>
             </label>
-            <Toggle label="围绕候选位置裁剪" checked={d.holoZoom} change={holoZoom => update({ holoZoom })} />
+            <Toggle label={t("Crop around candidate positions")} checked={d.holoZoom} change={holoZoom => update({ holoZoom })} />
           </div>
         </details>
       </>}

@@ -152,12 +152,19 @@ class GatewayTurns:
         self.mode = created.get("mode") or self.plan.mode
         if self.mode != self.plan.mode or (options["audio"] and not caps.get("audio")):
             raise ProtocolError(UNSUPPORTED_CAPABILITY, "Gateway did not accept the requested mode or audio.")
-        return {
+        result = {
             "gateway_session_id": created.get("session_id"),
             "mode": self.mode,
             "route": created.get("route"),
             "capabilities": caps,
         }
+        # Additive adapter identity/readiness metadata (Qwen4, Holo4 and
+        # future adapters). Omit when the gateway does not provide it.
+        if created.get("model") is not None:
+            result["model"] = created["model"]
+        if created.get("readiness") is not None:
+            result["readiness"] = created["readiness"]
+        return result
 
     async def request(self, turn: Turn, interrupted: Callable[[], bool]) -> bytes | None:
         """Freeze the frame ring until the gateway acknowledges this observation."""

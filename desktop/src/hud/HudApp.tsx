@@ -9,6 +9,9 @@ import {
   DaemonClient, interruptible, plannerSummary, SpeechCapture, speechDisposition, validVoiceText,
   type SpeechOrigin, type StreamingAudioHandle,
 } from "../shared/client";
+import { t } from "../shared/i18n";
+import { CloseIcon, HistoryIcon, MicIcon, PlayIcon, SendIcon, SettingsIcon, StopIcon } from "../shared/icons";
+import { Orb } from "../shared/Orb";
 import type {
   ClientSettings,
   ConfirmAlternative,
@@ -25,54 +28,21 @@ const COLLAPSED_W = 92;
 const COLLAPSED_H = 92;
 const EXPANDED_W = 420;
 const TARGET_OPTIONS: { id: ConfirmAlternative; label: string }[] = [
-  { id: "reobserve", label: "重新观察" },
-  { id: "point", label: "只标注" },
-  { id: "clarify", label: "补充名称" },
+  { id: "reobserve", label: t("Look again") },
+  { id: "point", label: t("Mark only") },
+  { id: "clarify", label: t("Add a name") },
 ];
 const STATUS_TOAST_W = 300;
 const STATUS_TOAST_H = 148;
+// While a task runs, keep Stop on screen in a strip no taller than the orb.
+const RUN_PILL_W = 288;
+// Suggestions fill the input. The user still reviews and sends them.
+const SUGGESTIONS = [t("Show me where to change the screen brightness"), t("Open the browser and search for tomorrow's weather"), t("Open a text editor and write a shopping list")];
+const DEMO_SUGGESTIONS = ["Annotate the photo", "Write a note: hello", "Delete roadmap.md"];
 
 function isLocalUrl(url: string): boolean {
   const low = (url || "").toLowerCase();
   return low.includes("127.0.0.1") || low.includes("localhost") || low.includes("::1");
-}
-
-function MicIcon({ size = 16 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="9" y="2" width="6" height="12" rx="3" />
-      <path d="M5 10a7 7 0 0 0 14 0" />
-      <line x1="12" y1="17" x2="12" y2="21" />
-      <line x1="9" y1="21" x2="15" y2="21" />
-    </svg>
-  );
-}
-
-function SendIcon({ size = 15 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-      <line x1="22" y1="2" x2="11" y2="13" />
-      <polygon points="22 2 15 22 11 13 2 9 22 2" />
-    </svg>
-  );
-}
-
-function OrbLogoIcon() {
-  return (
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
-      <path
-        d="M12 3.2c4.4 0 8 3.2 8.7 7.4-.9-.8-2.2-1.3-3.7-1.3-2.1 0-3.8 1-5 2.4-1.2-1.4-2.9-2.4-5-2.4-1.5 0-2.8.5-3.7 1.3C4 6.4 7.6 3.2 12 3.2Z"
-        fill="rgba(255,255,255,0.95)"
-      />
-      <path
-        d="M12 11.7v6.6m0 0-2.6-2.4M12 18.3l2.6-2.4"
-        stroke="rgba(255,255,255,0.95)"
-        strokeWidth="2.1"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
 }
 
 export function HudApp() {
@@ -201,12 +171,16 @@ export function HudApp() {
       });
       return;
     }
+    if (status?.active) {
+      window.skydiveShell.setOrbLayout({ expanded: false, width: RUN_PILL_W, height: COLLAPSED_H });
+      return;
+    }
     window.skydiveShell.setOrbLayout({
       expanded: false,
       width: COLLAPSED_W,
       height: COLLAPSED_H,
     });
-  }, [expanded, confirmReq, micOn, transcribing, toastText]);
+  }, [expanded, confirmReq, micOn, transcribing, toastText, status?.active]);
 
   useLayoutEffect(() => {
     syncWindowLayout();
@@ -261,7 +235,7 @@ export function HudApp() {
     if (speech.current.begin(current, source, overlap) && current.session_id) {
       if (!clientRef.current?.interruptForSpeech(current.session_id)) {
         stopAll("speech_interrupt_failed");
-        setDispatchError("打断请求未送达，请立即检查桌面。");
+        setDispatchError(t("The interruption wasn't delivered. Check the desktop now."));
       }
     }
   }, [stopAll]);
@@ -276,14 +250,14 @@ export function HudApp() {
         setShowHistory(false);
         if (!await window.skydiveShell.yieldFocus(review)) {
           setExpanded(true);
-          setDispatchError("无法释放输入焦点，请再试一次。");
+          setDispatchError(t("Couldn't release keyboard focus. Try again."));
           return;
         }
       }
       if (!signal.aborted) dispatch();
     } catch {
       setExpanded(true);
-      setDispatchError("任务未发送，请检查连接和目标窗口后重试。");
+      setDispatchError(t("Task not sent. Check the connection and the target window, then try again."));
     } finally {
       handingOff.current = false;
     }
@@ -292,7 +266,7 @@ export function HudApp() {
   const approve = useCallback((id: string, hudClick = false, reviewed?: string) => {
     void withTargetFocus(() => {
       if (!clientRef.current?.resolveConfirmation(true, id, hudClick, undefined, reviewed)) {
-        setDispatchError("确认未送达，请等连接恢复后重新核对动作。");
+        setDispatchError(t("Your confirmation wasn't delivered. Wait for the connection to return, then check the action again."));
       }
     }, reviewed !== undefined);
   }, [withTargetFocus]);
@@ -300,7 +274,7 @@ export function HudApp() {
   const chooseTargetOption = (requestId: string, option: ConfirmAlternative, hudClick: boolean) => {
     const choose = () => {
       if (!clientRef.current?.resolveConfirmation(false, requestId, hudClick, option)) {
-        setDispatchError("选择未送达，请检查连接后重试。");
+        setDispatchError(t("Your choice wasn't delivered. Check the connection and try again."));
       } else if (option === "clarify") {
         inputRef.current?.focus();
       }
@@ -335,12 +309,12 @@ export function HudApp() {
       const stepVoice = source === "voice" && settingsRef.current?.connection?.mode === "step";
       if (stepVoice && rawText === undefined && draftQuestion.current &&
           speechDisposition(draftQuestion.current, statusRef.current) === "discard") {
-        setDispatchError("问题已改变。请清空旧回复，再说一条完整指令。");
+        setDispatchError(t("The question has changed. Clear the old reply and give one complete instruction."));
         return;
       }
       const sequence = speech.current.sequence;
       if (stepVoice && active && statusRef.current.state !== "waiting_user") {
-        setDispatchError("旧任务尚未结束，请先停止任务，再提交新的语音指令。");
+        setDispatchError(t("The previous task is still running. Stop it before sending a new voice instruction."));
         return;
       }
       const revision = settingsRef.current?.connection_revision;
@@ -353,7 +327,7 @@ export function HudApp() {
               (current?.state !== "waiting_user" || questionRevision === undefined || questionRevision !== current.revision)))) ||
             revision !== settingsRef.current?.connection_revision || signal.aborted) {
           setExpanded(true);
-          setDispatchError("任务已切换，请检查输入后重新发送。");
+          setDispatchError(t("The task changed. Check your input and send it again."));
           return;
         }
         const guide = active && !utterance;
@@ -362,10 +336,10 @@ export function HudApp() {
           : client.startTask(text, source, utterance, stepVoice ? session_id : undefined);
         if (!sent) {
           setExpanded(true);
-          setDispatchError("连接已断开，内容未发送。请在连接恢复后重试。");
+          setDispatchError(t("Connection lost, so nothing was sent. Try again once it returns."));
           return;
         }
-        if (guide) showBriefToast("已发送补充指令", 1800);
+        if (guide) showBriefToast(t("Extra instruction sent"), 1800);
         if (!guide) pendingTypedTask.current = rawText === undefined && source === "text" ? text : "";
         if (rawText === undefined && inputRef.current?.value.trim() === text) {
           voiceDraft.current = false;
@@ -385,23 +359,23 @@ export function HudApp() {
       const hasDraft = voiceDraft.current || Boolean(draftValue.current.trim());
       const disposition = origin ? speechDisposition(origin, statusRef.current, hasDraft) : "send";
       if (disposition === "discard") {
-        showBriefToast("任务已切换，已忽略上一条转写。");
+        showBriefToast(t("The task changed, so the last transcript was ignored."));
         return;
       }
       if ((utterance || origin || statusRef.current?.active) && isVoiceStopCommand(text)) {
         stopAll("voice_stop");
-        showBriefToast(`🛑 语音已停止（“${text}”）`, 2400);
+        showBriefToast(t("🛑 Stopped by voice (“{text}”)", { text }), 2400);
         return;
       }
       if (!statusRef.current?.active && isLikelyVoiceNoiseWhenIdle(text)) {
-        showBriefToast("语音过短或重复，未提交任务。", 2000);
+        showBriefToast(t("Too short or repeated. No task was sent."), 2000);
         return;
       }
       const curSettings = settingsRef.current;
       const autoSend = disposition === "send" && curSettings?.voice_auto_send !== false;
       if (autoSend) {
         if (statusRef.current?.active) {
-          showBriefToast(`🎙 打断/插话：${text.slice(0, 30)}`, 2600);
+          showBriefToast(t("🎙 Interrupted: {text}", { text: text.slice(0, 30) }), 2600);
         } else {
           showBriefToast(`🎙 ${text.slice(0, 34)}`, 2600);
         }
@@ -413,7 +387,7 @@ export function HudApp() {
         setInput(text);
         setExpanded(true);
         if (disposition === "draft") {
-          setDispatchError("转写已保留为草稿。请核对完整指令，按回车提交。");
+          setDispatchError(t("Transcript kept as a draft. Check the whole instruction, then press Enter to send."));
         }
         window.setTimeout(() => inputRef.current?.focus(), 60);
       }
@@ -428,7 +402,7 @@ export function HudApp() {
       const curSettings = settingsRef.current;
       const target = statusRef.current?.active ? statusRef.current.session_id : null;
       setTranscribing(true);
-      setVoiceHint("正在识别语音...");
+      setVoiceHint(t("Transcribing…"));
       try {
         const res = await clientRef.current.transcribeAudio(wav, {
           signal,
@@ -440,10 +414,10 @@ export function HudApp() {
         if (sequence !== speech.current.sequence || (!origin &&
             target !== (statusRef.current?.active ? statusRef.current.session_id : null))) return;
         if (!res.ok) {
-          const reason = res.status === 401 || res.status === 403 ? "请检查转写密钥和访问权限"
-            : res.status === 409 ? "连接已改变，请重新说一次"
-            : res.status === 429 ? "转写服务繁忙，请稍后重试" : "请检查转写地址和服务状态";
-          const errMsg = `语音识别失败（${res.status}），${reason}。`;
+          const reason = res.status === 401 || res.status === 403 ? t("check the transcription key and its permissions")
+            : res.status === 409 ? t("the connection changed, so please say it again")
+            : res.status === 429 ? t("the transcription service is busy, so try again shortly") : t("check the transcription address and service");
+          const errMsg = t("Speech recognition failed ({status}): {reason}.", { status: res.status, reason });
           setRetry(null);
           setLatestNotice({
             id: `stt-err-${Date.now()}`,
@@ -458,7 +432,7 @@ export function HudApp() {
         const text = (res.text || "").trim();
         if (!text) {
           if (!micOnRef.current) {
-            showBriefToast("未识别到清晰语音，请再试一次", 2200);
+            showBriefToast(t("No clear speech detected. Try again."), 2200);
           }
           return;
         }
@@ -469,14 +443,14 @@ export function HudApp() {
         setLatestNotice({
           id: `stt-ex-${Date.now()}`,
           kind: "error",
-          text: `语音识别出错：${msg}`,
+          text: t("Speech recognition error: {msg}", { msg }),
           ts: Date.now(),
         });
         setExpanded(true);
       } finally {
         if (!signal.aborted) {
           setTranscribing(false);
-          setVoiceHint(micOnRef.current ? "自由说已开启 · 随时可说话或打断" : "");
+          setVoiceHint(micOnRef.current ? t("Hands-free is on · Speak or interrupt at any time") : "");
           clientRef.current?.setVoiceState(micOnRef.current ? "listening" : "idle");
         }
       }
@@ -519,13 +493,13 @@ export function HudApp() {
       const client = clientRef.current;
       const revision = settingsRef.current?.connection_revision;
       if (!client || revision === undefined || statusRef.current?.active) {
-        showBriefToast("无法提交整段语音。请检查连接并在当前任务结束后重试。");
+        showBriefToast(t("Couldn't submit the recording. Check the connection and try again after the current task ends."));
         return;
       }
       if (wav.size > 44 + 16000 * 2 * 6) {
         invalidateCapture();
         client.setVoiceState("idle");
-        showBriefToast("录音超过 6 秒，已关闭麦克风。请用短句重试。");
+        showBriefToast(t("The recording passed 6 seconds, so the microphone is off. Try a shorter sentence."));
         return;
       }
       await withTargetFocus(() => {
@@ -586,7 +560,7 @@ export function HudApp() {
 
     if (streamAsrRef.current || audioRef.current) return;
     if (!settingsRef.current || !statusRef.current) {
-      showBriefToast("正在获取连接设置。连接就绪后请重新开启语音。", 3000);
+      showBriefToast(t("Loading connection settings. Turn on voice again when they are ready."), 3000);
       return;
     }
     cancelNarration();
@@ -607,20 +581,20 @@ export function HudApp() {
       const input = resolveRecordedInput(settingsRef.current, backend);
       if (input === "off" || input === "unavailable") {
         setVoiceHint("");
-        setDispatchError(input === "off" ? "当前只用键盘输入。可在设置中选择语音输入方式。" : "语音服务不可用，请检查输入方式和服务地址。");
+        setDispatchError(input === "off" ? t("Input is set to keyboard only. Choose a voice input in Settings.") : t("Voice service unavailable. Check the voice input and service address."));
         setExpanded(true);
         return;
       }
       const native = input === "native";
       const transcribeFile = !continuous && input === "transcribe";
       audioKindRef.current = input;
-      setVoiceHint(native ? "原生语音 · 音频发送至实时网关" : input === "clip" ? "整段音频 · 断句后发送，限 6 秒" : "断句后转写");
+      setVoiceHint(native ? t("Native voice · Audio goes to the realtime gateway") : input === "clip" ? t("Whole clips · Sent after each sentence, up to 6 seconds") : t("Transcribed after each sentence"));
       const pipeline = new VoiceAudioPipeline({
         interruption: transcribeFile ? interruption : undefined,
         onPcmChunk: native ? (chunk) => {
           if (!capture.aborted && !clientRef.current?.sendAudioChunk(chunk)) {
             stopAll("audio_backpressure");
-            showBriefToast("语音连接中断或积压，请重新说一次。", 3000);
+            showBriefToast(t("The voice connection dropped or fell behind. Please say it again."), 3000);
           }
         } : undefined,
         onLevel: (lvl, speaking) => {
@@ -631,7 +605,7 @@ export function HudApp() {
           if (continuous && native && !capture.aborted) clientRef.current?.setVoiceState("speaking");
           if (transcribeFile && !capture.aborted) beginSpeech();
           cancelNarration();
-          setVoiceHint(statusRef.current?.active ? "🎙 检测到插话，正在听..." : "🎙 正在聆听...");
+          setVoiceHint(statusRef.current?.active ? t("🎙 Heard you, listening…") : t("🎙 Listening…"));
         },
         onSpeechResume: transcribeFile ? () => {
           const pending = speech.current.origin;
@@ -640,7 +614,7 @@ export function HudApp() {
         onSpeechEnd: continuous && native ? () => {
           if (!capture.aborted) {
             clientRef.current?.endAudio();
-            setVoiceHint("持续推流中 · 等待模型响应");
+            setVoiceHint(t("Streaming · Waiting for the model"));
           }
         } : undefined,
         onUtterance: (wav) => {
@@ -653,7 +627,7 @@ export function HudApp() {
           setLatestNotice({
             id: `mic-err-${Date.now()}`,
             kind: "error",
-            text: `无法启动麦克风：${msg}`,
+            text: t("Couldn't start the microphone: {msg}", { msg }),
             ts: Date.now(),
           });
           setExpanded(true);
@@ -687,7 +661,7 @@ export function HudApp() {
       await startClientVad();
       return;
     }
-    setVoiceHint("正在连接流式语音...");
+    setVoiceHint(t("Connecting to streaming speech…"));
     let utterance: string | undefined;
     let handle: StreamingAudioHandle | null = null;
     handle = client.openStreamingAudio({
@@ -717,7 +691,7 @@ export function HudApp() {
             setLatestNotice({
               id: `mic-err-${Date.now()}`,
               kind: "error",
-              text: `无法启动麦克风：${msg}`,
+              text: t("Couldn't start the microphone: {msg}", { msg }),
               ts: Date.now(),
             });
             setExpanded(true);
@@ -735,7 +709,7 @@ export function HudApp() {
           micOnRef.current = true;
           setMicOn(true);
           handle?.setAgentActive(Boolean(statusRef.current?.active));
-          setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
+          setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Live transcription · Speak at any time to interrupt"));
           clientRef.current?.setVoiceState("listening");
         } else {
           handle?.close();
@@ -754,14 +728,14 @@ export function HudApp() {
           if (!continuous) beginSpeech("vad");
           cancelNarration();
           setToastText("");
-          setVoiceHint(statusRef.current?.active ? "🎙 检测到插话，正在听..." : "🎙 正在聆听...");
+          setVoiceHint(statusRef.current?.active ? t("🎙 Heard you, listening…") : t("🎙 Listening…"));
         } else {
           if (!continuous) {
             if (speech.current.origin) audioRef.current?.rearmStreamOnset();
             speech.current.end();
             handle?.setAgentActive(Boolean(statusRef.current?.active));
           }
-          if (micOnRef.current) setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
+          if (micOnRef.current) setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Live transcription · Speak at any time to interrupt"));
         }
       },
       onPartial: (text) => {
@@ -774,14 +748,14 @@ export function HudApp() {
         // Instant mid-utterance stop barge-in: no need to wait for trailing silence!
         if (statusRef.current?.active && isVoiceStopCommand(clean)) {
           stopAll("voice_stop");
-          showBriefToast(`🛑 瞬间急停（“${clean}”）`, 2200);
+          showBriefToast(t("🛑 Stopped immediately (“{clean}”)", { clean }), 2200);
         }
       },
       onFinal: (text) => {
         if (capture.aborted) return;
         const clean = text.trim();
         if (micOnRef.current) {
-          setVoiceHint(continuous ? "持续推流中 · 流式转写" : "流式转写 · 随时开口打断");
+          setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Live transcription · Speak at any time to interrupt"));
         }
         const completed = utterance;
         utterance = undefined;
@@ -811,13 +785,13 @@ export function HudApp() {
             invalidateCapture();
             client.setVoiceState("idle");
             if (code === "ambiguous_entry") {
-              setDispatchError("没听清记事本正文，未执行。请重新开启语音，说一条完整指令。");
+              setDispatchError(t("Couldn't make out the text for Notepad, so nothing ran. Turn on voice again and give one complete instruction."));
               setExpanded(true);
             } else if (code === "ambiguous_form") {
-              setDispatchError("表单指令前后不一致，未执行。请重新开启语音，完整说出目标和限制。");
+              setDispatchError(t("The form instruction contradicted itself, so nothing ran. Turn on voice again and give the full target and limits."));
               setExpanded(true);
             } else {
-              showBriefToast("流式语音连接已断开", 2400);
+              showBriefToast(t("Streaming speech disconnected"), 2400);
             }
           }
         }
@@ -855,7 +829,7 @@ export function HudApp() {
             statusRef.current = null;
             if (handingOff.current) {
               setExpanded(true);
-              setDispatchError("连接已断开，请在恢复后重新核对任务。");
+              setDispatchError(t("Connection lost. Check the task again once it returns."));
             }
             setStatus(null);
             setConfirmReq(null);
@@ -874,14 +848,15 @@ export function HudApp() {
         onSettings: (next) => {
           const previous = settingsRef.current;
           if (previous && previous.record_trajectory !== next.record_trajectory) {
-            const text = next.record_trajectory ? (next.recording_active ? "正在本机录制轨迹" : "下个任务开始录制轨迹")
-              : "已停止轨迹录制";
+            const text = next.record_trajectory ? (next.recording_active ? t("Recording this session on this computer") : t("Recording starts with the next task"))
+              : t("Recording stopped");
             showBriefToast(text, 2500);
             setLatestNotice({ id: `recording-${Date.now()}`, text, kind: "recording", ts: Date.now() });
           }
           if (previous && (previous.connection_revision !== next.connection_revision ||
               previous.voice_input !== next.voice_input || previous.gateway_url !== next.gateway_url ||
               previous.gateway_profile !== next.gateway_profile ||
+              previous.gateway_frame_width !== next.gateway_frame_width ||
               previous.effective_base_url !== next.effective_base_url ||
               previous.effective_model !== next.effective_model ||
               previous.effective_stt_base_url !== next.effective_stt_base_url ||
@@ -891,7 +866,7 @@ export function HudApp() {
             invalidateCapture();
             if (wasListening) {
               client?.setVoiceState("idle");
-              showBriefToast("连接已更改，已关闭麦克风。需要语音时请重新开启。");
+              showBriefToast(t("The connection changed, so the microphone is off. Turn it on again when you need it."));
             }
           }
           settingsRef.current = next;
@@ -998,7 +973,7 @@ export function HudApp() {
               setDispatchError(item.text);
               return;
             }
-            showBriefToast(`错误：${item.text.slice(0, 48)}`, 4500);
+            showBriefToast(t("Error: {text}", { text: item.text.slice(0, 48) }), 4500);
           }
         },
         onOverlay: (overlayMsg: OverlayEventMessage) => {
@@ -1045,12 +1020,12 @@ export function HudApp() {
     const offToggleRec = window.skydiveShell?.onToggleRecording(() => {
       const saved = settingsRef.current;
       if (!saved || !clientRef.current?.setRecording(!saved.record_trajectory)) {
-        showBriefToast("未连接客户端服务，录制状态未更改", 3000);
+        showBriefToast(t("Not connected to the local service. Recording is unchanged."), 3000);
       }
     });
     const offStop = window.skydiveShell?.onEmergencyStop((d) => {
       stopAll(d?.reason || "hotkey");
-      showBriefToast("已紧急停止任务", 2000);
+      showBriefToast(t("Task stopped"), 2000);
     });
     const offPin = window.skydiveShell?.onPinChanged((isPinned) => setPinned(isPinned));
 
@@ -1201,7 +1176,8 @@ export function HudApp() {
               : "idle";
 
   const showCompactToast = !expanded && !confirmReq && Boolean(micOn || transcribing || toastText);
-  const pulseScale = micOn ? 1 + Math.min(0.45, audioLevel * 0.55) : 1;
+  const showRunPill = !expanded && !confirmReq && !showCompactToast && Boolean(status?.active);
+  const pulseScale = micOn ? 1 + Math.min(0.32, audioLevel * 0.42) : 1;
 
   const gatewayHostLabel = (() => {
     const raw = status?.gateway_url || settings?.gateway_url || "";
@@ -1214,36 +1190,65 @@ export function HudApp() {
     }
   })();
 
-  const surface = status?.runtime === "virtual" ? "模拟桌面" : status?.runtime === "browser" ? "隔离网页" : "真实桌面";
-  const planner = demo ? "脚本演示" : settings?.vision_only ? "纯视觉" : settings?.local_fast_commands ? "混合" : "模型";
-  const pathSummary = plannerSummary(status?.planner, status?.first_proposal);
+  const surface = status?.runtime === "virtual" ? t("Virtual desktop") : status?.runtime === "browser" ? t("Isolated page") : t("Real desktop");
+  const planner = demo ? t("Scripted demo") : settings?.vision_only ? t("Vision only") : settings?.local_fast_commands ? t("Hybrid") : t("Model");
+  const pathSummary = plannerSummary(
+    status?.planner, status?.first_proposal, status?.first_confidence, status?.first_action_count,
+  );
+  const gatewayModel = status?.gateway_model;
+  const gatewayIdentity = `${gatewayModel?.id ?? ""} ${gatewayModel?.repository ?? ""} ${gatewayModel?.fp8_repository ?? ""} ${status?.route ?? ""}`;
+  const qwen4Gateway = /qwen4/i.test(gatewayIdentity);
+  const holo4Gateway = !qwen4Gateway && /holo4/i.test(gatewayIdentity);
+  const gatewayReadiness = status?.gateway_readiness?.state === "ready" ? "ready"
+    : status?.gateway_readiness?.state === "unavailable" ? "failed" : "";
+  const gatewayReadinessLabel = gatewayReadiness === "ready" ? t("Ready")
+    : gatewayReadiness === "failed" ? t("Unavailable") : t("Not verified");
   const recent = history.slice(-8);
   const stateLabel = !connected
-    ? "正在连接..."
+    ? t("Connecting…")
     : reviewing
-      ? "等待校对"
+      ? t("Waiting for your review")
       : micOn
-        ? "聆听中"
+        ? t("Listening")
         : transcribing
-          ? "识别中"
+          ? t("Transcribing")
           : engineState === "paused"
-            ? "已暂停（你已接管鼠标）"
+            ? t("Paused (you took over the mouse)")
             : engineState === "waiting_user"
-              ? "等待补充指令"
+              ? t("Waiting for your reply")
               : status?.active
-                ? `执行中 · 第 ${status.step || 1} 步`
+                ? t("Running · Step {step}", { step: status.step || 1 })
                 : isGatewayMode
                   ? gatewayHostLabel
-                  : settings?.effective_model || settings?.model || (useCodex ? "Codex CLI" : "就绪");
-  const statusText = [
-    connected && status?.recording_active && "录制中",
-    status?.active && stateLabel,
-    shareHud && "共享可见",
+                  : settings?.effective_model || settings?.model || (useCodex ? "Codex CLI" : t("Ready"));
+  const resting = connected && !reviewing && !micOn && !transcribing && !status?.active &&
+    engineState !== "paused" && engineState !== "waiting_user";
+  const headline = confirmReq && !reviewing ? t("Needs your confirmation")
+    : resting ? (needsApiSetup ? t("One step left: connect a model") : t("Ready when you are")) : stateLabel;
+  // Keep recording, sharing and disabled safeguards first so truncation cannot hide them.
+  const contextText = [
+    connected && status?.recording_active && t("Recording"),
+    shareHud && t("Visible when sharing"),
+    connected && status?.policy === "off" && t("Safeguards off"),
     connected && status && surface,
+    connected && status?.policy === "guide" && t("Guide only"),
     connected && status && planner,
-    useCodex && settings?.codex_fast && "已请求 Fast",
-    !status?.active && stateLabel,
+    useCodex && settings?.codex_fast && t("Fast requested"),
+    resting && !needsApiSetup && stateLabel,
   ].filter(Boolean).join(" · ");
+  const showSuggestions = resting && !needsApiSetup && !confirmReq && !input && !dispatchError &&
+    history.length === 0 && !latestNotice;
+  const suggest = (text: string) => {
+    voiceDraft.current = false;
+    draftQuestion.current = null;
+    setInput(text);
+    inputRef.current?.focus();
+  };
+  const stopButton = (
+    <button type="button" className="stop-btn" onClick={() => stopAll("user")} title={t("Stop the task (Ctrl/Cmd+Shift+X)")}>
+      <StopIcon size={13} />{t("Stop")}
+    </button>
+  );
 
   return (
     <div className="orb-stage">
@@ -1253,20 +1258,37 @@ export function HudApp() {
           {micOn ? (
             <div className="mini-voice-row">
               <span className="voice-dot" />
-              <span>{toastText || voiceHint || "自由说已开启..."}</span>
+              <span>{toastText || voiceHint || t("Hands-free is on…")}</span>
               <button
                 type="button"
                 className="mini-stop-mic"
                 onClick={() => void toggleVoice()}
               >
-                闭麦
+                {t("Mute")}
               </button>
+              {status?.active && stopButton}
             </div>
           ) : transcribing ? (
-            <span>正在转写语音...</span>
+            <span>{t("Transcribing speech…")}</span>
           ) : (
-            <span className="mini-toast-text">{toastText}</span>
+            <div className="mini-voice-row">
+              <span className="mini-toast-text">{toastText}</span>
+              {status?.active && stopButton}
+            </div>
           )}
+        </div>
+      )}
+
+      {showRunPill && (
+        <div className="run-pill" role="status">
+          <span className="run-pill-text">{engineState === "paused" ? t("Paused") : stateLabel}</span>
+          {engineState === "paused" && (
+            <button type="button" className="round-btn" title={t("Resume the task")} aria-label={t("Resume the task")}
+              onClick={() => { void withTargetFocus(() => clientRef.current?.resume()); }}>
+              <PlayIcon size={14} />
+            </button>
+          )}
+          {stopButton}
         </div>
       )}
 
@@ -1274,22 +1296,36 @@ export function HudApp() {
       {(expanded || Boolean(confirmReq)) && (
         <div ref={popoverRef} className={confirmReq ? "orb-popover with-confirmation" : "orb-popover"}>
           <div className="pop-header">
-            <span className={`pop-dot ${orbMood}`} />
-            <span className="pop-status" title={shareHud ? `${statusText}（任务和确认内容可能被录屏）` : statusText}>
-              {statusText}
+            <span className="pop-status" title={shareHud ? t("{contextText} (tasks and confirmations may appear in recordings)", { contextText }) : contextText}>
+              <strong>{headline}</strong>
+              <small>{contextText}</small>
             </span>
             <span className="pop-spacer" />
 
             {showHolo && holo && holo.connection_revision === settings?.connection_revision && (
               <button className={`pop-pill holo ${holo.state}`} type="button"
-                      title={holo.state === "failed" ? holoFailure(holo) : "查看本机精定位和显存使用情况"}
+                      title={holo.state === "failed" ? holoFailure(holo) : t("View local precise targeting and GPU memory use")}
                       onClick={() => window.skydiveShell?.openSettings()}>
                 Holo {holoSummary(holo)}
               </button>
             )}
+            {connected && qwen4Gateway && (
+              <button className={`pop-pill holo ${gatewayReadiness}`} type="button"
+                      title={t("Qwen4 gateway model · {id} · {gatewayReadinessLabel}{value}", { id: gatewayModel?.id || "Qwen4-35B-A3B", gatewayReadinessLabel, value: status?.gateway_readiness?.detail ? " · " + status.gateway_readiness.detail : "" })}
+                      onClick={() => window.skydiveShell?.openSettings()}>
+                Qwen4 · {gatewayReadinessLabel}
+              </button>
+            )}
+            {connected && holo4Gateway && (
+              <button className={`pop-pill holo ${gatewayReadiness}`} type="button"
+                      title={t("Holo4 gateway model · {id} · {gatewayReadinessLabel}{value}", { id: gatewayModel?.id || "Holo4-35B-A3B", gatewayReadinessLabel, value: status?.gateway_readiness?.detail ? " · " + status.gateway_readiness.detail : "" })}
+                      onClick={() => window.skydiveShell?.openSettings()}>
+                Holo4 · {gatewayReadinessLabel}
+              </button>
+            )}
             {status && status.runtime !== "real" && window.skydiveShell && (
               <button className="pop-pill" type="button" onClick={() => window.skydiveShell?.openInspector()}
-                      title="打开本地控制台查看画面">画面</button>
+                      title={t("Open the local console to see the screen")}>{t("View")}</button>
             )}
             {status?.active && engineState === "paused" && (
               <button
@@ -1299,28 +1335,21 @@ export function HudApp() {
                   void withTargetFocus(() => clientRef.current?.resume());
                 }}
               >
-                ▶ 继续
+                <PlayIcon size={12} />{t("Resume")}
               </button>
             )}
 
-            {status?.active && (
-              <button
-                type="button"
-                className="pop-pill stop"
-                onClick={() => stopAll("user")}
-              >
-                ■ 停止
-              </button>
-            )}
+            {status?.active && stopButton}
 
             {(recent.length > 0 || pathSummary) && (
               <button
                 type="button"
                 className={`pop-icon-btn ${showHistory ? "active" : ""}`}
                 onClick={() => setShowHistory((v) => !v)}
-                title="查看最近动态"
+                title={t("Show recent activity")}
+                aria-expanded={showHistory}
               >
-                ≡
+                <HistoryIcon size={16} />
               </button>
             )}
 
@@ -1328,9 +1357,9 @@ export function HudApp() {
               type="button"
               className="pop-icon-btn"
               onClick={() => window.skydiveShell?.openSettings()}
-              title="打开设置"
+              title={t("Open Settings")}
             >
-              ⚙
+              <SettingsIcon size={16} />
             </button>
 
             {!confirmReq && (
@@ -1342,59 +1371,59 @@ export function HudApp() {
                   setShowHistory(false);
                   window.setTimeout(() => window.skydiveShell?.releaseFocus(), 30);
                 }}
-                title="收起 (Esc)"
+                title={t("Collapse (Esc)")}
               >
-                ✕
+                <CloseIcon size={16} />
               </button>
             )}
           </div>
 
           {needsApiSetup && !reviewing && (
             <div className="setup-banner">
-              <span>尚未配置 LLM API Key</span>
+              <span>{t("Add an API key or connect a local model to get started.")}</span>
               <button
                 type="button"
                 className="setup-btn"
-                onClick={() => window.skydiveShell?.openSettings()}
+                onClick={() => (window.skydiveShell?.openWelcome ?? window.skydiveShell?.openSettings)?.()}
               >
-                前往设置 →
+                {t("Connect")}
               </button>
             </div>
           )}
 
           {confirmReq && (
             <div key={confirmReq.request_id} className={reviewing ? "confirm-box review" : "confirm-box"}>
-              <div className="confirm-head">{reviewing ? "核对听写正文" : ["unverified_target", "visual_disagreement"].includes(confirmReq.category)
-                ? "请核对点击位置" : confirmReq.category === "notepad_edit" ? "确认记事本局部编辑"
-                  : confirmReq.category === "voice_selection" ? "核对要选中的项目"
-                  : replacing ? "确认替换记事本全文"
-                    : confirmReq.category === "voice_enter" ? "确认回车位置" : `⚠ 安全拦截 (${confirmReq.category})`}</div>
+              <div className="confirm-head">{reviewing ? t("Review the dictated text") : ["unverified_target", "visual_disagreement"].includes(confirmReq.category)
+                ? t("Check where it will click") : confirmReq.category === "notepad_edit" ? t("Confirm the Notepad edit")
+                  : confirmReq.category === "voice_selection" ? t("Check the item to select")
+                  : replacing ? t("Confirm replacing all text in Notepad")
+                    : confirmReq.category === "voice_enter" ? t("Confirm where to press Enter") : <>{t("Allow this step?")}<small>{confirmReq.category}</small></>}</div>
               <div className="confirm-desc">{reviewing && confirmReq.operation !== "field"
-                ? confirmReq.operation === "replace" ? "替换当前记事本的全部内容"
-                  : confirmReq.operation === "append" ? "追加到当前记事本文档末尾" : "在当前记事本中输入"
+                ? confirmReq.operation === "replace" ? t("Replace everything in the current Notepad document")
+                  : confirmReq.operation === "append" ? t("Append to the end of the current Notepad document") : t("Type in the current Notepad document")
                 : confirmReq.describe}</div>
               {reviewing && (
                 <>
-                  <textarea ref={reviewRef} autoFocus className="review-value" rows={2} aria-label="听写正文" autoComplete="off" spellCheck={false}
+                  <textarea ref={reviewRef} autoFocus className="review-value" rows={2} aria-label={t("Dictated text")} autoComplete="off" spellCheck={false}
                     value={reviewText} onChange={event => setReviewText(event.currentTarget.value)} />
-                  <div className="review-tools" role="group" aria-label="修改英文格式">
-                    <button type="button" onClick={() => setReviewText(reviewText.replace(/^[a-z]/, c => c.toUpperCase()))}>句首大写</button>
-                    <button type="button" onClick={() => setReviewText(reviewText.replace(/(?:^| )[a-z]/g, c => c.toUpperCase()))}>词首大写</button>
-                    <button type="button" onClick={() => setReviewText(reviewText.replace(/[A-Z]/g, c => c.toLowerCase()))}>小写</button>
+                  <div className="review-tools" role="group" aria-label={t("Adjust capitalization")}>
+                    <button type="button" onClick={() => setReviewText(reviewText.replace(/^[a-z]/, c => c.toUpperCase()))}>{t("Sentence case")}</button>
+                    <button type="button" onClick={() => setReviewText(reviewText.replace(/(?:^| )[a-z]/g, c => c.toUpperCase()))}>{t("Title Case")}</button>
+                    <button type="button" onClick={() => setReviewText(reviewText.replace(/[A-Z]/g, c => c.toLowerCase()))}>{t("lowercase")}</button>
                     <button type="button" disabled={!/[.。]$/.test(reviewText)}
-                      onClick={() => setReviewText(reviewText.slice(0, -1))}>去句点</button>
-                    <button type="button" onClick={() => setReviewText(confirmReq.voice_text ?? "")}>还原</button>
+                      onClick={() => setReviewText(reviewText.slice(0, -1))}>{t("Remove period")}</button>
+                    <button type="button" onClick={() => setReviewText(confirmReq.voice_text ?? "")}>{t("Reset")}</button>
                   </div>
                 </>
               )}
               <div className="confirm-reason">{reviewing
-                ? !validVoiceText(reviewText) ? "请输入 1 至 256 个可见字符，不含英文双引号和首尾空格。"
-                  : confirmReq.operation === "replace" ? "请检查拼写、大小写和标点。全选替换前会再次确认。"
-                    : "请检查拼写、大小写和标点。确认后将按此正文继续。"
+                ? !validVoiceText(reviewText) ? t("Enter 1 to 256 visible characters, without double quotes or spaces at either end.")
+                  : confirmReq.operation === "replace" ? t("Check spelling, capitalization and punctuation. You will confirm once more before everything is replaced.")
+                    : t("Check spelling, capitalization and punctuation. This exact text will be used.")
                 : confirmReq.category === "unverified_target"
-                ? "无法核对你指定的控件。仅在确认位置正确时允许执行。"
+                ? t("The control you named couldn't be verified. Allow this only if the position is right.")
                 : confirmReq.category === "visual_disagreement"
-                  ? "Holo 建议的位置偏离过大，已舍弃。仅在确认原位置正确时允许点击。"
+                  ? t("Holo suggested a position too far away, so it was discarded. Allow the click only if the original position is right.")
                   : confirmReq.reason}</div>
               {confirmReq.category === "unverified_target" && !!confirmReq.alternatives?.length &&
                 <div className="confirm-btns alternatives">
@@ -1407,7 +1436,7 @@ export function HudApp() {
                 </div>}
               {settings?.takeover_guard && !reviewing && (
                 <div className="confirm-reason">
-                  点击允许后请暂时不要移动鼠标。也可按 Ctrl+Shift+Space，确认“拒绝”按钮获得焦点后，按 Y 允许或 N 拒绝。
+                  {t("Keep the mouse still after you allow this. You can also press Ctrl/Cmd+Shift+Space, check that Deny has focus, then press Y to allow or N to deny.")}
                 </div>
               )}
               <div className="confirm-btns">
@@ -1417,7 +1446,7 @@ export function HudApp() {
                   className="cbtn deny"
                   onClick={() => clientRef.current?.resolveConfirmation(false, confirmReq.request_id)}
                 >
-                  {reviewing ? "取消" : "拒绝 (N)"}
+                  {reviewing ? t("Cancel") : t("Deny (N)")}
                 </button>
                 <button
                   ref={approveRef}
@@ -1429,7 +1458,7 @@ export function HudApp() {
                     approve(confirmReq.request_id, event.isTrusted && event.detail > 0, reviewing ? reviewText : undefined);
                   }}
                 >
-                  {reviewing ? "确认正文" : replacing ? "确认替换全文 (Y)" : "允许执行 (Y)"}
+                  {reviewing ? t("Use this text") : replacing ? t("Replace all text (Y)") : t("Allow (Y)")}
                 </button>
               </div>
             </div>
@@ -1438,11 +1467,12 @@ export function HudApp() {
           {(micOn || transcribing) && (
             <div className="voice-bar">
               <span className={`voice-dot ${transcribing ? "spin" : ""}`} />
-              <span className="voice-bar-text">{voiceHint || (transcribing ? "正在识别语音..." : "正在聆听...")}</span>
+              <span className="voice-bar-text">{voiceHint || (transcribing ? t("Transcribing…") : t("Listening…"))}</span>
               {micOn && (
-                <div className="voice-meter">
-                  <div className="voice-meter-fill" style={{ width: `${Math.max(8, Math.round(audioLevel * 100))}%` }} />
-                </div>
+                <span className="voice-wave" aria-hidden="true">
+                  {[0.5, 0.85, 1, 0.7, 0.45].map((weight, i) =>
+                    <i key={i} style={{ transform: `scaleY(${(0.18 + Math.min(1, audioLevel * 1.5) * weight * 0.82).toFixed(3)})` }} />)}
+                </span>
               )}
             </div>
           )}
@@ -1453,9 +1483,7 @@ export function HudApp() {
               <span className="notice-text">{latestNotice.text}</span>
               {retrySpeech && !input && !status?.active &&
                   (latestNotice.kind === "error" || latestNotice.code === "action_declined") && (
-                <button type="button" className="retry-speech" onClick={() => restoreSpeechDraft()}>
-                  修改原话 · {retrySpeech}
-                </button>
+                <button type="button" className="retry-speech" onClick={() => restoreSpeechDraft()}>{t("Edit what I said · {retrySpeech}", { retrySpeech })}</button>
               )}
             </div>
           )}
@@ -1464,7 +1492,7 @@ export function HudApp() {
             <div className="mini-history">
               {pathSummary && !recent.some(item => item.text === pathSummary) && (
                 <div className="hist-item">
-                  <span className="hist-tag">路径</span>
+                  <span className="hist-tag">{t("path")}</span>
                   <span className="hist-text">{pathSummary}</span>
                 </div>
               )}
@@ -1474,6 +1502,14 @@ export function HudApp() {
                   <span className="hist-text">{item.text}</span>
                 </div>
               ))}
+            </div>
+          )}
+
+          {showSuggestions && (
+            <div className="suggestions">
+              <p>{t("What should I do?")}</p>
+              {(demo ? DEMO_SUGGESTIONS : SUGGESTIONS).map(text =>
+                <button key={text} type="button" onClick={() => suggest(text)}>{text}</button>)}
             </div>
           )}
 
@@ -1500,12 +1536,12 @@ export function HudApp() {
                 setInput(e.target.value);
               }}
               placeholder={
-                reviewing ? "请在上方核对正文或取消"
+                reviewing ? t("Review the text above, or cancel")
                 : engineState === "waiting_user"
-                  ? "补充目标名称或位置，回车继续..."
+                  ? t("Add the target's name or location…")
                   : status?.active
-                    ? "输入文字回车中途插话或改指令..."
-                    : "说一句或输入任务，回车执行..."
+                    ? t("Add to or change the instruction…")
+                    : t("Tell me what to do…")
               }
               disabled={!connected || reviewing}
             />
@@ -1514,17 +1550,18 @@ export function HudApp() {
               className={`mic-btn ${micOn ? "recording" : ""} ${transcribing ? "busy" : ""}`}
               onClick={() => void toggleVoice()}
               disabled={!connected || (!micOn && voiceInput(settings) === "off")}
-              title={micOn ? "关闭麦克风 (Ctrl+Shift+V)" : voiceInput(settings) === "off" ? "已选择仅键盘输入" : "开启语音输入 (Ctrl+Shift+V)"}
+              title={micOn ? t("Turn off the microphone (Ctrl/Cmd+Shift+V)") : voiceInput(settings) === "off" ? t("Input is set to keyboard only") : t("Turn on voice input (Ctrl/Cmd+Shift+V)")}
             >
-              <MicIcon size={16} />
+              <MicIcon size={17} />
             </button>
             <button
               type="submit"
               className="send-circle-btn"
               disabled={reviewing || !connected || !status || !input.trim()}
-              title="发送执行"
+              title={t("Send")}
+              aria-label={t("Send")}
             >
-              <SendIcon size={14} />
+              <SendIcon size={17} />
             </button>
           </form>
         </div>
@@ -1545,16 +1582,13 @@ export function HudApp() {
           onPointerMove={onOrbPointerMove}
           onPointerUp={onOrbPointerUp}
           onContextMenu={onOrbContextMenu}
-          title="左键点击展开输入 · 按住拖动位置 · 右键菜单"
+          title={t("Click to type · Drag to move · Right-click for the menu")}
+          aria-label={`OpenSkydive · ${headline}`}
+          aria-expanded={expanded}
         >
-          <span className="orb-sheen" />
-          {status?.recording_active && <span className="orb-record-dot" aria-label="正在本机录制轨迹" />}
-          <span className="orb-core">
-            {micOn ? <MicIcon size={22} /> : <OrbLogoIcon />}
-          </span>
-          {status?.active && (status.step || 0) > 0 && (
-            <span className="orb-step-badge">{status.step}</span>
-          )}
+          <Orb mood={orbMood} size={58} level={micOn ? audioLevel : 0} />
+          {status?.recording_active && <span className="orb-record-dot" aria-label={t("Recording this session on this computer")} />}
+          {micOn && <span className="orb-core"><MicIcon size={21} /></span>}
           {needsApiSetup && !status?.active && <span className="orb-alert-dot" />}
         </button>
       </div>

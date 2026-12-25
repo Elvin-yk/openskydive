@@ -1,18 +1,19 @@
 # Release guide
 
-OpenSkydive is a development preview. The [release workflow](../.github/workflows/release.yml) publishes the Python CLI and an unsigned Windows x64 portable client to GitHub Releases. See [D083](DECISIONS.md#d083--2026-12-22--gate-github-releases-on-tested-python-and-windows-packages). Model and dataset eligibility has a separate [training verifier](../training/verify_v2_release.py). This workflow never publishes to PyPI, npm or a model hub.
+OpenSkydive is a development preview. The [release workflow](../.github/workflows/release.yml) publishes the Python CLI, an unsigned Windows x64 portable client and an ad hoc signed macOS app for Apple silicon to GitHub Releases. See [D083](DECISIONS.md#d083--2026-12-22--gate-github-releases-on-tested-python-and-windows-packages). Model and dataset eligibility has a separate [training verifier](../training/verify_v2_release.py). This workflow never publishes to PyPI, npm or a model hub.
 
 ## Try a build
 
-Download the archive for your platform and **SHA256SUMS** from the same release. From that directory, use `sha256sum --check SHA256SUMS` with all three files present, or use `Get-FileHash -Algorithm SHA256 <file>` in PowerShell and compare the value with the corresponding line. A checksum detects changed bytes. It does not establish the identity of the publisher.
+Download the archive for your platform and **SHA256SUMS** from the same release. From that directory, use `sha256sum --ignore-missing --check SHA256SUMS`, `shasum -a 256 <file>` on a Mac, or `Get-FileHash -Algorithm SHA256 <file>` in PowerShell and compare the value with the corresponding line. A checksum detects changed bytes. It does not establish the identity of the publisher.
 
 | File | How to use it |
 | --- | --- |
 | `OpenSkydive-<version>-windows-x64.zip` | Extract the complete archive to a fresh directory. Run `Start Demo.cmd` first. It selects the virtual desktop and mock provider. `OpenSkydive.exe` uses the normal desktop mode, which can operate real applications. |
+| `OpenSkydive-<version>-macos-arm64.dmg` | Open the image and drag OpenSkydive to Applications. Requires macOS 13 or later on Apple silicon. Open it once, then choose **Open Anyway** under System Settings → Privacy & Security. The guide offers a scripted demo and requests permissions one at a time. |
 | `openskydive-<version>-py3-none-any.whl` | In a clean Python 3.10+ environment, run `python -m pip install <wheel>` and `openskydive doctor --demo`. |
 | `openskydive-<version>.tar.gz` | Install with `python -m pip install <source-archive>` to build from the published Python sources. |
 
-The ZIP includes Electron, the compiled HUD, overlay and settings windows, an isolated Python runtime and the core wheel dependencies. Local model inference, browser automation and local speech recognition require additional dependencies. For an existing configured environment, set `OPENSKYDIVE_PYTHON` to its Python executable with a matching OpenSkydive version. No credentials, training data or model weights belong in these files.
+The ZIP and the disk image include Electron, the compiled HUD, overlay, settings and first-run windows, an isolated Python runtime and the core wheel dependencies. The macOS app also includes `cliclick` for pointer input. Its ad hoc signature needs no Apple Developer account, for the maintainer or the user. macOS ties permissions to the signature. After an update, it can ask for Screen Recording and Accessibility again. Local model inference, browser automation and local speech recognition require additional dependencies. For an existing configured environment, set `OPENSKYDIVE_PYTHON` to its Python executable with a matching OpenSkydive version. No credentials, training data or model weights belong in these files.
 
 ## Test installation without publishing
 
@@ -87,13 +88,26 @@ Restrict the creation of `v*` tags to trusted maintainers. After review, create 
 
 The Windows job builds the wheel from the source distribution, checks metadata and contents, installs each in a new environment, and runs the CLI outside the checkout. It then extracts the portable ZIP, checks renderer assets and Electron scripts, runs a simulated task, and checks that the local daemon reports the expected version and virtual runtime.
 
-The final job alone has repository write access. It downloads the same run's artifact by ID, verifies the transfer digest and the three files against the manifest, and confirms that the remote tag still names the tested commit. [GitHub CLI](https://cli.github.com/manual/gh_release_create) creates a release with generated notes. Prereleases cannot become Latest. No separate publishing secret is needed.
+The final job alone has repository write access. It downloads the same run's artifact by ID, verifies the transfer digests and the four files against the Windows and macOS manifests, and confirms that the remote tag still names the tested commit. [GitHub CLI](https://cli.github.com/manual/gh_release_create) creates a release with generated notes. Prereleases cannot become Latest. No separate publishing secret is needed.
 
 - For a transient failure, inspect the logs and check for an existing release or an incomplete draft before rerunning. The workflow never overwrites a published release or moves a tag.
 - To stop publication, disable the Release workflow. Withdraw a broken release, retain the previous good build, and use a new version for the fix.
 - To roll back locally, exit the client and start the previous extracted directory or reinstall the previous wheel in a fresh environment. Keep the user profile and credentials separate from the program files. Back up the profile before testing a different version.
 
-## Reproduce the package job
+## Reproduce the macOS image
+
+Use an Apple silicon Mac with the Xcode command line tools, Python 3.10+ and Node.js 22.12+. The output directory must be empty.
+
+```bash
+npm --prefix desktop ci
+npm --prefix desktop run build:web
+python -m pip install build==1.6.1
+python scripts/release_macos.py --out dist/release-macos
+```
+
+[The builder](../scripts/release_macos.py) checks the [standalone CPython build](https://github.com/astral-sh/python-build-standalone), [cliclick](https://github.com/BlueM/cliclick) and Electron against pinned SHA-256 digests and installs only the wheels in [the macOS lock](../scripts/macos-runtime.txt). It mounts the finished image read-only, then runs the packaged CLI and virtual daemon from it. This does not test Gatekeeper, permission prompts or real input. If Python reports a missing certificate, set `SSL_CERT_FILE=/etc/ssl/cert.pem` for this command. See the [decision record](decisions/2026-12-24-publish-a-self-contained-macos-app.md).
+
+## Reproduce the Windows package job
 
 Use a clean checkout on Windows x64, CPython 3.13 in an isolated build environment and Node.js 22.12+. Run from the repository root. The output directory must be empty. Omitting `--tag` checks all four version locations without requiring a Git tag.
 

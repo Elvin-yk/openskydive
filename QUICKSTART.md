@@ -10,6 +10,15 @@ python -m openskydive run "Write a note: hello" --demo
 
 The last command should type `hello` once on the virtual desktop and finish. The `--demo` flag, `start:demo`, and default `bench` run **scripted tests**. They need no credentials or real applications.
 
+## Open the desktop client with your own API
+
+```bash
+npm --prefix desktop ci
+npm --prefix desktop run start:virtual
+```
+
+`start:virtual` lets a real model work on a simulated desktop. Open **Settings** from the tray menu, [choose a service and paste its key](desktop/README.md#connect-an-api), then select **Check connection** and save. When you are ready for the real desktop, quit from the tray menu and run `npm start`.
+
 ## Check which CLI is running
 
 In each client or gateway terminal, run these checks from the checkout containing this guide.

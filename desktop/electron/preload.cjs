@@ -2,12 +2,29 @@
 
 const { contextBridge, ipcRenderer } = require("electron");
 
+// The page picks its text while loading, so it needs the language first.
+const { language, choice } = ipcRenderer.sendSync("skydive:language");
+
 contextBridge.exposeInMainWorld("skydiveShell", {
+  language,
+  languageChoice: choice,
+  setLanguage: (value) => ipcRenderer.invoke("settings:language", value),
+  relaunch: () => ipcRenderer.send("settings:relaunch"),
+  openKeyPage: (service) => ipcRenderer.send("skydive:open-key-page", service),
+  openLog: () => ipcRenderer.send("skydive:open-log"),
   getConfig: () => ipcRenderer.invoke("skydive:config"),
   setOrbLayout: (layout) => ipcRenderer.send("hud:set-layout", layout),
   moveOrbBy: (dx, dy) => ipcRenderer.send("hud:move-by", { dx, dy }),
   showOrbContextMenu: (state) => ipcRenderer.send("hud:context-menu", state),
   openSettings: () => ipcRenderer.send("settings:open"),
+  openWelcome: () => ipcRenderer.send("welcome:open"),
+  welcome: {
+    access: () => ipcRenderer.invoke("welcome:access"),
+    requestAccess: (kind) => ipcRenderer.invoke("welcome:request-access", kind),
+    startDemo: () => ipcRenderer.send("welcome:start-demo"),
+    relaunch: () => ipcRenderer.send("welcome:relaunch"),
+    finish: (openInput) => ipcRenderer.send("welcome:finish", openInput === true),
+  },
   closeSettings: () => ipcRenderer.send("settings:close"),
   minimizeSettings: () => ipcRenderer.send("settings:minimize"),
   minimizeHud: () => ipcRenderer.send("hud:minimize"),

@@ -9,7 +9,32 @@ export interface ShellConfig {
   alwaysOnTop?: boolean;
 }
 
+export type PermissionState = "granted" | "missing" | "unknown";
+
+export interface DesktopAccess {
+  platform: string;
+  packaged: boolean;
+  /** Null on systems that do not gate these capabilities per application. */
+  permissions: Record<"screen" | "accessibility" | "microphone", PermissionState> | null;
+}
+
+/** First-run window only. Permission prompts open after an explicit click. */
+export interface WelcomeBridge {
+  access: () => Promise<DesktopAccess>;
+  requestAccess: (kind: "screen" | "accessibility" | "microphone") => Promise<void>;
+  startDemo: () => void;
+  relaunch: () => void;
+  finish: (openInput: boolean) => void;
+}
+
 export interface SkydiveShellBridge {
+  /** Resolved before the page loads. The choice is empty when it follows the system. */
+  language?: string;
+  languageChoice?: string;
+  setLanguage?: (language: string) => Promise<boolean>;
+  relaunch?: () => void;
+  openKeyPage?: (service: string) => void;
+  openLog?: () => void;
   getConfig: () => Promise<ShellConfig>;
   setOrbLayout: (layout: {
     expanded: boolean;
@@ -28,6 +53,8 @@ export interface SkydiveShellBridge {
     runtime: "real" | "virtual" | "browser";
   }) => void;
   openSettings: () => void;
+  openWelcome?: () => void;
+  welcome?: WelcomeBridge;
   closeSettings: () => void;
   minimizeSettings: () => void;
   minimizeHud: () => void;
@@ -95,6 +122,12 @@ export interface DaemonStatus {
   safety_guards_enabled?: boolean;
   gateway_url: string;
   route: string | null;
+  gateway_capabilities?: GatewayCapabilities;
+  gateway_model?: GatewayModelIdentity;
+  gateway_readiness?: GatewayReadiness;
+  first_confidence?: number | null;
+  first_action_count?: number | null;
+  confidence_decision?: Record<string, unknown> | null;
   recording: boolean;
   recording_active?: boolean;
   auto_overlay: boolean;
@@ -169,6 +202,7 @@ export interface ClientSettings {
   gateway_url: string;
   has_gateway_token: boolean;
   gateway_profile: string;
+  gateway_frame_width?: number;
   vision_only?: boolean;
   local_fast_commands?: boolean;
   local_macros?: boolean;
@@ -192,7 +226,16 @@ export interface ProviderTestResult {
   models: string[];
   advertised?: Record<string, Partial<Record<"vision" | "generation" | "tools" | "response_format", boolean>>>;
   error?: string;
+  /** Set when the connection failed before the service could answer. */
+  reason?: "certificate";
   url?: string;
+}
+
+export interface ModelCheckResult {
+  ok: boolean;
+  latency_ms: number;
+  /** A fixed category from openskydive/providers/check.py. */
+  reason?: string;
 }
 
 export interface GatewayCapabilities {
@@ -205,10 +248,90 @@ export interface GatewayCapabilities {
   actions?: string[];
   max_actions?: number;
   confidence?: boolean;
+  mtp?: boolean;
+  mtp_layers?: number;
   modes?: string[];
   temporal_frames?: number;
   streaming_actions?: boolean;
   max_frame_width?: number;
+  format?: string;
+  compact_v2?: boolean;
+  thought?: boolean;
+  crosslink?: boolean;
+  native_audio?: boolean;
+  [key: string]: unknown;
+}
+
+/** Additive adapter identity exposed by Qwen4, Holo4 and future gateway adapters. */
+export interface GatewayModelOutput {
+  default_format?: string;
+  formats?: string[];
+  coord_space?: string;
+  max_actions?: number;
+  confidence_metadata?: boolean;
+  confidence_head?: boolean;
+  [key: string]: unknown;
+}
+
+export interface GatewayModelFeatures {
+  vision?: boolean;
+  live_vision?: boolean;
+  streaming_actions?: boolean;
+  temporal_frames?: number;
+  audio?: boolean;
+  incremental_audio?: boolean;
+  audio_crosslink?: boolean;
+  mtp?: boolean;
+  mtp_layers?: number;
+  confidence_metadata?: boolean;
+  confidence_head?: boolean;
+  high_res_crop?: boolean;
+  [key: string]: unknown;
+}
+
+export interface GatewayVisualBudget {
+  name?: string;
+  max_width?: number;
+  max_pixels?: number;
+  patch_size?: number;
+  merge_size?: number;
+  high_res_crop?: boolean;
+  note?: string;
+  [key: string]: unknown;
+}
+
+export interface GatewayModelIdentity {
+  id?: string;
+  name?: string;
+  served_model?: string;
+  repository?: string;
+  fp8_repository?: string;
+  base_model?: string;
+  license?: string;
+  architecture?: Record<string, unknown>;
+  serving?: Record<string, unknown>;
+  request?: Record<string, unknown>;
+  visual_budget?: GatewayVisualBudget;
+  output?: GatewayModelOutput;
+  features?: GatewayModelFeatures;
+  planned_attachments?: Record<string, string>;
+  [key: string]: unknown;
+}
+
+export interface GatewayReadiness {
+  state?: "unverified" | "ready" | "unavailable" | string;
+  checked?: boolean;
+  detail?: string;
+  checked_at?: number | null;
+  [key: string]: unknown;
+}
+
+export interface GatewayAdapterStatus {
+  route?: string;
+  served_model?: string;
+  model?: GatewayModelIdentity | null;
+  readiness?: GatewayReadiness;
+  capabilities?: Partial<GatewayCapabilities> & Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -222,6 +345,10 @@ export interface GatewayTestResult {
   modes: string[];
   active_sessions?: number;
   capabilities?: GatewayCapabilities;
+  route?: string;
+  model?: GatewayModelIdentity;
+  readiness?: GatewayReadiness;
+  adapters?: GatewayAdapterStatus[];
   code?: string;
   error?: string;
 }
@@ -360,5 +487,8 @@ export interface TimelineItem {
   text: string;
   detail?: string;
   ok?: boolean;
+  confidence?: number;
+  chunkIndex?: number;
+  chunkCount?: number;
   ts: number;
 }

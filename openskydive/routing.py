@@ -16,6 +16,18 @@ if TYPE_CHECKING:
 VOICE_INPUTS = ("auto", "off", "shared", "whisper", "gateway", "clip", "stream", "native")
 VoiceRoute = Literal["off", "shared", "whisper", "gateway", "clip", "native", "stream", "unavailable"]
 
+# Explicit gateway profile for the next-architecture Holo4-35B-A3B adapter.
+# It is a turn-based (A) step profile; optional native/CrossLink audio is only
+# requested when selected, and the gateway must still advertise audio support
+# or session negotiation fails closed. Without that capability, voice_input
+# "auto" resolves to an external STT route (Whisper-compatible or gateway ASR).
+HOLO4_PROFILE = "holo4"
+# Explicit gateway profile for the Qwen4-35B-A3B adapter, the new training
+# base. It has the same A/step semantics as Holo4: external STT fallback by
+# default, and native/CrossLink audio only when explicitly requested and
+# negotiated (otherwise session creation fails closed).
+QWEN4_PROFILE = "qwen4"
+
 
 @dataclass(frozen=True)
 class ConnectionPlan:
@@ -30,6 +42,19 @@ class ConnectionPlan:
     @property
     def continuous(self) -> bool:
         return self.profile == "continuous"
+
+    @property
+    def holo4(self) -> bool:
+        return self.profile == HOLO4_PROFILE
+
+    @property
+    def qwen4(self) -> bool:
+        return self.profile == QWEN4_PROFILE
+
+    @property
+    def visual_step(self) -> bool:
+        """Explicit local visual A/step gateway profiles (Holo4, Qwen4)."""
+        return self.profile in {HOLO4_PROFILE, QWEN4_PROFILE}
 
     @property
     def accepts_live_pcm(self) -> bool:
@@ -60,7 +85,9 @@ def resolve_connection(settings: Settings, *, gateway: bool | None = None) -> Co
             problem = "Enter the independent streaming ASR URL."
         return ConnectionPlan("B", "gateway", profile, "realtime", "unavailable" if problem else voice, problem)
 
-    live_transport = use_gateway and profile != "step" and (
+    # Holo4/Qwen4 are explicit A/step profiles even if a leftover realtime flag
+    # was saved from another gateway route.
+    live_transport = use_gateway and profile not in {"step", HOLO4_PROFILE, QWEN4_PROFILE} and (
         settings.realtime or profile in {"realtime", "local-realtime"}
     )
     voice = settings.voice_input
@@ -84,7 +111,8 @@ def resolve_connection(settings: Settings, *, gateway: bool | None = None) -> Co
     elif voice in {"whisper", "stream"} and not settings.stt_base_url:
         problem = "Enter the independent transcription URL."
     elif voice == "native":
-        problem = "Native microphone input requires the continuous profile."
+        if profile not in {"continuous", HOLO4_PROFILE, QWEN4_PROFILE}:
+            problem = "Native microphone input requires the continuous profile."
     elif voice == "gateway" and not use_gateway:
         problem = "Gateway transcription requires a gateway."
     elif voice == "clip" and profile != "step":

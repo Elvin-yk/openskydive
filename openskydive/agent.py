@@ -37,6 +37,7 @@ from .client.scope import STEP_ABSTENTION, TaskScope
 from .client.turns import GatewayTurns, Turn
 from .config import Settings
 from .control_hints import observation_metadata
+from .diagnostics import redact
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
 from .local_commands import LocalCommandRouter
@@ -49,7 +50,8 @@ from .protocol import (
     now_ms,
 )
 from .providers.base import (
-    USAGE_DRAIN_TIMEOUT_S, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream,
+    USAGE_DRAIN_TIMEOUT_S, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, ReadOnlyViolation, Usage,
+    open_provider_stream,
 )
 from .providers.codex_server import CodexAppServer
 from .providers.factory import create_provider
@@ -209,11 +211,10 @@ class AgentEngine:
         self._cleanup_tasks: set[asyncio.Task] = set()
         # Reuse one GatewayClient/WebSocket across tasks on this engine.
         self._gateway_client: GatewayClient | None = None
-        self._gateway_client_key: tuple[str, str, str] | None = None
+        self._gateway_client_key: tuple[str, str, str, int] | None = None
         self._speech_waiting: asyncio.Event = asyncio.Event()
         self._speech_waiting.set()
         self._speech_gen = 0
-
     # ------------------------------------------------------------------ status
     @property
     def active(self) -> bool:
@@ -265,6 +266,9 @@ class AgentEngine:
             "read_only": s.scope.read_only if s and self.active else self.settings.policy == "guide",
             "gateway_url": self.settings.gateway_url if gateway_mode else "",
             "route": self._gateway.route if self._gateway else None,
+            "gateway_capabilities": (
+                dict(self._gateway.session_capabilities) if gateway_mode and self._gateway else {}
+            ),
             "recording": bool(self.settings.record_trajectory),
             "recording_active": self.recording_active,
             "auto_overlay": bool(self.settings.auto_overlay),
@@ -301,6 +305,10 @@ class AgentEngine:
             }
             if type_ == "done":
                 data["verification"] = "unknown"
+        if type_ == "error":
+            logger.warning("Task error: %s", redact(data.get("message", "")))
+        elif type_ == "model_format":
+            logger.warning("The model's reply was refused: %s", data.get("reason"))
         sid = session.id if session else ""
         ts = time.time()
         event: dict[str, Any] = {"session_id": sid, "ts": ts, "type": type_, "data": data}
@@ -396,7 +404,8 @@ class AgentEngine:
             elif self._gateway_override is not None:
                 self._gateway = self._gateway_override
             else:
-                key = (self.settings.gateway_url, self.settings.gateway_token, route.profile)
+                key = (self.settings.gateway_url, self.settings.gateway_token, route.profile,
+                       self.settings.gateway_frame_width)
                 if self._gateway_client is None or self._gateway_client_key != key:
                     old = self._gateway_client
                     if old is not None:
@@ -411,6 +420,8 @@ class AgentEngine:
                         profile=route.profile,
                         token=self.settings.gateway_token,
                         supported_action_types=self.runtime.supported_actions(),
+                        max_width=(self.settings.gateway_frame_width or None)
+                        if (route.holo4 or route.qwen4) else None,
                     )
                     self._gateway_client_key = key
                 self._gateway = self._gateway_client
@@ -661,9 +672,12 @@ class AgentEngine:
         return True
 
     def _new_live_client(self) -> GatewayClient:
+        plan = resolve_connection(self.settings, gateway=True)
         return self._gateway_override or GatewayClient.continuous(
             self.settings.gateway_url, token=self.settings.gateway_token,
             supported_action_types=self.runtime.supported_actions(),
+            max_width=(self.settings.gateway_frame_width or None)
+            if (plan.holo4 or plan.qwen4) else None,
         )
 
     def _capture_block(self, *, preview: bool = False) -> str:
@@ -1342,11 +1356,19 @@ class AgentEngine:
 
             if outcome in {"done", "stopped", "error"}:
                 return outcome
-            if outcome in {"invalid_envelope", "premature_done"}:
+            if outcome in {"invalid_envelope", "premature_done", "read_only"}:
                 if self._cancel.is_set() or session.revision != revision:
                     continue
                 if (format_retry is not None or turn.sent_input or session.step != step_before
                         or session.step + 1 >= self.settings.max_steps or (link and link.mode != "step")):
+                    if outcome == "read_only":
+                        # Refused as intended, so this is not a failure of the model connection.
+                        self.stop_reason = "guide_only" if self.settings.policy == "guide" else "read_only_task"
+                        await self._emit("error", {
+                            "code": self.stop_reason,
+                            "message": "This task only allows marks and answers, so nothing was clicked or typed.",
+                        })
+                        return "stopped"
                     await self._emit("error", {
                         "code": outcome,
                         "message": "Expected a single unambiguous desktop action. Check the model output.",
@@ -1606,7 +1628,7 @@ class AgentEngine:
             return "replan"
         try:
             outcome = await self._consume_model_turn(session, ctx, provider)
-        except NormalizedEnvelopeError as exc:
+        except (NormalizedEnvelopeError, ReadOnlyViolation) as exc:
             if ctx.flash:
                 ctx.flash.metrics["rejection"] = exc.reason
             await self._emit("model_format", {"reason": exc.reason, "step": ctx.step})
@@ -1619,7 +1641,7 @@ class AgentEngine:
             # A single malformed object shouldn't kill the run if the stream is otherwise valid.
             await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
             return "error"
-        if outcome in {"replan", "invalid_envelope", "premature_done"}:
+        if outcome in {"replan", "invalid_envelope", "premature_done", "read_only"}:
             # Early exit can skip the stream's end marker. Account for any
             # usage the provider already reported before starting a new turn.
             await self._apply_usage(session, provider.last_usage)
@@ -1825,7 +1847,8 @@ class AgentEngine:
                     return "done"
                 err = ev.get("error") or {}
                 if err.get("code") == INVALID_ACTION and session.step == first_step:
-                    rejected = NormalizedEnvelopeError.from_message(err.get("message", ""))
+                    detail = err.get("message", "")
+                    rejected = NormalizedEnvelopeError.from_message(detail) or ReadOnlyViolation.from_message(detail)
                     if rejected:
                         await self._emit("model_format", {"reason": rejected.reason, "step": first_step + 1})
                         return rejected.outcome
@@ -2413,7 +2436,7 @@ class AgentEngine:
             await self._emit("action", {
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "ok": True, "detail": detail,
-                "thought": plan.thought, "message": plan.message,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
             })
             return "stopped"
         if t == "confirm_cancel":
@@ -2432,7 +2455,7 @@ class AgentEngine:
             await self._emit("action", {
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "ok": True, "detail": detail,
-                "thought": plan.thought, "message": plan.message,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
             })
             return "continue"
         if t == "inspect":
@@ -2448,7 +2471,7 @@ class AgentEngine:
             await self._emit("action", {
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "ok": True, "detail": detail,
-                "thought": plan.thought, "message": plan.message,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
             })
             await self._emit("reobserve", {"reason": "model_inspect", "step": step_no})
             return "replan"
@@ -2488,7 +2511,7 @@ class AgentEngine:
             await self._emit("action", {
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
                 "describe": action.describe(), "ok": approved, "detail": detail,
-                "thought": plan.thought, "message": plan.message,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
             })
             return "replan"
         # task_* operations are client-side queue state, not desktop input.
@@ -2509,10 +2532,19 @@ class AgentEngine:
         await self._emit("action", {
             "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
             "describe": action.describe(), "ok": result.ok, "detail": result.detail,
-            "thought": plan.thought, "message": plan.message,
+            "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
         })
         return "continue" if result.ok else "replan"
 
+    @staticmethod
+    def _plan_meta(plan: ParsedPlan) -> dict[str, Any]:
+        """Protocol v2 response metadata forwarded to status and UI events."""
+        meta: dict[str, Any] = {}
+        if plan.confidence is not None:
+            meta["confidence"] = plan.confidence
+        if plan.response_action_count is not None:
+            meta["response_action_count"] = plan.response_action_count
+        return meta
     async def _handle_plan(
         self,
         session: SessionInfo,
@@ -2557,6 +2589,8 @@ class AgentEngine:
             await self._emit("model_proposal", {
                 "planner": session.planner, "kind": session.first_proposal, "step": session.step + 1,
                 **({"confidence": plan.confidence} if plan.confidence is not None else {}),
+                **({"response_action_count": plan.response_action_count}
+                   if plan.response_action_count is not None else {}),
             })
             if self._interrupted(session):
                 return "replan"
@@ -2703,7 +2737,7 @@ class AgentEngine:
                     ok=True,
                     detail=summary,
                 )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message})
+            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
             if self._interrupted(session):
                 return "replan"
             return await self._finish_task(session, {"step": step_no, "session_id": session.id, "text": summary})
@@ -2755,7 +2789,7 @@ class AgentEngine:
                 ok=True,
                 detail=detail,
             )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message})
+            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
             return "continue"
 
         if action.type in {
@@ -2922,7 +2956,7 @@ class AgentEngine:
                     detail=detail,
                     safety=safety_summary,
                 )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message})
+            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
             self.stop_reason = self.stop_reason or "safety_blocked"
             return "stopped"
 
@@ -2973,7 +3007,7 @@ class AgentEngine:
                     session.corrections.append("Mark the requested location only. Do not click.")
                     self._interrupt_turn()
                 else:
-                    if not await self._ask_user(session, "请输入要单击的控件完整名称。"):
+                    if not await self._ask_user(session, "Enter the full name of the control to click."):
                         return "stopped"
                 return "replan"
             if not approved:
@@ -3000,7 +3034,7 @@ class AgentEngine:
                         detail=detail,
                         safety=safety_summary,
                     )
-                await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message})
+                await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
                 self.stop_reason = self.stop_reason or "action_declined"
                 return "stopped"
 
@@ -3310,7 +3344,7 @@ class AgentEngine:
                 return "error"
             return await self._finish_task(session, {
                 "step": step_no, "session_id": session.id, "reason": "preview_only",
-                "text": "仅显示模型建议的标注，未操作桌面。请核对位置。",
+                "text": "Only the model's suggested mark is shown. The desktop was not touched. Check the position.",
             })
         if self.settings.step_delay_ms > 0 and not (self.settings.ui_settle and self.runtime.mode == "real"):
             if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session)):

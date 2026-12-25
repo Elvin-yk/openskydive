@@ -2,7 +2,7 @@
 
 **A. Turn-based inference** is the default. The direct API and step gateway share a task loop with **B. Continuous sessions**, an opt-in local streaming experiment. The desktop resolves the preset and audio destination before connecting. The older task-bound Realtime connection remains available for compatibility. See the [capability matrix](ROUTES.md) and [decisions D032–D034](DECISIONS.md).
 
-The [Windows portable build](RELEASE.md) runs the same desktop shell and controller from a verified bundle. Unless the user explicitly selects a Python executable, the packaged shell starts its bundled interpreter and stops if that file is missing. Source launches retain their existing environment lookup.
+The [Windows portable build and the macOS app](RELEASE.md) run the same desktop shell and controller from a verified bundle. Unless the user explicitly selects a Python executable, the packaged shell starts its bundled interpreter and stops if that file is missing. Source launches retain their existing environment lookup. The shell resolves the [interface language](../desktop/README.md#interface-language) before it opens a window. Translation happens only in the client. The daemon and gateway send codes and English text.
 
 ## 1. How the model consumes input
 
@@ -123,6 +123,15 @@ also return successful HTTP responses at the selected service.
 5. Keep overall `verification=unknown` separate from local `text_verification` and `control_verification`. The test process checks final state independently. A local state check cannot certify the rest of the application.
 6. A failed input receipt ends autonomous execution. With loop protection on, four consecutive identical actions within 16 px on an unchanged screen stop the task (exempting `scroll`, `wait`, `noop`, `done`, `ask`, `annotate`, and navigation/editing keys). Post-model UIA target-conflict, pixel-patch, and window-title equality gates were removed in [D179](DECISIONS.md#d179--2026-12-24--remove-post-model-uiapixel-blockers-slim-taskscope-and-disconnect-dead-acceleration-hooks).
 7. A refusal ends the task as `stopped` with `action_declined` or `safety_blocked` after reporting the rejected action. Discard the rest of the proposal and close the model turn. An explicit request for a marker, clarification or a fresh observation follows the corresponding review path. Drop an unanswered question if a correction or stop arrives while publishing the waiting state. See [D129](DECISIONS.md#d129--2026-12-23--end-execution-after-rejection-or-a-safety-block).
+
+A read-only task accepts only annotations, questions and answers. Its
+instructions tell the model that a reply cannot enable input. If a strict
+reply format still returns an input action, the adapter refuses it before
+dispatch and the controller asks once more with a fresh observation. A second
+refusal ends the task as `stopped` with `guide_only` when the Guide policy
+applies, or `read_only_task` when the wording of the request does. The HUD
+explains how to allow actions. A tier cascade does not count the refusal as a
+service failure. Pixel adapters turn the input into an annotation instead.
 
 With loop protection enabled, the controller also compares a read-only
 marker to those shown in this revision on the same window and screen size.

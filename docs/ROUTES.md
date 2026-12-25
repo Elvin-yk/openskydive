@@ -8,8 +8,10 @@ In desktop **Settings → Inference architecture**, choose **A. Turn-based infer
 
 | Preset | Configuration | Data flow | Effective settings |
 | --- | --- | --- | --- |
-| A · Direct API | Protocol, vision API URL, model, optional key, and output format if supported | Keyboard or final transcript → L0 or an image and text request → client | Empty `gateway_url`. The existing direct provider remains the default. Listing models does not establish image support. |
+| A · Direct API | Protocol, vision API URL, model, optional key, and output format if supported | Keyboard or final transcript → L0 or an image and text request → client | Empty `gateway_url`. The existing direct provider remains the default. [An on-demand check](#direct-protocol-checks) tries the selected model with a built-in picture. |
 | A · Step gateway | Gateway URL and optional token. Configure inference and encoding on the server. | Text or an explicitly selected recording → on-demand frame → gateway inference → client | `gateway_profile=step` disables continuous frame delivery. Explicit loopback Step supports a negotiated 1920-pixel width. Remote frames retain a 1280-pixel ceiling. Stop if a required capability is missing. |
+| A · Qwen4 gateway | Qwen4-35B-A3B gateway (provider `qwen4`, SGLang 1.0.1 / FP8) with optional 720p/1080p frame request, disabled thinking by default and capability probe. | Same as A Step; external STT fallback unless the gateway advertises CrossLink native audio. | `gateway_profile=qwen4` pins the Qwen4 adapter as a step profile. `gateway_frame_width` is `0` (auto), `1280` or `1920`; negotiated `max_frame_width` still caps frames. See [Qwen4 client preset](QWEN4_CLIENT.md). |
+| A · Holo4 gateway (legacy preset) | Holo4-35B-A3B gateway (provider `holo4`) with optional 720p/1080p frame request and capability probe. | Same as A Step; external STT fallback unless the gateway advertises CrossLink native audio. | `gateway_profile=holo4` pins the Holo4 adapter as a step profile. Retained as a legacy experimental preset after the Qwen4 base switch. See [Holo4 client preset](HOLO4_CLIENT.md). |
 | B · Continuous (experimental) | A gateway advertising continuous visual input. Select an explicit voice destination. | Screen updates during listening and inference. One complete instruction permits proposal generation. | `gateway_profile=continuous`. Use `off` for keyboard, `native` for incremental PCM, `gateway` for streaming ASR at the policy gateway or `stream` for a separate ASR server. `auto` leaves the microphone off. |
 | B · Realtime compatibility | OpenSkydive gateway URL and optional token. The server selects a native adapter. | Raw audio and authorized frames → native gateway → client. Keyboard input remains available. | `gateway_profile=native-realtime` enables `realtime` and `temporal_context`. A's transcription settings stay inactive. Mid-utterance understanding is unverified. |
 
@@ -27,17 +29,45 @@ Legacy `browser_form_checks` and Notepad dictation/edit macros were removed from
 
 ### Direct protocol checks
 
-The desktop and web console request a model list from the selected endpoint
-only. The desktop compares the draft to that response locally. Changing a
+The desktop offers named services that fill in the existing provider, address,
+model and output fields. The service name is not saved. **Other** exposes the
+protocol and address. See [the services and messages](../desktop/README.md#connect-an-api).
+
+A check starts only when the user asks for it and reaches the selected endpoint
+only. `POST /api/provider/test` requests the model list. The desktop then calls
+`POST /api/provider/try`, which sends [one drawn picture](../openskydive/providers/check.py)
+through the adapter that tasks use and expects a click on its button. The result
+is a category such as `key`, `credit` or `model`, never the provider's own text.
+The start of that text goes to the [local log](../desktop/README.md#connect-an-api) with credentials masked.
+Neither call saves settings, captures the screen or executes the proposal. A saved
+key is used only for its saved address. The web console requests the list only.
+
+The desktop compares the draft to the model list locally. Changing a
 model ID or output format does not start inference. The catalog can expose
 [OpenRouter input modalities and supported parameters](https://openrouter.ai/docs/guides/overview/models)
 or [Gemini generation methods](https://ai.google.dev/api/models).
 Report missing declarations as unknown. An ID can be absent from one page of
 a longer list. Neither those hints nor a matching ID prove that a screenshot,
-a tool call or a schema will work. A probe cannot change the saved route.
+a tool call or a schema will work. A passed picture check covers one easy target
+and says nothing about accuracy on real applications.
+
+The OpenAI-compatible adapter repeats a rejected tool request once with
+`reasoning_effort=none` if the error names that field or the host is
+`api.openai.com`, and remembers it for the endpoint. If that also fails, it
+requests JSON without tools. Claude and Gemini requests allow at least 8192 output
+tokens because reasoning counts towards the limit. OpenRouter gets the same limit,
+because it [reserves the cost of the longest allowed answer](https://openrouter.ai/docs/api/reference/limits)
+and refuses a request the balance cannot cover.
+
+Gemini proposals use its [0 to 1000 scale](https://ai.google.dev/gemini-api/docs/image-understanding)
+and are converted to pixels in the adapter after the whole answer arrives.
+The OpenRouter preset asks for JSON on the same scale. Tool calls would have to
+[return each model's reasoning records](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
+on the next step, which this adapter does not keep.
 
 The [loopback protocol tests](../tests/test_provider_switching.py) exercise
-OpenAI-compatible, DeepSeek, Anthropic and Gemini catalogs. Separate
+OpenAI-compatible, DeepSeek, Anthropic and Gemini catalogs. The
+[check tests](../tests/test_model_check.py) cover each failure category. Separate
 [generation tests](../tests/test_provider_fixes.py) reject redirects and
 failed responses before reading proposals. The [tool tests](../tests/test_openai_tool_client.py)
 also check optional field negotiation and history. Codex uses its own
@@ -124,10 +154,12 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 | `codex` | Experimental | [Direct CLI adapter](../openskydive/providers/codex.py) for A. One structured response per observation, with inclusive 0–1000 coordinates. [Account, media and rollback](#direct-codex-cli-experimental). |
 | `anthropic` | Compatible | Keep the [Messages adapter](../openskydive/providers/anthropic.py) for vision planning. Register by capability and share the executor. |
 | `gemini` | Compatible | Keep the [vision adapter](../openskydive/providers/gemini.py). Gemini Live and OpenAI Realtime are separate native audio experiments. |
-| `deepseek` | Experimental | A's [direct Flash trial](../QUICKSTART.md#test-deepseek-flash-with-the-direct-api) uses the OpenAI-compatible adapter with screenshots and normalized JSON objects. Set `deepseek-flash` explicitly. [Flash desktop](ARCHITECTURE.md#flash-desktop-turns-on-a-direct) is a separate opt-in output for the official HTTPS API. The [legacy gateway adapter](../openskydive/gateway/deepseek_realtime.py) requires images with every request. Use a vision-capable endpoint with keyboard input or separate ASR. See [D131](DECISIONS.md#d131--2026-12-23--require-vision-on-the-legacy-deepseek-desktop-adapter). |
+| `deepseek` | Experimental | A's [direct Flash trial](../QUICKSTART.md#test-deepseek-flash-with-the-direct-api) uses the OpenAI-compatible adapter with screenshots and normalized JSON objects. The default model is `deepseek-flash`. [Flash desktop](ARCHITECTURE.md#flash-desktop-turns-on-a-direct) is a separate opt-in output for the official HTTPS API. The [legacy gateway adapter](../openskydive/gateway/deepseek_realtime.py) requires images with every request. Use a vision-capable endpoint with keyboard input or separate ASR. See [D131](DECISIONS.md#d131--2026-12-23--require-vision-on-the-legacy-deepseek-desktop-adapter). |
 | `local-omni` | Experimental | [Local Transformers](../openskydive/gateway/local_omni.py) supports step clips and continuous visual and speech prefill. Use JSON v2 on the original Thinker or [Compact v4 on a merged Compact v2 Thinker](../QUICKSTART.md#try-the-1080p-compact-policy). A [fully merged export](V4_LOCAL.md) also supports single-frame v4 inference. |
 | `qwen-stream` | Experimental | [Local PyTorch vision streaming](QWEN_STREAM.md) supports continuous video with text from keyboard or streaming ASR. It never requests a raw audio channel. A local LoRA directory is optional. Treat [Holo 4B](QWEN_STREAM.md#evaluate-the-holo-4b-adapter) as a pointing experiment. |
 | `tlive-omni` | Experimental | [Local TLive-Omni-9B](../openskydive/gateway/tlive_omni.py) serves a v2 compact S2/S2b/S3 checkpoint (`--adapter` via `GatewayAdapterOptions` or `OPENSKYDIVE_TLIVE_CHECKPOINT`, plus `--no-4bit` and `--image-max-pixels`) with one norm1000 action per turn and forwards `user_messages`. Supports step and continuous (`live_vision`) sessions; no raw audio channel (pair with streaming ASR). |
+| `qwen4` | Experimental | [Qwen4-35B-A3B gateway integration](QWEN4_INTEGRATION.md) via an OpenAI-compatible loopback server; SGLang 1.0.1 with `--trust-remote-code --reasoning-parser qwen4` is verified (vLLM 0.35.0 native Qwen4 is not usable). Sends image-first messages with thinking disabled by default and parses compact_v2, JSON and action_tokens up to 3 actions with one optional response-level confidence scalar. No raw audio, MTP3 decoder or calibrated confidence head is advertised. |
+| `holo4` | Experimental | Legacy [Holo4-35B-A3B gateway integration](HOLO4_INTEGRATION.md) via an OpenAI-compatible loopback vLLM/SGLang/HF server. Parses compact_v2, JSON and action_tokens up to 3 actions with one optional response-level confidence scalar. No raw audio, MTP3 decoder or calibrated confidence head is advertised. |
 | `vllm` | Experimental | [Holo 3.1 4B](VLLM.md) on loopback vLLM serves Step or Continuous. Send one image per inference and type a command or choose separate ASR. No audio channel. |
 | `mock` | Test | The [scripted planner](../openskydive/providers/mock.py) tests the virtual desktop and protocol. Never use it as a silent fallback after model failure. |
 

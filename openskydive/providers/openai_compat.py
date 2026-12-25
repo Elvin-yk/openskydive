@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import logging
+import re
 import sys
 import time
 from typing import Any, AsyncIterator
@@ -16,9 +18,11 @@ from ..actions import MODEL_SCREEN_MAX_WIDTH, model_screen_size
 from ..config import flash_endpoint
 from ..protocol import ProtocolError, action_norm1000_to_pixel, norm1000_to_pixel, validate_norm1000_action
 from ..control_hints import control_context
+from ..diagnostics import redact
 from .base import (
-    VISION_RULE, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text,
-    build_system_prompt, history_feedback, image_data_url,
+    THINKING_TOKEN_LIMIT, VISION_RULE, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, _to_int,
+    build_history_text, build_system_prompt, history_feedback, image_data_url,
+    restricted_action,
 )
 from .catalog import probe_provider
 from . import flash
@@ -27,6 +31,8 @@ from .desktop_stream import (
 )
 from .sse import iter_sse_data, raise_for_status
 from .transcription import read_transcription
+
+logger = logging.getLogger("openskydive.providers")
 
 
 def _chat_url(base_url: str) -> str:
@@ -242,6 +248,8 @@ def _decode_normalized(raw: str, ctx: PlanContext) -> str:
         if not isinstance(result, dict) or set(result) != {"action"} or not isinstance(result["action"], dict):
             raise ValueError("Expected exactly one action object")
         payload = result["action"]
+        if ctx.response_types and payload.get("type") not in ctx.response_types:
+            raise restricted_action(ctx, payload.get("type"), "Invalid norm1000 JSON action: disabled for this request")
         variants = _normalized_schema(ctx)["properties"]["action"]["anyOf"]
         if not any(payload.get("type") in v["properties"]["type"]["enum"] and
                    set(payload) == set(v["required"]) for v in variants):
@@ -322,7 +330,8 @@ def _tool_actions(steps: list[dict[str, Any]], ctx: PlanContext) -> list[dict[st
     if len(converted) != 1 or (ctx.response_types and converted[0]["type"] not in ctx.response_types):
         if len(converted) == 1 and converted[0]["type"] == "done" and ctx.next_arrow:
             raise NormalizedEnvelopeError("premature_done")
-        raise ProviderError("Expected a single allowed action for this turn.")
+        raise restricted_action(ctx, converted[0]["type"] if len(converted) == 1 else None,
+                                "Expected a single allowed action for this turn.")
     _record_normalized_response(ctx, "tools_0_1000")
     return converted
 
@@ -336,8 +345,12 @@ def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _decode_inclusive(raw: str, ctx: PlanContext, *, tool_reply: bool = False) -> str:
     """Handle a complete 0..1000 JSON proposal even when a tool model emits content."""
+    if ctx.metadata.get("connection_check") is True:
+        logger.info("Reply to the check picture: %s", redact(raw) or "(empty)")
+    # Some models wrap the whole object in one code fence. Anything outside it is still refused.
+    fenced = re.fullmatch(r"\s*```(?:json)?\s*(\{.*\})\s*```\s*", raw, flags=re.S | re.I)
     try:
-        data = json.loads(raw, object_pairs_hook=_unique_fields)
+        data = json.loads(fenced[1] if fenced else raw, object_pairs_hook=_unique_fields)
     except ValueError as exc:
         raise NormalizedEnvelopeError("syntax") from exc
     if tool_reply and isinstance(data, dict) and "actions" in data and "action" not in data:
@@ -364,7 +377,7 @@ def _decode_inclusive(raw: str, ctx: PlanContext, *, tool_reply: bool = False) -
     if ctx.response_types and item.get("type") not in ctx.response_types:
         if item.get("type") == "done" and ctx.next_arrow and not ctx.metadata.get("read_only"):
             raise NormalizedEnvelopeError("premature_done")
-        raise ProviderError("Unexpected action for a restricted turn.")
+        raise restricted_action(ctx, item.get("type"), "Unexpected action for a restricted turn.")
     _record_normalized_response(ctx, "tool_content_0_1000" if tool_reply else "json_0_1000")
     return json.dumps({**data, "action": item}, ensure_ascii=False)
 
@@ -482,10 +495,15 @@ class OpenAICompatProvider(Provider):
         self.temperature = None if temperature is None else float(temperature)
         if max_tokens is not None and max_tokens < 1:
             raise ValueError("max_tokens must be positive")
+        if max_tokens is None and urlsplit(self.base_url).hostname == "openrouter.ai":
+            # OpenRouter holds the cost of the longest possible answer, so an open limit fails on a small balance.
+            max_tokens = THINKING_TOKEN_LIMIT
         self.max_tokens = max_tokens
         self._reuse_connections = reuse_connections
         self._session: aiohttp.ClientSession | None = None
         self._without_stream_options: tuple[str, str] | None = None
+        # Some reasoning models only accept tools here with reasoning turned off.
+        self._without_reasoning: tuple[str, str] | None = None
         # Multi-turn conversation state for native tool-calling mode.
         self._conv_messages: list[dict[str, Any]] = []
         self._conv_context: tuple[str, bool] | None = None
@@ -499,6 +517,7 @@ class OpenAICompatProvider(Provider):
     async def aclose(self) -> None:
         session, self._session = self._session, None
         self._without_stream_options = None
+        self._without_reasoning = None
         self._conv_messages.clear()
         self._conv_context = None
         self._last_tool_call_id = None
@@ -844,6 +863,8 @@ class OpenAICompatProvider(Provider):
                 stream=True,
                 stream_options=self._without_stream_options != endpoint,
             )
+            if self._without_reasoning == endpoint:
+                payload["reasoning_effort"] = "none"
             fallback_to_json = False
             retry_no_stream_opts = False
             try:
@@ -856,7 +877,14 @@ class OpenAICompatProvider(Provider):
                                 del payload["stream_options"]
                                 retry_no_stream_opts = True
                                 continue
-                            if "tool" in low or "function" in low:
+                            tools_refused = "tool" in low or "function" in low or "reasoning_effort" in low
+                            # OpenAI documents tools here only with reasoning off. Others say so in the error.
+                            reasoning = "reasoning_effort" in low or urlsplit(url).hostname == "api.openai.com"
+                            if tools_refused and reasoning and "reasoning_effort" not in payload:
+                                payload["reasoning_effort"] = "none"
+                                self._without_reasoning = endpoint
+                                continue
+                            if tools_refused:
                                 self._tools_supported = False
                                 fallback_to_json = True
                                 break
@@ -1052,9 +1080,15 @@ class OpenAICompatProvider(Provider):
             session = aiohttp.ClientSession(timeout=timeout, cookie_jar=aiohttp.DummyCookieJar())
             owned = True
         try:
-            async with session.post(url, allow_redirects=False, headers=self._headers(), json=payload, timeout=timeout) as resp:
-                await raise_for_status(resp, "OpenAI-compatible")
-                data = await resp.json(content_type=None)
+            while True:
+                async with session.post(url, allow_redirects=False, headers=self._headers(), json=payload, timeout=timeout) as resp:
+                    if resp.status == 400 and "max_tokens" in payload and "max_completion_tokens" in await resp.text(errors="replace"):
+                        # Reasoning models renamed the limit and count their reasoning in it.
+                        payload["max_completion_tokens"] = max(payload.pop("max_tokens"), THINKING_TOKEN_LIMIT)
+                        continue
+                    await raise_for_status(resp, "OpenAI-compatible")
+                    data = await resp.json(content_type=None)
+                    break
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise ProviderError(f"Could not reach {url}: {exc}", hint="Check base URL, network and provider status.") from exc
         except ValueError as exc:

@@ -21,12 +21,16 @@ from ..actions import (
 )
 from ..control_hints import control_context
 from ..json_stream import JsonObjectStream
+from ..safety import GUIDE_BLOCKED_INPUTS
 
 if TYPE_CHECKING:
     from .flash import FlashTurn
 
 # Usage can arrive in a final event after the model has emitted a terminal action.
 USAGE_DRAIN_TIMEOUT_S = 0.25
+# Current Claude and Gemini models reason first, and that counts towards the output
+# limit. A smaller limit cuts the action off. This is a ceiling, not a target.
+THINKING_TOKEN_LIMIT = 8192
 
 
 class ProviderError(RuntimeError):
@@ -57,6 +61,27 @@ class NormalizedEnvelopeError(ProviderError):
     def from_message(cls, message: str) -> NormalizedEnvelopeError | None:
         """Recognize only our own bounded diagnostics in the existing gateway error format."""
         return next((cls(reason) for reason, text in cls.diagnostics.items() if text == message), None)
+
+
+class ReadOnlyViolation(ProviderError):
+    """The model proposed desktop input for a task that only allows marks and answers."""
+
+    reason = outcome = "read_only"
+    diagnostic = "Desktop input was proposed for a read-only task."
+
+    def __init__(self) -> None:
+        super().__init__(self.diagnostic)
+
+    @classmethod
+    def from_message(cls, message: str) -> ReadOnlyViolation | None:
+        return cls() if message == cls.diagnostic else None
+
+
+def restricted_action(ctx: PlanContext, kind: object, message: str) -> ProviderError:
+    """The refusal for an action type this turn does not allow. Neither kind is ever dispatched."""
+    if ctx.metadata.get("read_only") is True and kind in GUIDE_BLOCKED_INPUTS:
+        return ReadOnlyViolation()
+    return ProviderError(message)
 
 
 def _to_int(value: Any, default: int = 0) -> int:
@@ -284,6 +309,8 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bo
     if (ctx.action_frame_size or normalized) and not ctx.vision_only:
         schema = _ONE_ACTION + "\n" + _ACTIONS + _SAFETY_INSTRUCTIONS
     if normalized:
+        if ctx.metadata.get("read_only") is True:
+            schema += '\nThis task is read-only. The only action types allowed are "annotate", "ask" and "done".'
         schema = schema.replace("screen pixel coordinates, origin top-left",
                                 "normalized integer x, y, to_x, to_y in [0, 1000] on each axis, "
                                 "(0,0) top left, (500,500) center, (1000,1000) bottom right")

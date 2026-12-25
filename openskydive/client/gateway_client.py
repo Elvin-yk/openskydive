@@ -62,10 +62,11 @@ class GatewayClient:
         *,
         token: str = "",
         supported_action_types: list[str] | None = None,
+        max_width: int | None = None,
     ) -> GatewayClient:
         return cls.desktop(
             gateway_url, profile="continuous", token=token,
-            supported_action_types=supported_action_types,
+            supported_action_types=supported_action_types, max_width=max_width,
         )
 
     @classmethod
@@ -76,10 +77,18 @@ class GatewayClient:
         profile: str,
         token: str = "",
         supported_action_types: list[str] | None = None,
+        max_width: int | None = None,
     ) -> GatewayClient:
-        """The gateway must advertise the larger budget before any wide image is sent."""
+        """The gateway must advertise the larger budget before any wide image is sent.
+
+        ``max_width`` is an explicit client preference (e.g. Qwen4/Holo4 720p=1280
+        or 1080p=1920). It never bypasses the session's advertised
+        ``max_frame_width``: ``send_frame`` still takes the minimum.
+        """
         client = cls(gateway_url, token=token, supported_action_types=supported_action_types)
-        if profile in {"step", "continuous"} and client.loopback:
+        if max_width is not None and max_width > 0:
+            client.max_width = int(max_width)
+        elif profile in {"step", "continuous", "holo4", "qwen4"} and client.loopback:
             client.max_width = 1920
         return client
 
@@ -721,8 +730,16 @@ async def probe_gateway(
     token: str = "",
     timeout_s: float = 8.0,
     continuous_audio: bool | None = None,
+    profile: str | None = None,
+    probe_step_session: bool = False,
 ) -> dict[str, Any]:
-    """Check the handshake. Optionally negotiate an empty live session without sending media."""
+    """Check the handshake. Optionally negotiate an empty session without sending media.
+
+    ``continuous_audio`` negotiates an empty live session (existing behavior).
+    ``probe_step_session`` opens and immediately closes an empty step session
+    to read adapter-specific capabilities and model identity/readiness without
+    sending a frame, task text or audio.
+    """
     ws_url = normalize_gateway_url(gateway_url)
     if not ws_url:
         return {
@@ -738,6 +755,8 @@ async def probe_gateway(
     modes: list[str] = []
     active_sessions = 0
     health_ok = False
+    health_caps: dict[str, Any] = {}
+    adapters: list[Any] | None = None
 
     timeout = aiohttp.ClientTimeout(total=timeout_s, sock_connect=min(5.0, timeout_s))
     try:
@@ -754,24 +773,48 @@ async def probe_gateway(
                                 if isinstance(raw_modes, list):
                                     modes = [str(m) for m in raw_modes]
                                 active_sessions = int(data.get("active_sessions") or 0)
+                                # Additive public capability fields. Future
+                                # adapters can advertise CrossLink/native audio
+                                # or their output format here; missing fields
+                                # stay absent so clients fail closed.
+                                for key in (
+                                    "live_vision", "incremental_audio", "audio", "stt",
+                                    "stt_streaming", "stt_backend", "max_frame_width",
+                                    "crosslink", "native_audio", "format", "compact_v2", "thought",
+                                ):
+                                    if key in data:
+                                        health_caps[key] = data[key]
+                                raw_adapters = data.get("adapters")
+                                if isinstance(raw_adapters, list):
+                                    adapters = raw_adapters
                 except Exception:  # noqa: BLE001
                     pass
     except Exception:  # noqa: BLE001
         pass
 
     client = GatewayClient(ws_url, token=token, client_name="openskydive-probe")
+    route = model = readiness = None
     try:
         welcome = await asyncio.wait_for(client.connect(), timeout=timeout_s)
         caps = welcome.get("capabilities") if isinstance(welcome, dict) else {}
+        caps = {**health_caps, **(caps if isinstance(caps, dict) else {})}
         if continuous_audio is not None:
             created = await asyncio.wait_for(client.create_session(
-                task="", profile="continuous", mode="realtime", audio=continuous_audio,
+                task="", profile=profile or "continuous", mode="realtime", audio=continuous_audio,
             ), timeout=timeout_s)
             caps = {**caps, **created["capabilities"]}
+            route, model, readiness = created.get("route"), created.get("model"), created.get("readiness")
+        elif probe_step_session:
+            created = await asyncio.wait_for(client.create_session(
+                task="Capability probe", profile=profile or "step", mode="step", audio=False,
+            ), timeout=timeout_s)
+            caps = {**caps, **created["capabilities"]}
+            route, model, readiness = created.get("route"), created.get("model"), created.get("readiness")
+            await client.close_session()
         latency_ms = int(round((time.monotonic() - t0) * 1000))
         if isinstance(caps, dict) and isinstance(caps.get("modes"), list) and not modes:
             modes = [str(m) for m in caps["modes"]]
-        return {
+        result: dict[str, Any] = {
             "ok": True,
             "latency_ms": latency_ms,
             "gateway_url": ws_url,
@@ -782,6 +825,15 @@ async def probe_gateway(
             "active_sessions": active_sessions,
             "capabilities": caps if isinstance(caps, dict) else {},
         }
+        if route is not None:
+            result["route"] = route
+        if model is not None:
+            result["model"] = model
+        if readiness is not None:
+            result["readiness"] = readiness
+        if adapters is not None:
+            result["adapters"] = adapters
+        return result
     except (GatewayConnectionError, ProtocolError) as exc:
         latency_ms = int(round((time.monotonic() - t0) * 1000))
         return {
@@ -794,6 +846,7 @@ async def probe_gateway(
             "modes": modes,
             "code": exc.code,
             "error": str(exc),
+            **({"adapters": adapters} if adapters is not None else {}),
         }
     except asyncio.TimeoutError:
         latency_ms = int(round((time.monotonic() - t0) * 1000))
@@ -806,6 +859,7 @@ async def probe_gateway(
             "modes": modes,
             "code": "timeout",
             "error": f"Gateway connection timed out after {int(timeout_s)}s.",
+            **({"adapters": adapters} if adapters is not None else {}),
         }
     finally:
         await client.close()

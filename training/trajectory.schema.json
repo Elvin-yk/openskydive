@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenSkydive private trajectory index, one object per JSONL line",
+  "type": "object",
+  "required": ["schema", "trajectory_id", "goal", "metadata", "steps"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "openskydive.trajectory.nv.v1"},
+    "trajectory_id": {"$ref": "#/$defs/text"},
+    "goal": {"$ref": "#/$defs/text"},
+    "metadata": {
+      "type": "object",
+      "required": ["task_id", "coord_space", "source_sha256"],
+      "properties": {
+        "task_id": {"$ref": "#/$defs/text"},
+        "episode_id": {"$ref": "#/$defs/text"},
+        "split": {"$ref": "#/$defs/text"},
+        "source": {"$ref": "#/$defs/text"},
+        "source_dataset": {"$ref": "#/$defs/text"},
+        "os": {"$ref": "#/$defs/text"},
+        "application": {"$ref": "#/$defs/text"},
+        "platform": {"$ref": "#/$defs/text"},
+        "coord_space": {"const": "norm1000"},
+        "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "source_coords": {"enum": ["auto", "pixels", "normalized"]},
+        "source_action_count": {"$ref": "#/$defs/index"},
+        "indexed_source_actions": {"$ref": "#/$defs/index"}
+      }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["actions"],
+        "additionalProperties": false,
+        "properties": {
+          "source_step_index": {"$ref": "#/$defs/index"},
+          "subgoal": {"$ref": "#/$defs/text"},
+          "subgoal_intent": {"$ref": "#/$defs/text"},
+          "actions": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/observation"}}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "index": {"type": "integer", "minimum": 0},
+    "size": {
+      "type": "array", "minItems": 2, "maxItems": 2,
+      "items": {"type": "integer", "minimum": 1}
+    },
+    "observation": {
+      "type": "object",
+      "required": ["row_id", "screenshot", "screen_size", "action"],
+      "additionalProperties": false,
+      "properties": {
+        "row_id": {"$ref": "#/$defs/text"},
+        "screenshot": {"$ref": "#/$defs/text"},
+        "screen_size": {"$ref": "#/$defs/size"},
+        "action": {
+          "description": "OpenSkydive actions.v3. Validate semantics with validate_v3_action.",
+          "type": "object", "required": ["type"],
+          "properties": {"type": {"$ref": "#/$defs/text"}}
+        },
+        "step": {"$ref": "#/$defs/index"},
+        "action_type": {"$ref": "#/$defs/text"},
+        "action_source": {"$ref": "#/$defs/text"},
+        "source_action_index": {"$ref": "#/$defs/index"},
+        "command_index": {"$ref": "#/$defs/index"},
+        "source_screen_size": {"$ref": "#/$defs/size"},
+        "pyautogui_command": {"$ref": "#/$defs/text"},
+        "timestamp_s": {"type": "number", "minimum": 0},
+        "obs_timestamp_s": {"type": "number", "minimum": 0},
+        "groundcua_id": {"$ref": "#/$defs/text"},
+        "application": {"$ref": "#/$defs/text"},
+        "os": {"$ref": "#/$defs/text"},
+        "platform": {"$ref": "#/$defs/text"}
+      }
+    }
+  }
+}

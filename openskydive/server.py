@@ -598,6 +598,10 @@ def create_app(
             raise ValueError("Choose pixel JSON, normalized JSON, Flash desktop or norm1000 JSON Schema.")
         if patch.get("flash_thinking", "auto") not in ("auto", "off", "low"):
             raise ValueError("Choose auto, off or low thinking for Flash desktop.")
+        if "gateway_frame_width" in patch:
+            width = patch["gateway_frame_width"]
+            if type(width) is not int or width not in {0, 1280, 1920}:
+                raise ValueError("Gateway frame width must be 0 (auto), 1280 (720p) or 1920 (1080p).")
         candidate.check_flash_route()
         if "voice_input" in patch and candidate.voice_input not in VOICE_INPUTS:
             raise ValueError("Unknown voice input.")
@@ -753,25 +757,20 @@ def create_app(
             return web.json_response({"ok": False, "error": "Task is not paused"}, status=409)
         return web.json_response({"ok": True, "resumed": True})
 
-    async def api_provider_test(request: web.Request) -> web.Response:
-        from .providers.catalog import probe_provider
+    def proposed_connection(body: dict[str, Any]) -> tuple[Settings | None, web.Response | None]:
+        """Apply an unsaved draft to a copy. A saved key never follows it to another address."""
+        def reject(error: str) -> tuple[None, web.Response]:
+            return None, web.json_response({"ok": False, "error": error, "models": []}, status=400)
 
-        body, err = await _read_json_object(request)
-        if err is not None:
-            return err
-        assert body is not None
         default = settings.provider if settings.provider in choices and not engine.using_gateway else "openai"
         name = str(body.get("provider") or ("openai" if default == "mock" else default))
         if name == "codex":
-            return web.json_response(
-                {"ok": False, "error": "Codex CLI uses its own login and has no HTTP model list.", "models": []},
-                status=400,
-            )
+            return reject("Codex CLI uses its own login and has no HTTP model list.")
         if name not in choices or name == "mock":
-            return web.json_response({"ok": False, "error": "Unknown API protocol.", "models": []}, status=400)
+            return reject("Unknown API protocol.")
         # Test the proposed destination, not a saved key on an arbitrary URL.
         probe = replace(settings) if not engine.using_gateway else Settings()
-        patch = {"provider": name}
+        patch: dict[str, Any] = {"provider": name}
         if "base_url" in body:
             patch["base_url"] = str(body.get("base_url") or "").strip()
         raw_key = body.get("api_key")
@@ -779,13 +778,41 @@ def create_app(
             patch["api_key"] = raw_key.strip()
         if body.get("clear_api_key"):
             patch["api_key"] = ""
+        for key in ("model", "openai_tool_calling", "openai_json_format", "flash_thinking"):
+            if key in body:
+                patch[key] = body[key]
         probe.update(patch)
         try:
             _check_endpoint(probe.effective_base_url)
         except ValueError as exc:
-            return web.json_response({"ok": False, "error": str(exc), "models": []}, status=400)
-        result = await probe_provider(provider=name, base_url=probe.effective_base_url, api_key=probe.effective_api_key)
+            return reject(str(exc))
+        return probe, None
+
+    async def api_provider_test(request: web.Request) -> web.Response:
+        from .providers.catalog import probe_provider
+
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
+        probe, err = proposed_connection(body)
+        if probe is None:
+            return err
+        result = await probe_provider(provider=probe.provider, base_url=probe.effective_base_url, api_key=probe.effective_api_key)
         return web.json_response(result)
+
+    async def api_provider_try(request: web.Request) -> web.Response:
+        """Send one built-in picture to the proposed model. This request can be billed."""
+        from .providers.check import try_model
+
+        body, err = await _read_json_object(request)
+        if err is not None:
+            return err
+        assert body is not None
+        probe, err = proposed_connection(body)
+        if probe is None:
+            return err
+        return web.json_response(await try_model(probe))
 
     async def api_gateway_test(request: web.Request) -> web.Response:
         from .client.gateway_client import probe_gateway
@@ -805,8 +832,19 @@ def create_app(
             token = raw_tok.strip()
         else:
             token = settings.gateway_token if settings.gateway_url == raw_url and not body.get("clear_gateway_token") else ""
-        if body.get("gateway_profile") == "continuous":
-            result = await probe_gateway(raw_url, token=token, continuous_audio=body.get("voice_input") == "native")
+        profile = str(body.get("gateway_profile") or "").strip()
+        if profile == "continuous":
+            result = await probe_gateway(
+                raw_url, token=token, continuous_audio=body.get("voice_input") == "native",
+                profile="continuous",
+            )
+        elif profile in {"holo4", "qwen4"} or body.get("probe_session") is True:
+            # Capability probe: open and close an empty step session without
+            # sending a frame, task or audio. Adapter identity/readiness and
+            # negotiated capabilities are returned for fail-closed UI checks.
+            result = await probe_gateway(
+                raw_url, token=token, profile=profile or "step", probe_step_session=True,
+            )
         else:
             result = await probe_gateway(raw_url, token=token)
         return web.json_response(result)
@@ -1531,6 +1569,7 @@ def create_app(
     app.router.add_post("/api/holo", api_holo)
     app.router.add_get("/api/providers", api_providers)
     app.router.add_post("/api/provider/test", api_provider_test)
+    app.router.add_post("/api/provider/try", api_provider_try)
     app.router.add_post("/api/gateway/test", api_gateway_test)
     app.router.add_post("/api/audio/stream/test", api_stream_test)
     app.router.add_get("/api/audio/stream/local", api_local_asr)

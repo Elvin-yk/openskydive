@@ -16,7 +16,7 @@ BACKUP = "config.before-import.json"
 PREVIEW_SECONDS = 300
 _ROUTE_FIELDS = {"provider", "model", "base_url"}
 _GATEWAY_FIELDS = {"gateway_profile", "gateway_url", "realtime"}
-_KEYBOARD_PROFILES = {"auto", "step", "continuous", "realtime", "local-realtime",
+_KEYBOARD_PROFILES = {"auto", "step", "holo4", "qwen4", "continuous", "realtime", "local-realtime",
                       "balanced", "high-accuracy", "low-latency"}
 
 

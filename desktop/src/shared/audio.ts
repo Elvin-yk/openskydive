@@ -4,6 +4,8 @@
  * (`/v1/audio/transcriptions`) and interruptible local speech playback.
  */
 
+import { t } from "./i18n.ts";
+
 // Recognition can emit the same text as a partial and a final. An imperative
 // about a visible Stop button must survive both checks. A separate withdrawal
 // still interrupts immediately, including partway through an utterance.
@@ -285,7 +287,7 @@ export class VoiceAudioPipeline {
   async start(opts?: AudioCaptureOptions): Promise<void> {
     if (this.running) return;
     if (!navigator.mediaDevices?.getUserMedia) {
-      this.callbacks.onError?.("当前环境不支持麦克风录音。");
+      this.callbacks.onError?.(t("Microphone recording isn't supported here."));
       return;
     }
     this.streamOnly = Boolean(opts?.streamOnly);
@@ -351,7 +353,7 @@ export class VoiceAudioPipeline {
         track.addEventListener("ended", () => {
           if (gen !== this.generation) return;
           this.stop();
-          this.callbacks.onError?.("麦克风连接已中断，请重新开启。");
+          this.callbacks.onError?.(t("The microphone disconnected. Turn it on again."));
         }, { once: true });
       }
 
@@ -439,7 +441,7 @@ export class VoiceAudioPipeline {
           this.totalBytes += pcm.byteLength;
           if (this.callbacks.onSpeechEnd && this.totalBytes > TARGET_SAMPLE_RATE * 2 * 15) {
             this.stop();
-            this.callbacks.onError?.("语音超过 15 秒，已停止。请分成较短的指令。");
+            this.callbacks.onError?.(t("Speech passed 15 seconds and was stopped. Use shorter instructions."));
             return;
           }
           this.callbacks.onPcmChunk?.(pcm);

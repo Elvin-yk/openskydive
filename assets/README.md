@@ -1,5 +1,7 @@
 # Historical interface assets
 
+`icon.png` is the current application icon. The macOS builder derives its icon set from it.
+
 `demo.gif`, `demo.mp4`, `demo-star.gif`, `demo-star.mp4`, `screenshot-demo.png`, and `screenshot-approval.png` illustrate earlier versions of the interface. They lack a complete record of a real model acting in real applications. Messages, files, and websites on the virtual desktop reflect simulated state.
 
 The [upstream gallery at the reviewed revision](https://github.com/wr-web/openskydive/tree/5820e04e5dce27c7a410a1370e3ed4cff1e3ea77/assets) also includes 2048 clips and a separate architecture illustration. They show an upstream configuration. Consult the [current architecture](../docs/ARCHITECTURE.md) for this client and its execution limits.

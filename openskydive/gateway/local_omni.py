@@ -1647,6 +1647,9 @@ class LocalOmniAdapter(InferenceAdapter):
             max_fps=4,
             max_frame_width=1920 if image_max_pixels >= 1920 * 1080 else 1280,
             modes=("step", "realtime"),
+            confidence=True,
+            mtp=False,
+            mtp_layers=0,
         )
 
     def preload(self) -> None:

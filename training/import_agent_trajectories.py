@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -102,6 +103,7 @@ def _convert_steps(
     eval_ratio: float,
     coords: str,
     label_max_len: int = 80,
+    origins: dict | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     task_id = f"{source}_{clean_id(task_id_raw)}"
     split = split_for(task_id, eval_ratio)
@@ -133,7 +135,7 @@ def _convert_steps(
         actions = attach_click_labels(actions, label)
         thought = str(step.get("thought") or "")[:2000]
         message = str(step.get("message") or "")[:300]
-        for action in actions:
+        for command_index, action in enumerate(actions):
             if max_actions and len(records) >= max_actions:
                 break
             rec: dict[str, Any] = {
@@ -157,6 +159,11 @@ def _convert_steps(
             }
             if with_prev_frame and prev_rel:
                 rec["prev_image"] = prev_rel
+            if origins is not None:
+                group, origin = step["origin"]
+                origins[rec["id"]] = (
+                    group, dict(origin, command_index=command_index, source_screen_size=[orig_w, orig_h])
+                )
             records.append(rec)
             prev_rel = rel
         if desc:
@@ -324,23 +331,30 @@ def convert_procua(
     with_prev_frame: bool = True,
     with_chunks: bool = False,
     coords: str = "auto",
+    trajectories: bool = False,
 ) -> dict[str, Any]:
     raw_dir = Path(raw_dir)
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if trajectories:
+        from training.trajectory import procua_origin, procua_trajectory, write_index
+
+    out_dir.mkdir(parents=True, exist_ok=not trajectories)
+    indexes = {"train": [], "eval": []}
+    indexed_tasks = set()
     traj_files = sorted(raw_dir.rglob("trajectory.json"))
     train: list[dict[str, Any]] = []
     eval_rows: list[dict[str, Any]] = []
     img_cache: dict[str, str] = {}
-    trajectories = 0
+    processed = 0
     skipped = 0
     missing_images = 0
     action_types: collections.Counter = collections.Counter()
     for traj_path in traj_files:
-        if max_trajectories and trajectories >= max_trajectories:
+        if max_trajectories and processed >= max_trajectories:
             break
         try:
-            data = json.loads(traj_path.read_text(encoding="utf-8"))
+            raw = traj_path.read_bytes()
+            data = json.loads(raw.decode("utf-8"))
         except Exception:  # noqa: BLE001
             skipped += 1
             continue
@@ -352,11 +366,11 @@ def convert_procua(
         metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
         platform = str(metadata.get("os") or metadata.get("platform") or "procua")
         steps: list[dict[str, Any]] = []
-        for step in data.get("steps") or []:
+        for step_index, step in enumerate(data.get("steps") or []):
             if not isinstance(step, dict):
                 continue
             subgoal = str(step.get("subgoal") or "").strip()
-            for action in step.get("actions") or []:
+            for action_index, action in enumerate(step.get("actions") or []):
                 if not isinstance(action, dict):
                     continue
                 screenshot = action.get("screenshot")
@@ -379,12 +393,16 @@ def convert_procua(
                         "code": code,
                     }
                 )
+                if trajectories:
+                    steps[-1]["origin"] = procua_origin(step, action, step_index, action_index)
         if not steps:
             skipped += 1
             continue
+        origins = {} if trajectories else None
         records, miss = _convert_steps(
             steps,
             source="procua",
+            origins=origins,
             platform=platform,
             task_id_raw=task_id,
             task_text=goal,
@@ -401,6 +419,14 @@ def convert_procua(
         if not records:
             skipped += 1
             continue
+        if trajectories:
+            # clean_id can truncate distinct upstream IDs to the same training key.
+            key = records[0]["task_id"]
+            if key in indexed_tasks:
+                raise ValueError(f"ambiguous ProCUA training task id: {key}")
+            indexed_tasks.add(key)
+            item = procua_trajectory(records, origins, data, hashlib.sha256(raw).hexdigest(), coords)
+            indexes[records[0]["split"]].append(item)
         for rec in records:
             target = rec["target"] or {}
             if isinstance(target.get("actions"), list):
@@ -408,9 +434,9 @@ def convert_procua(
             else:
                 action_types[str((target.get("action") or {}).get("type", "?"))] += 1
             (train if rec["split"] == "train" else eval_rows).append(rec)
-        trajectories += 1
-        if trajectories % 10 == 0:
-            log(f"procua: trajectories={trajectories} train={len(train)} eval={len(eval_rows)}")
+        processed += 1
+        if processed % 10 == 0:
+            log(f"procua: trajectories={processed} train={len(train)} eval={len(eval_rows)}")
 
     meta = {
         "source": "nvidia/ProCUA-SFT",
@@ -420,7 +446,7 @@ def convert_procua(
         "train": len(train),
         "eval": len(eval_rows),
         "trajectories_found": len(traj_files),
-        "trajectories_processed": trajectories,
+        "trajectories_processed": processed,
         "skipped": skipped,
         "missing_images": missing_images,
         "action_types": dict(action_types),
@@ -435,6 +461,9 @@ def convert_procua(
             "coords": coords,
         },
     }
+    if trajectories:
+        for split, items in indexes.items():
+            write_index(out_dir / f"{split}.trajectories.jsonl", items)
     write_dataset(out_dir, train, eval_rows, meta)
     return meta
 
@@ -453,11 +482,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prev-frame", dest="prev_frame", action="store_true", default=True)
     parser.add_argument("--no-prev-frame", dest="prev_frame", action="store_false")
     parser.add_argument("--chunks", action="store_true")
+    parser.add_argument("--trajectories", action="store_true",
+                        help="ProCUA: also save private per-split trajectory indexes in a new --out directory")
     parser.add_argument("--min-alignment", type=int, default=0)
     parser.add_argument("--only-completed", action="store_true")
     parser.add_argument("--coords", choices=["auto", "normalized", "pixels"], default=None)
     args = parser.parse_args(argv)
     if args.format == "agentnet":
+        if args.trajectories:
+            parser.error("--trajectories requires --format procua")
         if not args.jsonl:
             parser.error("--format agentnet requires --jsonl")
         coords = args.coords or "normalized"
@@ -483,6 +516,7 @@ def main(argv: list[str] | None = None) -> int:
         meta = convert_procua(
             Path(args.raw_dir),
             Path(args.out),
+            trajectories=args.trajectories,
             max_trajectories=args.max_tasks,
             max_actions_per_task=args.max_actions_per_task,
             max_width=args.max_width,

@@ -33,7 +33,7 @@ PYTHON_SHA256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb3
 NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = re.compile(rf"({NUMBER}\.{NUMBER}\.{NUMBER})(?:-(alpha|beta|rc)\.({NUMBER}))?")
 WEB = ("app.js", "favicon.svg", "index.html", "styles.css")
-PAGES = ("hud.html", "overlay.html", "settings.html")
+PAGES = ("hud.html", "overlay.html", "settings.html", "welcome.html")
 
 
 def read_json(path: Path) -> dict:
@@ -133,39 +133,62 @@ def install_python(work: Path, resources: Path, wheel: Path, version: str) -> No
                     ignore=shutil.ignore_patterns("Scripts", "bin", "__pycache__"))
 
 
-def install_desktop(work: Path, destination: Path) -> None:
-    modules = DESKTOP / "node_modules"
-    electron = read_json(modules / "electron/package.json")["version"]
-    locked = read_json(DESKTOP / "package-lock.json")["packages"]["node_modules/electron"]
-    if electron != locked["version"]:
-        raise ValueError("Electron does not match desktop/package-lock.json")
-    name = f"electron-v{electron}-win32-x64.zip"
-    binary = download(
-        f"https://github.com/electron/electron/releases/download/v{electron}/{name}",
-        read_json(modules / "electron/checksums.json")[name], work,
-    )
-    with zipfile.ZipFile(binary) as archive:
-        archive.extractall(destination)
-    (destination / "electron.exe").rename(destination / "OpenSkydive.exe")
-    if (destination / "electron_wer.dll").exists():
-        (destination / "electron_wer.dll").rename(destination / "OpenSkydive_wer.dll")
-    (destination / "resources/default_app.asar").unlink()
-    app = destination / "resources/app"
+def install_client(app: Path) -> None:
+    """Copy the compiled pages and Electron scripts. Both desktop bundles ship the same files."""
     (app / "electron").mkdir(parents=True)
     package = read_json(DESKTOP / "package.json")
     metadata = {key: package[key] for key in ("name", "version", "main")}
     (app / "package.json").write_text(json.dumps(metadata), encoding="utf-8")
     for name in ("main.cjs", "preload.cjs", "winfocus.py"):
         shutil.copy2(DESKTOP / "electron" / name, app / "electron")
+    shutil.copytree(DESKTOP / "locales", app / "locales")
     (app / "dist/assets").mkdir(parents=True)
     for name in PAGES:
         shutil.copy2(DESKTOP / "dist" / name, app / "dist")
     for asset in (DESKTOP / "dist/assets").iterdir():
         if asset.suffix in {".css", ".js"}:
             shutil.copy2(asset, app / "dist/assets")
+
+
+def install_licenses(destination: Path) -> None:
     shutil.copy2(ROOT / "LICENSE", destination / "LICENSE-OpenSkydive.txt")
     for dependency in ("react", "react-dom", "scheduler"):
-        shutil.copy2(modules / dependency / "LICENSE", destination / f"LICENSE-{dependency}.txt")
+        shutil.copy2(DESKTOP / "node_modules" / dependency / "LICENSE", destination / f"LICENSE-{dependency}.txt")
+
+
+def check_pages(app: Path) -> None:
+    for name in PAGES:
+        html = (app / "dist" / name).read_text(encoding="utf-8")
+        assets = re.findall(r'(?:src|href)="(\./assets/[^"]+)"', html)
+        if not assets or not all((app / "dist" / path).is_file() for path in assets):
+            raise ValueError(f"Missing resources for {name}")
+    if not list((app / "locales").glob("*.json")):
+        raise ValueError("Missing interface languages")
+
+
+def electron_archive(work: Path, target: str) -> Path:
+    """Download the locked Electron build for one platform, such as win32-x64."""
+    modules = DESKTOP / "node_modules"
+    electron = read_json(modules / "electron/package.json")["version"]
+    locked = read_json(DESKTOP / "package-lock.json")["packages"]["node_modules/electron"]
+    if electron != locked["version"]:
+        raise ValueError("Electron does not match desktop/package-lock.json")
+    name = f"electron-v{electron}-{target}.zip"
+    return download(
+        f"https://github.com/electron/electron/releases/download/v{electron}/{name}",
+        read_json(modules / "electron/checksums.json")[name], work,
+    )
+
+
+def install_desktop(work: Path, destination: Path) -> None:
+    with zipfile.ZipFile(electron_archive(work, "win32-x64")) as archive:
+        archive.extractall(destination)
+    (destination / "electron.exe").rename(destination / "OpenSkydive.exe")
+    if (destination / "electron_wer.dll").exists():
+        (destination / "electron_wer.dll").rename(destination / "OpenSkydive_wer.dll")
+    (destination / "resources/default_app.asar").unlink()
+    install_client(destination / "resources/app")
+    install_licenses(destination)
     (destination / "Start Demo.cmd").write_text(
         '@echo off\nsetlocal\nset "OPENSKYDIVE_MODE=demo"\nstart "" "%~dp0OpenSkydive.exe"\n',
         encoding="ascii", newline="\r\n",
@@ -230,11 +253,7 @@ def smoke_desktop(work: Path, archive: Path, version: str) -> None:
     with zipfile.ZipFile(archive) as package:
         package.extractall(work)
     app = work / "resources/app"
-    for name in PAGES:
-        html = (app / "dist" / name).read_text(encoding="utf-8")
-        assets = re.findall(r'(?:src|href)="(\./assets/[^"]+)"', html)
-        if not assets or not all((app / "dist" / path).is_file() for path in assets):
-            raise ValueError(f"Missing resources for {name}")
+    check_pages(app)
     for script in ("main.cjs", "preload.cjs"):
         run(work / "OpenSkydive.exe", "--check", app / "electron" / script,
             env={**os.environ, "ELECTRON_RUN_AS_NODE": "1"}, cwd=work, timeout=30)

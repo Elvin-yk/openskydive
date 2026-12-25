@@ -284,6 +284,94 @@ python training/import_agent_trajectories.py --format procua \
 python training/check_dataset.py training/data/agentnet_sample training/data/procua_sample
 ```
 
+### Long-task trajectory index
+
+The optional [trajectory schema](trajectory.schema.json) follows the
+[ProCUA-SFT hierarchy](https://huggingface.co/datasets/nvidia/ProCUA-SFT#data-fields).
+One JSONL object represents one task in one episode. Each step groups actions
+under an optional subgoal. Each action links to a single existing training or
+evaluation row through `row_id`. Keep the original split, source and images.
+This private index is outside the training and release contract.
+
+For example, a task with two stages can look like this (illustrative hash).
+
+```json
+{
+  "schema": "openskydive.trajectory.nv.v1",
+  "trajectory_id": "task-7",
+  "goal": "Find Lake and open its notes",
+  "metadata": {
+    "task_id": "task-7", "split": "train", "coord_space": "norm1000",
+    "source_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  },
+  "steps": [
+    {
+      "subgoal": "Search for Lake",
+      "subgoal_intent": "Locate the requested note",
+      "actions": [
+        {"row_id": "r1", "screenshot": "images/one.png", "screen_size": [960, 540],
+         "action": {"type": "type", "text": "Lake"}},
+        {"row_id": "r2", "screenshot": "images/two.png", "screen_size": [960, 540],
+         "action": {"type": "key", "keys": "enter"}}
+      ]
+    },
+    {
+      "subgoal": "Open the matching result",
+      "actions": [
+        {"row_id": "r3", "screenshot": "images/three.png", "screen_size": [960, 540],
+         "action": {"type": "click", "x": 379, "y": 490}}
+      ]
+    }
+  ]
+}
+```
+
+**New ProCUA import.** Choose a fresh private output directory. The flag adds
+`train.trajectories.jsonl` and `eval.trajectories.jsonl`. Leaving it off
+preserves the original workflow. ProCUA commands use absolute pixels. Pass
+`--max-actions-per-task 0` to lift the legacy 32-action cap for long tasks.
+
+```shell
+python training/import_agent_trajectories.py --format procua --raw-dir ../private/raw \
+  --out ../private/new-import --coords pixels --max-actions-per-task 0 --trajectories
+```
+
+The index keeps the source trajectory ID when provided, the original JSON
+SHA-256, optional environment labels and zero-based `source_step_index`,
+`source_action_index` and `command_index` (within the parsed action list).
+Compare `source_action_count` with `indexed_source_actions` to detect missing
+images, filtering or truncation. A command may emit multiple actions sharing
+a screenshot. Missing steps and unsupported commands cannot certify continuity.
+The index covers only the emitted singles. Retain the raw source for full replay.
+
+**Existing data.** Run once per ordered split. Use a new file in an existing
+private directory. No input is edited. The example uses the bundled pixel labels.
+Omit `--label-space` for inputs that already declare their units.
+
+```shell
+python -m training.trajectory --input training/data/videocua_sample/train.jsonl \
+  --label-space pixel --out ../private/video.train.trajectories.jsonl
+```
+
+The source hash covers the original JSONL. Rows group by episode and task ID
+in file order. Without a task ID each row stands alone. Adjacent equal subgoal
+labels share one step. Absent labels leave the group unnamed. Preserve supplied
+timestamps, OS, application and GroundCUA IDs when available. Unknown values
+can be omitted. Replay QA, prebuilt chunks, blocked rows and explicit failures
+do not contribute actions. Duplicate IDs, conflicting goals or splits, reversed
+step order and contradictory units fail the export. Use one source split at a
+time before shuffling or oversampling.
+
+**Use and privacy.** Resolve `screenshot` against the original flat dataset
+root. The `action` field uses the existing [actions.v3 protocol](../docs/protocols/README.md)
+on the inclusive 0–1000 grid. Only the source command uses the original
+coordinate convention. Treat `pyautogui_command` as untrusted private text.
+Never execute it. Keep raw responses, environment setup and review evidence
+with the source. A trajectory can contain sensitive input and future actions.
+Never use the entire index as a model prompt, approval, outcome or confidence
+label. Use only prior context and the current observation to predict the next
+action. Removing the separate index leaves the flat rows usable as before.
+
 ### Local Holo point refinement
 
 The optional `local://holo` backend accepts a local safetensors directory for

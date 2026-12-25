@@ -52,7 +52,9 @@ _CANCEL_MARK = re.compile(
 )
 _GUIDE_INSTRUCTION = (
     "Read-only task. Locate the requested item using an annotation or answer the user. "
-    "Do not click, move the pointer, type, launch apps or change the desktop. Ask if unclear."
+    "Do not click, move the pointer, type, launch apps or change the desktop. "
+    "Nothing the user replies can lift this, so never offer to act or ask to proceed. If the request needs an action, "
+    "annotate where the user should do it, say what to do there, then report done. Ask only if the target is unclear."
 )
 
 

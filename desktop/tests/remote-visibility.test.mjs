@@ -262,9 +262,9 @@ test("stop, another task, protection errors and explicit clear remove stale mark
     assert.equal(overlayWin.visible, false);
   }
   assert.equal(timeline.at(-1).code, "protected_document");
-  assert.match(timeline.at(-1).text, /配置文件/);
+  assert.match(timeline.at(-1).text, /configuration file/);
   event("error", { code: "protected_screen", reason: "client_window" });
-  assert.match(timeline.at(-1).text, /目标窗口/);
+  assert.match(timeline.at(-1).text, /target window/);
   event("error", { code: "protected_screen", reason: "protected_title" });
-  assert.match(timeline.at(-1).text, /受保护/);
+  assert.match(timeline.at(-1).text, /protected/);
 });

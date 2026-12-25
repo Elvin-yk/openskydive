@@ -27,14 +27,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - &require-artifact
-        name: Require the artifact selected by the build
+        name: Require the artifacts selected by the build
         env:
           ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
-        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
+          MACOS_ARTIFACT_ID: ${{ needs.verify.outputs.macos-artifact-id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ && "$MACOS_ARTIFACT_ID" =~ ^[0-9]+$ ]]'
       - &download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }},${{ needs.verify.outputs.macos-artifact-id }}
           merge-multiple: true
           digest-mismatch: error
           path: release
@@ -44,13 +45,21 @@ jobs:
         working-directory: release
         env:
           EXPECTED_SHA256: ${{ needs.verify.outputs.manifest-sha256 }}
+          EXPECTED_MACOS_SHA256: ${{ needs.verify.outputs.macos-manifest-sha256 }}
         run: |
           set -euo pipefail
-          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ && "$EXPECTED_MACOS_SHA256" =~ ^[0-9a-f]{64}$ ]]
           echo "$EXPECTED_SHA256  SHA256SUMS" | sha256sum --strict --check -
+          echo "$EXPECTED_MACOS_SHA256  SHA256SUMS-macos" | sha256sum --strict --check -
           files=(openskydive-*-py3-none-any.whl openskydive-*.tar.gz OpenSkydive-*-windows-x64.zip)
           [[ "${#files[@]}" == 3 ]]
+          images=(OpenSkydive-*-macos-arm64.dmg)
+          [[ "${#images[@]}" == 1 ]]
           sha256sum --binary "${files[@]}" | cmp - SHA256SUMS
+          sha256sum --binary "${images[@]}" | cmp - SHA256SUMS-macos
+          # One published manifest covers every download.
+          cat SHA256SUMS-macos >> SHA256SUMS
+          rm SHA256SUMS-macos
           echo '### Verified release files' >> "$GITHUB_STEP_SUMMARY"
           sed 's/^/    /' SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
 
@@ -81,4 +90,5 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --generate-notes --title "OpenSkydive $GITHUB_REF_NAME" \
-            "${flags[@]}" SHA256SUMS openskydive-*-py3-none-any.whl openskydive-*.tar.gz OpenSkydive-*-windows-x64.zip
+            "${flags[@]}" SHA256SUMS openskydive-*-py3-none-any.whl openskydive-*.tar.gz \
+            OpenSkydive-*-windows-x64.zip OpenSkydive-*-macos-arm64.dmg

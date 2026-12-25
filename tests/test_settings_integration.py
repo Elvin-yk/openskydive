@@ -47,8 +47,8 @@ def test_settings_import_filters_file_before_review_and_reload(tmp_path, monkeyp
             page.on("request", lambda req: posts.append((req.url.split("/api/")[-1], req.post_data_json))
                     if req.method != "GET" else None)
             dialog = page.get_by_role("dialog")
-            start = page.get_by_role("button", name="导入旧连接")
-            approve = page.get_by_role("button", name="备份并导入")
+            start = page.get_by_role("button", name="Import an old connection")
+            approve = page.get_by_role("button", name="Back up and import")
             await start.click()
             await select(page, {**direct, "base_url": "http://ignored-test-key@localhost:8088/v1"})
             await dialog.get_by_role("alert").wait_for()
@@ -60,13 +60,13 @@ def test_settings_import_filters_file_before_review_and_reload(tmp_path, monkeyp
             assert ("localhost:8087" in await dialog.inner_text()) is not gateway
             assert "original-" not in await dialog.inner_text()
             assert await dialog.evaluate("d => d.scrollWidth <= d.clientWidth")
-            await dialog.get_by_role("button", name="取消").click()
+            await dialog.get_by_role("button", name="Cancel").click()
             assert not (tmp_path / BACKUP).exists() and source.read_bytes() == original
             assert not settings.record_trajectory and settings.voice_input == "gateway"
             await start.click()
             await select(page, upload)
             await approve.click()
-            await page.get_by_text("已备份并导入连接", exact=False).wait_for()
+            await page.get_by_text("Connection backed up and imported", exact=False).wait_for()
             assert len(posts) == 3 and set(posts[-1][1]) == {"connection_revision", "approve"}
             assert all(endpoint == "settings/import" for endpoint, _ in posts)
             assert "ignored-test" not in json.dumps(posts) and "original-" not in json.dumps(posts)
@@ -91,13 +91,13 @@ def test_unsaved_edits_guarded_and_disk_change_invalidates_dialog(tmp_path, monk
         settings = Settings(provider="mock")
         app = create_app(settings, runtime=VirtualRuntime(), store=Store(":memory:"))
         async with isolated_renderer(app, "settings", 860, 685) as (page, _):
-            start = page.get_by_role("button", name="导入旧连接")
+            start = page.get_by_role("button", name="Import an old connection")
             await page.locator(".architectures button").last.click()
             assert await start.is_disabled()
-            await page.get_by_role("button", name="撤销更改").click()
+            await page.get_by_role("button", name="Discard changes").click()
             await start.click()
             await select(page, {"gateway_url": "ws://localhost:8999", "gateway_profile": "step"})
-            approve = page.get_by_role("button", name="备份并导入")
+            approve = page.get_by_role("button", name="Back up and import")
             await approve.wait_for()
             save_settings(Settings(policy="strict"))
             await approve.click()
@@ -127,15 +127,15 @@ def test_catalog_changes_with_draft_without_sending_media_or_saving():
 
         app.router.add_get("/v1/models", catalog)
         async with isolated_renderer(app, "settings", 860, 685) as (page, _):
-            await page.get_by_label("API 地址", exact=True).fill(await page.evaluate("location.origin + '/v1'"))
-            await page.get_by_role("button", name="测试连接并获取模型").click()
-            await page.get_by_text("所选模型未列出图片输入", exact=False).wait_for()
-            await page.get_by_label("视觉模型", exact=True).fill("second")
-            await page.get_by_text("目录声明支持图片", exact=False).wait_for()
-            assert "未发送截图或测试推理" in await page.locator(".test").first.inner_text()
-            assert not await page.get_by_text("高清单点标注", exact=True).is_visible()
-            await page.get_by_text("输出与兼容设置", exact=False).click()
-            await page.get_by_text("高清单点标注", exact=True).wait_for()
+            await page.get_by_label("API address", exact=True).fill(await page.evaluate("location.origin + '/v1'"))
+            await page.get_by_role("button", name="Check connection").click()
+            await page.get_by_text("The selected model doesn't list image input", exact=False).wait_for()
+            await page.get_by_label("Vision model", exact=True).select_option("second")
+            await page.get_by_text("The catalog says it accepts images", exact=False).wait_for()
+            assert "This model hasn't been tried yet" in await page.locator(".test").first.inner_text()
+            assert not await page.get_by_text("High-resolution single-target marking", exact=True).is_visible()
+            await page.get_by_text("Output and compatibility", exact=False).click()
+            await page.get_by_text("High-resolution single-target marking", exact=True).wait_for()
             assert requests == [("GET", "/v1/models", b"")]
             assert settings.model == "first" and settings.base_url == "http://localhost:8122/v1"
             assert await page.evaluate("rig.mediaRequests") == 0

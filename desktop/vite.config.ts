@@ -18,6 +18,7 @@ export default defineConfig({
         hud: resolve(__dirname, "hud.html"),
         settings: resolve(__dirname, "settings.html"),
         overlay: resolve(__dirname, "overlay.html"),
+        welcome: resolve(__dirname, "welcome.html"),
       },
     },
   },
