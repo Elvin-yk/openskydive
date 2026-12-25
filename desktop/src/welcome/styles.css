@@ -3,7 +3,7 @@
 .welcome { height: 100%; display: flex; flex-direction: column; }
 .titlebar { flex: none; height: 34px; -webkit-app-region: drag; }
 .welcome main { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
-.welcome main > fieldset { max-width: 560px; margin: 0 auto; padding: 14px 24px 28px; display: grid; gap: 18px; }
+.welcome main > fieldset { max-width: 680px; margin: 0 auto; padding: 14px 24px 28px; display: grid; gap: 18px; }
 .welcome.intro main { display: grid; align-items: center; }
 
 h1 { font-size: 27px; line-height: 1.25; font-weight: 600; letter-spacing: -0.02em; text-wrap: balance; }
@@ -27,6 +27,8 @@ h1 + .lead { margin-top: -8px; }
 
 .form { display: grid; gap: 14px; }
 .welcome .destinations { padding: 16px 18px; gap: 10px; border-radius: 18px; background: var(--surface-raised); }
+.welcome .asr-status { display: grid; gap: 8px; padding: 14px 16px; border-radius: 14px; background: var(--surface-raised); }
+.welcome .asr-status progress { width: 100%; height: 6px; accent-color: var(--accent); }
 
 .policies { display: grid; gap: 10px; }
 .policies label {

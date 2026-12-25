@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-  CONNECTION_PRESETS, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, architectureFor, changeProfile, connectionDraft, connectionFields,
-  canShareControls, draftVoice, editConnection, isFlashEndpoint, profileOf, resolveRecordedInput, settingsPatch, voiceInput, voiceRoute,
+  CONNECTION_PRESETS, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, applyUiMode, architectureFor, changeProfile, connectionDraft,
+  connectionFields, canShareControls, draftVoice, editConnection, hasAdvancedConfig, initialWelcomeDraft, isFlashEndpoint,
+  isLoopbackUrl, localAKindOf, profileOf, resolveRecordedInput, settingsPatch, uiModeOf, voiceInput, voiceRoute,
   catalogNotice, localAsrError, speechEndpoint, usesLocalAsr,
 } from "../src/shared/connection.ts";
 import { DaemonClient, plannerSummary, SpeechCapture, speechDisposition, validVoiceText } from "../src/shared/client.ts";
@@ -1307,4 +1308,80 @@ test("shared voice route reports unavailable when direct base_url is blank", () 
   assert.equal(voiceRoute({ ...base, voice_input: "auto", base_url: "" }), "unavailable");
   assert.equal(voiceRoute({ ...base, voice_input: "auto", base_url: "", effective_base_url: "https://api.openai.com/v1" }), "shared");
   assert.equal(voiceRoute({ ...base, voice_input: "auto" }), "shared");
+});
+
+test("simplified 3-mode helpers derive state without persisting preset names", () => {
+  assert.equal(isLoopbackUrl("http://127.0.0.1:11434/v1"), true);
+  assert.equal(isLoopbackUrl("ws://localhost:8780/gateway/v1/ws"), true);
+  assert.equal(isLoopbackUrl("http://[::1]:8000/v1"), true);
+  assert.equal(isLoopbackUrl("https://api.deepseek.com/v1"), false);
+
+  const fresh = {
+    provider: "openai", effective_base_url: "https://api.openai.com/v1", effective_model: "gpt-6-luna",
+    base_url: "", gateway_url: "", gateway_profile: "auto", policy: "balanced", voice_input: "auto",
+    has_api_key: false, stt_base_url: "",
+  };
+  const welcome = initialWelcomeDraft(fresh);
+  assert.equal(uiModeOf(welcome), "cloud_a");
+  assert.equal(welcome.provider, "deepseek");
+  assert.equal(welcome.output, "compact");
+  assert.equal(welcome.voice, "stream");
+  assert.equal(welcome.sttUrl, LOCAL_ASR);
+  assert.equal(welcome.clearSttKey, true);
+
+  // Switching to local_a defaults to Ollama + local SenseVoice ASR.
+  const localA = applyUiMode(welcome, "local_a", fresh);
+  assert.equal(uiModeOf(localA), "local_a");
+  assert.equal(localAKindOf(localA), "ollama");
+  assert.equal(localA.baseUrl, "http://127.0.0.1:11434/v1");
+  assert.equal(localA.voice, "stream");
+  assert.equal(localA.sttUrl, LOCAL_ASR);
+
+  // Explicit keyboard-only choice stays preserved when switching between A modes.
+  const keyboardCloud = applyUiMode({ ...localA, voice: "off" }, "cloud_a", fresh);
+  assert.equal(uiModeOf(keyboardCloud), "cloud_a");
+  assert.equal(keyboardCloud.voice, "off");
+
+  // Explicit custom Whisper URL stays preserved on A mode switches.
+  const whisperLocal = applyUiMode(
+    { ...keyboardCloud, voice: "whisper", sttUrl: "http://127.0.0.1:8178/v1" },
+    "local_a", fresh,
+  );
+  assert.equal(whisperLocal.voice, "whisper");
+  assert.equal(whisperLocal.sttUrl, "http://127.0.0.1:8178/v1");
+
+  // Switching to local_b fills continuous gateway URL + native voice.
+  const localB = applyUiMode(localA, "local_b", fresh);
+  assert.equal(uiModeOf(localB), "local_b");
+  assert.equal(localB.profile, "continuous");
+  assert.equal(localB.live.url, LOCAL_CONTINUOUS);
+  assert.equal(localB.voice, "native");
+
+  // Returning to cloud_a restores remembered cloud draft and switches voice back to local ASR.
+  const backCloud = applyUiMode(localB, "cloud_a", fresh, { cloud_a: welcome });
+  assert.equal(uiModeOf(backCloud), "cloud_a");
+  assert.equal(backCloud.provider, "deepseek");
+  assert.equal(backCloud.output, "compact");
+  assert.equal(backCloud.voice, "stream");
+  assert.equal(backCloud.sttUrl, LOCAL_ASR);
+
+  // Saved patch never emits UI mode / preset fields.
+  const patch = settingsPatch(backCloud, fresh);
+  assert.equal("ui_mode" in patch || "mode" in patch || "preset" in patch, false);
+  const bPatch = settingsPatch(localB, fresh);
+  assert.equal(bPatch.gateway_profile, "continuous");
+  assert.equal(bPatch.gateway_url, LOCAL_CONTINUOUS);
+  assert.equal(bPatch.voice_input, "native");
+  assert.equal("ui_mode" in bPatch || "preset" in bPatch, false);
+
+  // hasAdvancedConfig flags power-user features cleanly.
+  assert.equal(hasAdvancedConfig(welcome, fresh), false);
+  assert.equal(hasAdvancedConfig(localA, fresh), false);
+  assert.equal(hasAdvancedConfig(localB, fresh), false);
+  assert.equal(hasAdvancedConfig({ ...welcome, provider: "codex" }, fresh), true);
+  assert.equal(hasAdvancedConfig({ ...welcome, output: "flash" }, fresh), true);
+  assert.equal(hasAdvancedConfig({ ...welcome, visionOnly: true }, fresh), true);
+  assert.equal(hasAdvancedConfig({ ...localA, profile: "step" }, fresh), true);
+  assert.equal(hasAdvancedConfig({ ...localA, baseUrl: "http://127.0.0.1:8000/v1" }, fresh), true);
+  assert.equal(hasAdvancedConfig({ ...localB, voice: "stream", sttUrl: LOCAL_ASR }, fresh), true);
 });

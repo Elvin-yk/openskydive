@@ -8,14 +8,16 @@ import { FlashDiagnostics } from "./FlashDiagnostics";
 import { SettingsImport } from "./SettingsImport";
 import { daemonHeaders } from "../shared/client";
 import {
-  activeGateway, architectureFor, canShareControls, changeProfile, CONNECTION_PRESETS, connectionDraft,
-  draftVoice, editConnection, holo4ProbeNotice, isQwen4Profile, isVisualGatewayProfile, localAsrError, qwen4ProbeNotice,
-  settingsPatch, speechEndpoint, usesLocalAsr, type ConnectionDraft,
+  activeGateway, API_SERVICES, applyUiMode, architectureFor, canShareControls, changeProfile, connectionDraft,
+  draftVoice, editConnection, hasAdvancedConfig, holo4ProbeNotice, HOLO4_PROFILE, isQwen4Profile, isVisualGatewayProfile,
+  localAKindOf, localAsrError, localAsrFields, QWEN4_PROFILE, qwen4ProbeNotice, settingsPatch, speechEndpoint, uiModeOf, usesLocalAsr,
+  type ConnectionDraft, type UiMode,
 } from "../shared/connection";
 import { Orb } from "../shared/Orb";
 import type { ClientSettings, GatewayTestResult } from "../shared/types";
 import {
-  ApiFields, CHECK_HINT, Destinations, GatewayFields, LogLink, Toggle, useApiCheck, VoiceFields, type Editor, type Protocols,
+  ApiAdvancedFields, ApiFields, CompactDestinations, Destinations, GatewayFields, LocalAFields, LogLink,
+  SimpleLocalFields, SimpleVoiceToggle, Toggle, useApiCheck, VoiceFields, type Editor, type Protocols,
 } from "./ConnectionForm";
 
 const DEFAULT_HTTP = "http://127.0.0.1:9998";
@@ -48,6 +50,26 @@ function WindowsControls({ saved, draft: d, update }: Editor) {
   </>;
 }
 
+function PolicyField({ draft: d, update }: Editor) {
+  return (
+    <>
+      <label className="field">
+        {t("What it is allowed to do")}
+        <select value={d.policy} onChange={e => update({ policy: e.target.value as ClientSettings["policy"] })}>
+          <option value="guide">{t("Just point things out (I click myself)")}</option>
+          <option value="strict">{t("Ask before most actions")}</option>
+          <option value="balanced">{t("Work automatically, ask before sensitive steps (Recommended)")}</option>
+          <option value="permissive">{t("Work automatically, block only high-risk actions")}</option>
+          <option value="off">{t("Turn off all safeguards · Unsafe")}</option>
+        </select>
+      </label>
+      {d.policy === "off" && <p className="safety-warning" role="alert">
+        <strong>{t("Warning: unsafe mode.")}</strong>{t("This turns off confirmations and blocking (including destructive commands), second-model review, pausing when you move the mouse, window focus protection and loop protection. The agent acts on the desktop directly and can cause permanent data loss or leak sensitive information. Use it only in a controlled environment you are authorized to use. The other policies keep the default safeguards.")}
+      </p>}
+    </>
+  );
+}
+
 function ExecutionFields({ saved, draft: d, update }: Editor) {
   const speechText = d.profile === "continuous" && ["stream", "gateway"].includes(draftVoice(d, saved));
   const shortcutLabel = architectureFor(d.profile) === "A" ? t("L0 local shortcuts")
@@ -55,19 +77,6 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
   return (
     <section>
       <h3>{t("Observe and act")}</h3>
-      <label className="field">
-        {t("Policy")}
-        <select value={d.policy} onChange={e => update({ policy: e.target.value as ClientSettings["policy"] })}>
-          <option value="guide">{t("Guide only · Marks positions")}</option>
-          <option value="strict">{t("Strict · Confirms more actions")}</option>
-          <option value="balanced">{t("Balanced · Confirms sensitive actions")}</option>
-          <option value="permissive">{t("Permissive · Keeps essential checks")}</option>
-          <option value="off">{t("Turn off all safeguards · Unsafe")}</option>
-        </select>
-      </label>
-      {d.policy === "off" && <p className="safety-warning" role="alert">
-        <strong>{t("Warning: unsafe mode.")}</strong>{t("This turns off confirmations and blocking (including destructive commands), second-model review, pausing when you move the mouse, window focus protection and loop protection. The agent acts on the desktop directly and can cause permanent data loss or leak sensitive information. Use it only in a controlled environment you are authorized to use. The other policies keep the default safeguards.")}
-      </p>}
       <Toggle label={t("Vision only, using just the screen")} checked={d.visionOnly} change={visionOnly => update({ visionOnly })} />
       {d.visionOnly ? <p>{t("Vision only turns off L0 shortcuts and control assistance. Turn off “Vision only” to set them separately.")}</p> : <>
         <Toggle label={t("Use controls on this computer to locate and verify")} checked={d.anchor} change={anchor => update({ anchor })} />
@@ -83,41 +92,43 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
       </>}
       <Toggle label={t("Pause when I move the mouse")} checked={d.takeover} change={takeover => update({ takeover })} />
       <Toggle label={t("Mark action positions automatically")} checked={d.overlay} change={overlay => update({ overlay })} />
-      <details>
-        <summary>{t("Advanced")}</summary>
-        <div className="stack">
-          <label className="field">
-            {t("Maximum steps per task")}
-            <input type="number" min="1" max="200" value={d.maxSteps} onChange={e => update({ maxSteps: e.target.value })} />
-          </label>
-          <Toggle label={t("Parse complete actions while streaming")} checked={d.stream} change={stream => update({ stream })} />
-          <Toggle label={t("Protect the focus of the front window")} checked={d.focus} change={focus => update({ focus })} />
-          {d.focus && <label className="field">
-            {t("Extra protected window keywords")}
-            <input value={d.protectedWindows} placeholder={t("Separate with commas")}
-              onChange={e => update({ protectedWindows: e.target.value })} />
-          </label>}
-          <Toggle label={t("Record actions and screenshots on this computer")} checked={d.record} change={record => update({ record })} />
-          <p>{t("Recording starts with the next task. Turning this off and saving stops the current recording. Saved recordings stay on this computer.")}</p>
-          {d.record && <p>{t("Recordings contain task text, screenshots and actions, and may include sensitive information. Don't share them as they are.")}</p>}
-        </div>
-      </details>
+      <label className="field">
+        {t("Maximum steps per task")}
+        <input type="number" min="1" max="200" value={d.maxSteps} onChange={e => update({ maxSteps: e.target.value })} />
+      </label>
+      <Toggle label={t("Parse complete actions while streaming")} checked={d.stream} change={stream => update({ stream })} />
+      <Toggle label={t("Protect the focus of the front window")} checked={d.focus} change={focus => update({ focus })} />
+      {d.focus && <label className="field">
+        {t("Extra protected window keywords")}
+        <input value={d.protectedWindows} placeholder={t("Separate with commas")}
+          onChange={e => update({ protectedWindows: e.target.value })} />
+      </label>}
+      <Toggle label={t("Record actions and screenshots on this computer")} checked={d.record} change={record => update({ record })} />
+      <p>{t("Recording starts with the next task. Turning this off and saving stops the current recording. Saved recordings stay on this computer.")}</p>
+      {d.record && <p>{t("Recordings contain task text, screenshots and actions, and may include sensitive information. Don't share them as they are.")}</p>}
     </section>
   );
 }
 
 type Notice = { ok: boolean; text: string };
 
-function SettingsEditor({ http, token, initial, protocols }: { http: string; token: string; initial: ClientSettings; protocols: Protocols }) {
+function SettingsEditor({ http, token, initial, protocols, mac }: {
+  http: string; token: string; initial: ClientSettings; protocols: Protocols; mac: boolean;
+}) {
   const [saved, setSaved] = useState(initial);
   const [draft, setDraft] = useState(() => connectionDraft(initial));
-  const previousA = useRef(architectureFor(draft.profile) === "B" ? null : draft.profile);
-  const previousB = useRef(architectureFor(draft.profile) === "B" ? draft.profile : "continuous");
+  const lastCloud = useRef<ConnectionDraft | null>(uiModeOf(draft) === "cloud_a" ? draft : null);
+  const lastLocalA = useRef<ConnectionDraft | null>(uiModeOf(draft) === "local_a" ? draft : null);
+  const lastLocalKind = useRef<"local_b" | "ollama">(
+    uiModeOf(draft) === "local_a" && localAKindOf(draft) === "ollama" ? "ollama" : "local_b",
+  );
+  const [advancedOpen, setAdvancedOpen] = useState(() => hasAdvancedConfig(draft, initial));
   const [busy, setBusy] = useState<"test" | "voice" | "save" | null>(null);
   const [probeResult, setTest] = useState<Notice | null>(null);
   const [gatewayTest, setGatewayTest] = useState<GatewayTestResult | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [dirty, setDirty] = useState(false);
+  const mode = uiModeOf(draft);
   const live = architectureFor(draft.profile) === "B";
   const direct = draft.profile === null;
   const legacy = !live && !direct && draft.profile !== "step" && !isVisualGatewayProfile(draft.profile);
@@ -145,19 +156,84 @@ function SettingsEditor({ http, token, initial, protocols }: { http: string; tok
     setDraft(d => editConnection(d, fields, saved));
   }
 
+  function rememberCurrentMode() {
+    if (mode === "cloud_a") lastCloud.current = draft;
+    else if (mode === "local_a") lastLocalA.current = draft;
+  }
+
+  function chooseMode(nextMode: UiMode) {
+    if (nextMode === mode) return;
+    rememberCurrentMode();
+    if (nextMode === "local_b") lastLocalKind.current = "local_b";
+    else if (nextMode === "local_a") lastLocalKind.current = "ollama";
+    const nextDraft = applyUiMode(draft, nextMode, saved, {
+      ...(lastCloud.current ? { cloud_a: lastCloud.current } : {}),
+      ...(lastLocalA.current ? { local_a: lastLocalA.current } : {}),
+    });
+    clearTest();
+    setDirty(true);
+    setNotice(null);
+    setDraft(nextDraft);
+  }
+
+  function chooseOllama() {
+    rememberCurrentMode();
+    lastLocalKind.current = "ollama";
+    const ollama = API_SERVICES.find(item => item.id === "ollama")!;
+    const changed = changeProfile(draft, null);
+    const voicePatch = draft.voice === "off" || draft.voice === "whisper" || draft.voice === "stream"
+      ? {} : localAsrFields();
+    update({
+      profile: changed.profile,
+      shareControls: changed.shareControls,
+      live: changed.live,
+      provider: ollama.provider,
+      baseUrl: ollama.url,
+      model: ollama.models[0],
+      output: "tools",
+      apiKey: "",
+      tier: "L3",
+      ...voicePatch,
+    });
+  }
+
+  function chooseLocalTab() {
+    if (mode !== "cloud_a") return;
+    if (lastLocalKind.current === "ollama") chooseOllama();
+    else chooseMode("local_b");
+  }
+
   function choose(profile: string | null) {
     if (draft.profile === profile) return;
-    if (!live) previousA.current = draft.profile;
-    else previousB.current = draft.profile;
+    rememberCurrentMode();
     update(changeProfile(draft, profile));
+  }
+
+  function chooseDirectPreset(provider: "codex" | "mock") {
+    rememberCurrentMode();
+    const changed = changeProfile(draft, null);
+    update({
+      profile: changed.profile,
+      shareControls: changed.shareControls,
+      live: changed.live,
+      provider,
+      apiKey: "",
+      baseUrl: "",
+      model: "",
+      output: "tools",
+      codexFast: false,
+      voice: draft.voice === "shared" ? "off" : draft.voice,
+      tier: "L3",
+    });
   }
 
   function reset(s: ClientSettings) {
     setSaved(s);
     const next = connectionDraft(s);
     setDraft(next);
-    if (architectureFor(next.profile) === "A") previousA.current = next.profile;
-    else previousB.current = next.profile;
+    lastCloud.current = uiModeOf(next) === "cloud_a" ? next : null;
+    lastLocalA.current = uiModeOf(next) === "local_a" ? next : null;
+    lastLocalKind.current = uiModeOf(next) === "local_a" && localAKindOf(next) === "ollama" ? "ollama" : "local_b";
     setDirty(false);
     setNotice(null);
     clearTest();
@@ -272,91 +348,135 @@ function SettingsEditor({ http, token, initial, protocols }: { http: string; tok
     }
   }
 
+  const mod = mac ? "⌘" : "Ctrl";
   return (
     <>
       <main className="content">
         <fieldset disabled={!!busy}>
-          <div className="row section-title">
-            <h2>{t("Inference architecture")}</h2>
-            <span>{t("Applies after you save")}</span>
-            <SettingsImport http={http} token={token} saved={saved} dirty={dirty} onApplied={next => {
-              reset(next);
-              setNotice({ ok: true, text: t("Connection backed up and imported. Voice is off.") });
-            }} />
-          </div>
-          <div className="architectures" role="group" aria-label={t("Inference architecture")}>
-            <button type="button" aria-pressed={!live} onClick={() => { if (live) choose(previousA.current); }}>
-              <span className="letter">A</span>
-              <span><strong>{t("Turn-based")}</strong><small>{t("Typed or spoken instructions, one screenshot per step")}</small></span>
-              <i />
-            </button>
-            <button type="button" aria-pressed={live} onClick={() => { if (!live) choose(previousB.current); }}>
-              <span className="letter">B</span>
-              <span><strong>{t("Continuous session")} <em>{t("Experimental")}</em></strong><small>{t("Continuous video · Native voice or transcription")}</small></span>
-              <i />
-            </button>
-          </div>
+          <div className="settings-stack">
+            <section className="card">
+              <div className="row card-head">
+                <h2>{t("AI model")}</h2>
+                {mode === "local_a" && legacy && <span className="badge">{t("Compatible · {profile}", { profile: draft.profile })}</span>}
+                {mode === "local_b" && draft.profile === "native-realtime" && <span className="badge">{t("Realtime compatible")}</span>}
+              </div>
+              <div className="segments" role="group" aria-label={t("Connection mode")}>
+                <button type="button" aria-pressed={mode === "cloud_a"} onClick={() => chooseMode("cloud_a")}>{t("Cloud service (Recommended)")}</button>
+                <button type="button" aria-pressed={mode !== "cloud_a"} onClick={chooseLocalTab}>{t("Run on this computer")}</button>
+              </div>
+              {mode === "cloud_a" ? (
+                <ApiFields {...editor} cloudOnly minimal protocols={protocols} models={api.models} />
+              ) : (
+                <SimpleLocalFields {...editor} mode={mode} onChooseFullDuplex={() => chooseMode("local_b")}
+                  onChooseOllama={chooseOllama} models={api.models} />
+              )}
+              {(!direct || (draft.provider && !["mock", "codex"].includes(draft.provider))) && (
+                <div className="test">
+                  <button type="button" className="btn" onClick={probe}>
+                    {busy === "test" ? t("Checking…") : t("Check connection")}
+                  </button>
+                  {test && <p role="status" className={test.ok ? "ok" : "error"}>{test.text}{!test.ok && <>{" "}<LogLink /></>}</p>}
+                </div>
+              )}
+            </section>
 
-          <div className="columns">
-            <div className="stack">
-              <section>
-                <div className="row"><h3>{live ? t("Session preset") : t("Connection preset")}</h3>
-                  {legacy && <span className="badge">{t("Compatible · {profile}", { profile: draft.profile })}</span>}
-                </div>
-                <div className="segments" role="group" aria-label={t("Connection preset")}>
-                  {CONNECTION_PRESETS.filter(p => p.architecture === (live ? "B" : "A")).map(p =>
-                    <button type="button" key={p.name} aria-pressed={p.profile === draft.profile || (legacy && p.profile === "step")}
-                      onClick={() => choose(p.profile)}>{p.name}</button>)}
-                </div>
-                {direct ? <ApiFields {...editor} protocols={protocols} models={api.models} /> : <GatewayFields {...editor} />}
-                {direct && draft.output === "flash" && saved.openai_json_format === "flash" &&
-                  !saved.openai_tool_calling && !saved.gateway_url && !dirty &&
-                  <FlashDiagnostics http={http} token={token} revision={saved.connection_revision} />}
-                {!direct && !live && !isVisualGatewayProfile(draft.profile) && <details key={draft.profile} open={legacy}>
-                  <summary>{t("Gateway route · {profile}", { profile: draft.profile })}</summary>
-                  <label className="field">
-                    {t("For existing deployments")}
-                    <select value={draft.profile || "auto"} onChange={e => choose(e.target.value)}>
-                      {[...new Set([...routes, draft.profile || "auto"])].map(id =>
-                        <option key={id} value={id}>{id === "step" ? t("step (turn-based)") : id}</option>)}
-                    </select>
-                  </label>
-                  {legacy && <p>{t("Keeps the older transport behavior. Choose Step gateway to switch to the standard A path.")}</p>}
-                </details>}
-                {(!direct || (draft.provider && !["mock", "codex"].includes(draft.provider))) && (
-                  <div className="test">
-                    <button type="button" className="btn" onClick={probe}>
-                      {busy === "test" ? t("Checking…") : direct ? t("Check connection")
-                        : isQwen4Profile(draft.profile) ? t("Test Qwen4 gateway")
-                        : isVisualGatewayProfile(draft.profile) ? t("Test Holo4 gateway") : t("Test gateway")}
-                    </button>
-                    {test ? <p role="status" className={test.ok ? "ok" : "error"}>{test.text}{!test.ok && <>{" "}<LogLink /></>}</p> : direct && <p>{CHECK_HINT}</p>}
+            <section className="card">
+              <div className="row card-head">
+                <h2>{t("Voice")}</h2>
+              </div>
+              <SimpleVoiceToggle {...editor} mode={mode} capabilities={probeCaps} />
+              {mode !== "local_b" && usesLocalAsr(draft, saved) && <LocalAsrPanel plain key={saved.connection_revision}
+                http={http} token={token} saved={saved} onDownload={() => setSpeechTest(null)} />}
+            </section>
+
+            <section className="card">
+              <div className="row card-head">
+                <h2>{t("Permissions")}</h2>
+              </div>
+              <PolicyField {...editor} />
+              <Toggle label={t("Pause immediately when I move the mouse")} checked={draft.takeover} change={takeover => update({ takeover })} />
+            </section>
+
+            <section className="card">
+              <div className="row card-head">
+                <h2>{t("Keyboard shortcuts")}</h2>
+                <span className="muted-tag">{t("Read-only")}</span>
+              </div>
+              <dl className="shortcuts-list">
+                <div><dt>{t("Open or close input box")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>{t("Space")}</kbd></dd></div>
+                <div><dt>{t("Start or stop speaking")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>V</kbd></dd></div>
+                <div><dt>{t("Stop immediately")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>X</kbd></dd></div>
+                <div><dt>{t("Collapse window · Double-press to stop")}</dt><dd><kbd>Esc</kbd></dd></div>
+                <div><dt>{t("Allow or deny a confirmation")}</dt><dd><kbd>Y</kbd><span>/</span><kbd>N</kbd></dd></div>
+              </dl>
+            </section>
+
+            <CompactDestinations {...editor} />
+
+            <details className="advanced-quiet" open={advancedOpen} onToggle={e => setAdvancedOpen(e.currentTarget.open)}>
+              <summary>{t("Advanced settings")}</summary>
+              <div className="stack">
+                <section>
+                  <div className="row">
+                    <h3>{t("Protocol and developer modes")}</h3>
+                    <div className="row-actions">
+                      {window.skydiveShell && <button type="button" className="link" onClick={() => window.skydiveShell?.openInspector()}>{t("Web console ↗")}</button>}
+                      <SettingsImport http={http} token={token} saved={saved} dirty={dirty} onApplied={next => {
+                        reset(next);
+                        setNotice({ ok: true, text: t("Connection backed up and imported. Voice is off.") });
+                      }} />
+                    </div>
                   </div>
-                )}
-              </section>
-              <Qwen4Panel {...editor} probe={gatewayTest} />
-              <Holo4Panel {...editor} probe={gatewayTest} />
-              <section>
-                <h3>{draft.profile === "native-realtime" ? t("Native voice") : t("Input and speech")}</h3>
-                <VoiceFields {...editor} capabilities={probeCaps} />
-                {usesLocalAsr(draft, saved) && <LocalAsrPanel key={saved.connection_revision}
-                  http={http} token={token} saved={saved} onDownload={() => setSpeechTest(null)} />}
-                {(voice === "stream" || voice === "gateway") &&
-                  <div className="test">
-                    <button type="button" className="btn" onClick={probeSpeech}>
-                      {busy === "voice" ? t("Checking…") : t("Test streaming transcription")}
-                    </button>
-                    {speechTest && <p role="status" className={speechTest.ok ? "ok" : "error"}>{speechTest.text}</p>}
-                  </div>}
-              </section>
-            </div>
-            <div className="stack">
-              <Destinations {...editor} />
-              {saved.holo_supported && !(direct && draft.provider === "codex") &&
-                <HoloPanel key={saved.connection_revision} http={http} token={token} dirty={dirty} {...editor} />}
-              <ExecutionFields {...editor} />
-              <div className="key-hint"><kbd>Ctrl/Cmd</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd> {t("Emergency stop")}</div>
-            </div>
+                  <div className="shortcuts" role="group" aria-label={t("Developer presets")}>
+                    {protocols.codex && <button type="button" aria-pressed={direct && draft.provider === "codex"}
+                      onClick={() => chooseDirectPreset("codex")}>{t("Codex CLI · Experimental")}</button>}
+                    {protocols.mock && <button type="button" aria-pressed={direct && draft.provider === "mock"}
+                      onClick={() => chooseDirectPreset("mock")}>{t("Scripted demo")}</button>}
+                    <button type="button" aria-pressed={draft.profile === "step"} onClick={() => choose("step")}>{t("Step gateway")}</button>
+                    <button type="button" aria-pressed={draft.profile === QWEN4_PROFILE} onClick={() => choose(QWEN4_PROFILE)}>{t("Qwen4 gateway")}</button>
+                    <button type="button" aria-pressed={draft.profile === HOLO4_PROFILE} onClick={() => choose(HOLO4_PROFILE)}>{t("Holo4 gateway")}</button>
+                    <button type="button" aria-pressed={draft.profile === "native-realtime"} onClick={() => choose("native-realtime")}>{t("Realtime compatible")}</button>
+                  </div>
+                  {mode === "local_a" && <LocalAFields {...editor} protocols={protocols} models={api.models} />}
+                  {mode === "local_b" && <GatewayFields {...editor} />}
+                  {direct && (["openai", "deepseek"].includes(draft.provider) || saved.l2_base_url) && (
+                    <ApiAdvancedFields {...editor} />
+                  )}
+                  {direct && draft.output === "flash" && saved.openai_json_format === "flash" &&
+                    !saved.openai_tool_calling && !saved.gateway_url && !dirty &&
+                    <FlashDiagnostics http={http} token={token} revision={saved.connection_revision} />}
+                  <Qwen4Panel {...editor} probe={gatewayTest} />
+                  <Holo4Panel {...editor} probe={gatewayTest} />
+                  {!direct && !live && !isVisualGatewayProfile(draft.profile) && <details key={draft.profile} open={legacy}>
+                    <summary>{t("Gateway route · {profile}", { profile: draft.profile })}</summary>
+                    <label className="field">
+                      {t("For existing deployments")}
+                      <select value={draft.profile || "auto"} onChange={e => choose(e.target.value)}>
+                        {[...new Set([...routes, draft.profile || "auto"])].map(id =>
+                          <option key={id} value={id}>{id === "step" ? t("step (turn-based)") : id}</option>)}
+                      </select>
+                    </label>
+                    {legacy && <p>{t("Keeps the older transport behavior. Choose Step gateway to switch to the standard A path.")}</p>}
+                  </details>}
+                </section>
+                <section>
+                  <h3>{t("Voice and speech details")}</h3>
+                  <VoiceFields {...editor} capabilities={probeCaps} />
+                  {(voice === "stream" || voice === "gateway") && (
+                    <div className="test">
+                      <button type="button" className="btn" onClick={probeSpeech}>
+                        {busy === "voice" ? t("Checking…") : t("Test voice")}
+                      </button>
+                      {speechTest && <p role="status" className={speechTest.ok ? "ok" : "error"}>{speechTest.text}</p>}
+                    </div>
+                  )}
+                </section>
+                <Destinations {...editor} compact />
+                {saved.holo_supported && !(direct && draft.provider === "codex") &&
+                  <HoloPanel key={saved.connection_revision} http={http} token={token} dirty={dirty} {...editor} />}
+                <ExecutionFields {...editor} />
+              </div>
+            </details>
           </div>
         </fieldset>
       </main>
@@ -412,7 +532,6 @@ export function SettingsApp() {
       <header>
         <span className="orb"><Orb mood="idle" size={18} /></span><strong>{t("Settings")}</strong>
         {shared && <span title={t("Remote control and screen recording can see the settings in this window")}>{t("Visible when sharing")}</span>}
-        {window.skydiveShell && <button type="button" className="link" onClick={() => window.skydiveShell?.openInspector()}>{t("Web console ↗")}</button>}
         {setLanguage && <label className="language">{t("Language")}
           <select defaultValue={window.skydiveShell?.languageChoice} onChange={event => {
             void setLanguage(event.target.value).then(setRestart);
@@ -427,7 +546,7 @@ export function SettingsApp() {
           <button type="button" title={t("Close Settings")} onClick={() => window.skydiveShell?.closeSettings()}>✕</button>
         </div>}
       </header>
-      {initial ? <SettingsEditor http={initial.http} token={initial.token} initial={initial.settings} protocols={initial.protocols} /> :
+      {initial ? <SettingsEditor http={initial.http} token={initial.token} initial={initial.settings} protocols={initial.protocols} mac={mac} /> :
         <main className="loading">{error ? <>
           <p>{t("Couldn't read the local configuration. Check the local service.")}</p>
           <button className="btn" type="button" onClick={() => { setError(false); setAttempt(n => n + 1); }}>{t("Reload")}</button>

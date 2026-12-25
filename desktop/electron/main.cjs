@@ -915,7 +915,7 @@ function openSettingsWindow() {
 
   const display = screen.getPrimaryDisplay();
   const wa = display.workArea;
-  const width = Math.min(900, Math.max(540, wa.width - 48));
+  const width = Math.min(640, Math.max(520, wa.width - 48));
   const height = Math.min(820, Math.max(500, wa.height - 48));
   const x = Math.round(wa.x + (wa.width - width) / 2);
   const y = Math.round(wa.y + Math.max(24, (wa.height - height) / 2));
@@ -927,7 +927,7 @@ function openSettingsWindow() {
     y,
     width,
     height,
-    minWidth: 540,
+    minWidth: 520,
     minHeight: 500,
     ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : { frame: false }),
     autoHideMenuBar: true,

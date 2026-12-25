@@ -1,8 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ApiFields, CHECK_HINT, Destinations, GatewayFields, LogLink, useApiCheck, type Editor, type Protocols } from "../settings/ConnectionForm";
 import {
-  activeGateway, changeProfile, connectionDraft, draftVoice, editConnection, settingsPatch,
-  type ConnectionDraft,
+  ApiFields, CHECK_HINT, CompactDestinations, LogLink, SimpleLocalFields, SimpleVoiceToggle,
+  useApiCheck, type Editor, type Protocols,
+} from "../settings/ConnectionForm";
+import { LocalAsrPanel } from "../settings/LocalAsrPanel";
+import {
+  activeGateway, API_SERVICES, applyUiMode, changeProfile, connectionDraft, draftVoice, editConnection,
+  initialWelcomeDraft, localAKindOf, localAsrFields, settingsPatch, uiModeOf,
+  type ConnectionDraft, type UiMode,
 } from "../shared/connection";
 import { daemonHeaders } from "../shared/client";
 import { t } from "../shared/i18n";
@@ -71,16 +76,29 @@ function AccessStep({ access, refresh }: { access: DesktopAccess; refresh: () =>
 /** Codex uses its own login and the script needs no service, so neither has an address to check. */
 const checkable = (draft: ConnectionDraft) => draft.profile === null && !["codex", "mock", ""].includes(draft.provider);
 
-function ModelStep({ http, token, editor, protocols, busy, setBusy, api, skipCheck }: {
-  http: string; token: string; editor: Editor; protocols: Protocols; busy: boolean; setBusy: (busy: boolean) => void;
+function ModelStep({ http, token, editor, mode, onChooseMode, onChooseLocalTab, onChooseOllama, protocols, busy, setBusy, api, skipCheck }: {
+  http: string; token: string; editor: Editor; mode: UiMode; onChooseMode: (mode: UiMode) => void;
+  onChooseLocalTab: () => void; onChooseOllama: () => void;
+  protocols: Protocols; busy: boolean; setBusy: (busy: boolean) => void;
   api: ReturnType<typeof useApiCheck>; skipCheck: () => void;
 }) {
   const { draft, saved, update } = editor;
   const direct = draft.profile === null;
+  const voice = draftVoice(draft, saved);
   const [result, setResult] = useState<Notice | null>(null);
   const change = (fields: Partial<ConnectionDraft>) => {
     setResult(null);
     update(fields);
+  };
+  const chooseCloud = () => {
+    setResult(null);
+    api.clear();
+    onChooseMode("cloud_a");
+  };
+  const chooseLocal = () => {
+    setResult(null);
+    api.clear();
+    onChooseLocalTab();
   };
   const probe = async () => {
     setBusy(true);
@@ -89,8 +107,19 @@ function ModelStep({ http, token, editor, protocols, busy, setBusy, api, skipChe
       const gw = activeGateway(draft);
       const res = await send<GatewayTestResult>(`${http}/api/gateway/test`, "POST", {
         gateway_url: gw.url.trim(), gateway_token: gw.token.trim() || undefined,
-        gateway_profile: draft.profile, voice_input: draftVoice(draft, saved),
+        gateway_profile: draft.profile, voice_input: voice,
       }, token);
+      if (draft.profile === "continuous") {
+        if (res.capabilities?.continuous !== "continuous.v1" || !res.capabilities.live_vision ||
+            (voice === "native" && !res.capabilities.incremental_audio)) {
+          setResult({ ok: false, text: t("The gateway didn't confirm continuous video or the selected audio. Check the service version and model.") });
+          return;
+        }
+        setResult({ ok: true, text: voice === "native"
+          ? t("Continuous video and native voice negotiated · {latency_ms} ms. No video or speech was sent.", { latency_ms: res.latency_ms })
+          : t("Continuous video negotiated · {latency_ms} ms. No video or speech was sent.", { latency_ms: res.latency_ms }) });
+        return;
+      }
       const step = !res.modes?.length || res.modes.includes("step");
       setResult(step ? { ok: true, text: t("Gateway connected · {latency_ms} ms. You'll see what the model can do once you run a task.", { latency_ms: res.latency_ms }) }
         : { ok: false, text: t("The gateway is connected but doesn't declare step mode.") });
@@ -103,16 +132,23 @@ function ModelStep({ http, token, editor, protocols, busy, setBusy, api, skipChe
   return (
     <>
       <h1>{t("Connect a model")}</h1>
-      <p className="lead">{t("OpenSkydive needs a model that can see your screen. Choose a service and paste its key.")}</p>
-      <div className="segments" role="group" aria-label={t("Connection type")}>
-        <button type="button" aria-pressed={direct} onClick={() => { if (!direct) change(changeProfile(draft, null)); }}>{t("API or Ollama")}</button>
-        <button type="button" aria-pressed={!direct} onClick={() => { if (direct) change(changeProfile(draft, "step")); }}>{t("OpenSkydive gateway")}</button>
+      <p className="lead">{t("Choose a cloud service and paste your key, or run directly on this computer.")}</p>
+      <div className="segments" role="group" aria-label={t("Connection mode")}>
+        <button type="button" aria-pressed={mode === "cloud_a"} onClick={chooseCloud}>{t("Cloud service (Recommended)")}</button>
+        <button type="button" aria-pressed={mode !== "cloud_a"} onClick={chooseLocal}>{t("Run on this computer")}</button>
       </div>
       <div className="form">
-        {direct ? <ApiFields saved={saved} draft={draft} update={change} protocols={protocols} models={api.models} />
-          : <GatewayFields saved={saved} draft={draft} update={change} />}
+        {mode === "cloud_a" ? (
+          <ApiFields saved={saved} draft={draft} update={change} cloudOnly minimal protocols={protocols} models={api.models} />
+        ) : (
+          <SimpleLocalFields saved={saved} draft={draft} update={change} mode={mode}
+            onChooseFullDuplex={() => { setResult(null); api.clear(); onChooseMode("local_b"); }}
+            onChooseOllama={() => { setResult(null); api.clear(); onChooseOllama(); }}
+            models={api.models} />
+        )}
+        <SimpleVoiceToggle saved={saved} draft={draft} update={change} mode={mode} />
         {!direct && <div className="test">
-          <button type="button" className="btn" disabled={busy} onClick={() => void probe()}>{busy ? t("Checking…") : t("Test connection")}</button>
+          <button type="button" className="btn" disabled={busy} onClick={() => void probe()}>{busy ? t("Checking…") : t("Check connection")}</button>
           {result && <p role="status" className={result.ok ? "ok" : "error"}>{result.text}</p>}
         </div>}
         {checkable(draft) && (!api.notice ? <p>{CHECK_HINT}</p>
@@ -120,13 +156,14 @@ function ModelStep({ http, token, editor, protocols, busy, setBusy, api, skipChe
               {!api.notice.ok && <button type="button" className="link" onClick={skipCheck}>{t("Save without checking")}</button>}{" "}
               {!api.notice.ok && <LogLink />}</p>)}
       </div>
-      <Destinations saved={saved} draft={draft} update={change} />
+      <CompactDestinations saved={saved} draft={draft} update={change} />
     </>
   );
 }
 
-function ReadyStep({ policy, choose, mac }: {
+function ReadyStep({ policy, choose, mac, http, token, saved }: {
   policy: ClientSettings["policy"]; choose: (policy: ClientSettings["policy"]) => void; mac: boolean;
+  http: string; token: string; saved: ClientSettings;
 }) {
   const mod = mac ? "⌘" : "Ctrl";
   return (
@@ -139,6 +176,9 @@ function ReadyStep({ policy, choose, mac }: {
             <span><strong>{name}</strong><small>{detail}</small></span>
           </label>)}
       </div>
+      {saved.local_asr?.enabled && (
+        <LocalAsrPanel key={saved.connection_revision} http={http} token={token} saved={saved} onDownload={() => undefined} />
+      )}
       <dl className="keys">
         <div><dt>{t("Open the input box")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>{t("Space")}</kbd></dd></div>
         <div><dt>{t("Start or stop speaking")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>V</kbd></dd></div>
@@ -160,6 +200,9 @@ export function WelcomeApp() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const main = useRef<HTMLElement | null>(null);
+  const lastCloud = useRef<ConnectionDraft | null>(null);
+  const lastLocalA = useRef<ConnectionDraft | null>(null);
+  const lastLocalKind = useRef<"local_b" | "ollama">("local_b");
 
   const refresh = React.useCallback(() => {
     void shell?.access().then(setAccess).catch(() => undefined);
@@ -178,10 +221,14 @@ export function WelcomeApp() {
           return res.json();
         }));
         if (!live) return;
+        const initial = initialWelcomeDraft(settings);
         setHttp(base);
         setToken(tok);
         setSaved(settings);
-        setDraft(connectionDraft(settings));
+        setDraft(initial);
+        lastCloud.current = uiModeOf(initial) === "cloud_a" ? initial : null;
+        lastLocalA.current = uiModeOf(initial) === "local_a" ? initial : null;
+        lastLocalKind.current = uiModeOf(initial) === "local_a" && localAKindOf(initial) === "ollama" ? "ollama" : "local_b";
         setProtocols(providers);
       } catch {
         if (live) setError(t("Couldn't read the local configuration. Restart OpenSkydive."));
@@ -204,8 +251,12 @@ export function WelcomeApp() {
     try {
       const patch = settingsPatch(editConnection(draft, fields, saved), saved);
       const next = await send<ClientSettings>(`${http}/api/settings`, "PUT", patch, token);
+      const nextDraft = connectionDraft(next);
       setSaved(next);
-      setDraft(connectionDraft(next));
+      setDraft(nextDraft);
+      lastCloud.current = uiModeOf(nextDraft) === "cloud_a" ? nextDraft : null;
+      lastLocalA.current = uiModeOf(nextDraft) === "local_a" ? nextDraft : null;
+      lastLocalKind.current = uiModeOf(nextDraft) === "local_a" && localAKindOf(nextDraft) === "ollama" ? "ollama" : "local_b";
       return true;
     } catch (reason) {
       setError(message(reason));
@@ -235,6 +286,50 @@ export function WelcomeApp() {
     setStep(steps[index + 1]);
   };
 
+  const mode = draft ? uiModeOf(draft) : "cloud_a";
+  const chooseMode = (nextMode: UiMode) => {
+    if (!saved || !draft || nextMode === mode) return;
+    if (mode === "cloud_a") lastCloud.current = draft;
+    else if (mode === "local_a") lastLocalA.current = draft;
+    if (nextMode === "local_b") lastLocalKind.current = "local_b";
+    else if (nextMode === "local_a") lastLocalKind.current = "ollama";
+    setError("");
+    setDraft(applyUiMode(draft, nextMode, saved, {
+      ...(lastCloud.current ? { cloud_a: lastCloud.current } : {}),
+      ...(lastLocalA.current ? { local_a: lastLocalA.current } : {}),
+    }));
+  };
+
+  const chooseOllama = () => {
+    if (!saved || !draft) return;
+    if (mode === "cloud_a") lastCloud.current = draft;
+    else if (mode === "local_a") lastLocalA.current = draft;
+    lastLocalKind.current = "ollama";
+    const ollama = API_SERVICES.find(item => item.id === "ollama")!;
+    const changed = changeProfile(draft, null);
+    const voicePatch = draft.voice === "off" || draft.voice === "whisper" || draft.voice === "stream"
+      ? {} : localAsrFields();
+    setError("");
+    setDraft(editConnection(draft, {
+      profile: changed.profile,
+      shareControls: changed.shareControls,
+      live: changed.live,
+      provider: ollama.provider,
+      baseUrl: ollama.url,
+      model: ollama.models[0],
+      output: "tools",
+      apiKey: "",
+      tier: "L3",
+      ...voicePatch,
+    }, saved));
+  };
+
+  const chooseLocalTab = () => {
+    if (mode !== "cloud_a") return;
+    if (lastLocalKind.current === "ollama") chooseOllama();
+    else chooseMode("local_b");
+  };
+
   const editor = saved && draft && {
     saved, draft,
     update: (fields: Partial<ConnectionDraft>) => {
@@ -256,10 +351,11 @@ export function WelcomeApp() {
             <p className="lead">{t("OpenSkydive looks at your screen, points things out, or clicks and types for you. You can interrupt or stop it at any time.")}</p>
           </div>}
           {step === "access" && access && <AccessStep access={access} refresh={refresh} />}
-          {step === "model" && editor && <ModelStep http={http} token={token} editor={editor} protocols={protocols} busy={busy} setBusy={setBusy}
-            api={api} skipCheck={() => void next(true)} />}
+          {step === "model" && editor && <ModelStep http={http} token={token} editor={editor} mode={mode}
+            onChooseMode={chooseMode} onChooseLocalTab={chooseLocalTab} onChooseOllama={chooseOllama}
+            protocols={protocols} busy={busy} setBusy={setBusy} api={api} skipCheck={() => void next(true)} />}
           {step === "ready" && editor && <ReadyStep policy={editor.draft.policy} choose={policy => editor.update({ policy })}
-            mac={access?.platform === "darwin"} />}
+            mac={access?.platform === "darwin"} http={http} token={token} saved={editor.saved} />}
         </fieldset>
       </main>
       <footer>

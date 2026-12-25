@@ -63,7 +63,7 @@ export const API_SERVICES: ApiService[] = [
     // Tool calls would have to return each model's own reasoning records on the next step.
     output: "normalized" },
   { id: "deepseek", name: "DeepSeek", provider: "deepseek", url: "https://api.deepseek.com/v1",
-    models: ["deepseek-flash"], output: "normalized" },
+    models: ["deepseek-flash"], output: "compact" },
   { id: "qwen", name: t("Qwen · Alibaba Cloud"), provider: "openai", url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     intl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", models: ["qwen3.7-plus"] },
   { id: "ollama", name: "Ollama", provider: "openai", url: "http://127.0.0.1:11434/v1",
@@ -694,6 +694,148 @@ export function changeProfile(draft: ConnectionDraft, profile: string | null): C
     shareControls: profile === draft.profile && draft.shareControls,
     live: useDefault ? { url: profile === "continuous" ? LOCAL_CONTINUOUS : LOCAL_GATEWAY, token: "" } : live,
   };
+}
+
+export type UiMode = "cloud_a" | "local_a" | "local_b";
+export type LocalAKind = "ollama" | "local_http" | "gateway";
+
+export function isLoopbackUrl(url: string): boolean {
+  return /^(?:https?|wss?):\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(url.trim());
+}
+
+export function localAsrFields(): Pick<ConnectionDraft, "voice" | "sttUrl" | "sttKey" | "clearSttKey"> {
+  return { voice: "stream", sttUrl: LOCAL_ASR, sttKey: "", clearSttKey: true };
+}
+
+export function uiModeOf(d: Pick<ConnectionDraft, "profile" | "provider" | "baseUrl">): UiMode {
+  if (architectureFor(d.profile) === "B") return "local_b";
+  if (d.profile !== null) return "local_a";
+  if (serviceOf(d)?.local || (d.provider && !["codex", "mock"].includes(d.provider) && isLoopbackUrl(d.baseUrl))) {
+    return "local_a";
+  }
+  return "cloud_a";
+}
+
+export function localAKindOf(d: Pick<ConnectionDraft, "profile" | "provider" | "baseUrl">): LocalAKind {
+  if (d.profile !== null) return "gateway";
+  if (serviceOf(d)?.id === "ollama") return "ollama";
+  return "local_http";
+}
+
+export function autoVoiceForMode(d: ConnectionDraft, mode: UiMode, _saved: ClientSettings): Partial<ConnectionDraft> {
+  if (mode === "local_b") return { voice: "native" };
+  if (d.voice === "off") return {};
+  if ((d.voice === "whisper" || d.voice === "stream") && d.sttUrl.trim()) return {};
+  if (mode === "local_a" && d.profile !== null && d.voice === "gateway") return {};
+  if (mode === "cloud_a" && supportsSharedStt(d.provider) && serviceOf(d)?.id !== "deepseek" && d.voice === "shared") {
+    return {};
+  }
+  return localAsrFields();
+}
+
+export function applyUiMode(
+  draft: ConnectionDraft,
+  mode: UiMode,
+  saved: ClientSettings,
+  memory?: Partial<Record<"cloud_a" | "local_a", ConnectionDraft>>,
+): ConnectionDraft {
+  if (uiModeOf(draft) === mode) return draft;
+  const savedDraft = connectionDraft(saved);
+  if (mode === "cloud_a") {
+    const base = changeProfile(draft, null);
+    const remembered = memory?.cloud_a;
+    const prior = remembered ?? (!saved.gateway_url && uiModeOf(savedDraft) === "cloud_a" ? savedDraft : undefined);
+    const deepseek = API_SERVICES.find(item => item.id === "deepseek")!;
+    const candidate: ConnectionDraft = prior ? {
+      ...base,
+      provider: prior.provider,
+      baseUrl: prior.baseUrl,
+      model: prior.model,
+      output: prior.output,
+      flashThinking: prior.flashThinking,
+      hdPoints: prior.hdPoints,
+      codexFast: prior.codexFast,
+      apiKey: remembered ? prior.apiKey : "",
+      tier: prior.tier,
+    } : {
+      ...base,
+      provider: deepseek.provider,
+      baseUrl: deepseek.url,
+      model: deepseek.models[0],
+      output: deepseek.output || "compact",
+      apiKey: "",
+      tier: "L3",
+    };
+    return editConnection(candidate, autoVoiceForMode({ ...candidate, voice: draft.voice }, "cloud_a", saved), saved);
+  }
+  if (mode === "local_a") {
+    const remembered = memory?.local_a;
+    const prior = remembered ?? (uiModeOf(savedDraft) === "local_a" ? savedDraft : undefined);
+    const ollama = API_SERVICES.find(item => item.id === "ollama")!;
+    const base = changeProfile(draft, prior ? prior.profile : null);
+    const candidate: ConnectionDraft = prior ? {
+      ...base,
+      provider: prior.provider,
+      baseUrl: prior.baseUrl,
+      model: prior.model,
+      output: prior.output,
+      flashThinking: prior.flashThinking,
+      hdPoints: prior.hdPoints,
+      codexFast: prior.codexFast,
+      apiKey: remembered ? prior.apiKey : "",
+      tier: prior.tier,
+      gateway: prior.gateway,
+      frameWidth: prior.frameWidth,
+    } : {
+      ...base,
+      provider: ollama.provider,
+      baseUrl: ollama.url,
+      model: ollama.models[0],
+      output: "tools",
+      apiKey: "",
+      tier: "L3",
+    };
+    return editConnection(candidate, autoVoiceForMode({ ...candidate, voice: draft.voice }, "local_a", saved), saved);
+  }
+  const next = changeProfile(draft, "continuous");
+  const live = !next.live.token && (!next.live.url.trim() || next.live.url === LOCAL_GATEWAY)
+    ? { url: LOCAL_CONTINUOUS, token: "" }
+    : next.live;
+  return editConnection({ ...next, live, voice: "native" }, {}, saved);
+}
+
+export function initialWelcomeDraft(saved: ClientSettings): ConnectionDraft {
+  const draft = connectionDraft(saved);
+  const fresh = !saved.has_api_key && !saved.gateway_url && (!saved.voice_input || saved.voice_input === "auto")
+    && !saved.stt_base_url;
+  if (!fresh) return draft;
+  const defaultCloud = saved.provider === "openai" && !saved.base_url;
+  const deepseek = API_SERVICES.find(item => item.id === "deepseek")!;
+  return {
+    ...draft,
+    ...(defaultCloud ? {
+      provider: deepseek.provider,
+      baseUrl: deepseek.url,
+      model: deepseek.models[0],
+      output: deepseek.output || "compact",
+      tier: "L3",
+    } : {}),
+    ...localAsrFields(),
+  };
+}
+
+export function hasAdvancedConfig(d: ConnectionDraft, saved: ClientSettings): boolean {
+  if (d.profile === null && ["codex", "mock"].includes(d.provider)) return true;
+  if (d.profile === "native-realtime" || isVisualGatewayProfile(d.profile) || d.profile === "step") return true;
+  if (d.profile !== null && architectureFor(d.profile) === "A") return true;
+  if (d.profile === null && uiModeOf(d) === "local_a" && localAKindOf(d) === "local_http") return true;
+  if (d.output === "flash" || d.hdPoints) return true;
+  if (d.holoEnabled || d.visionOnly || d.shareControls || d.record || Boolean(saved.l2_base_url)) return true;
+  const voice = draftVoice(d, saved);
+  if (d.voice === "whisper" || d.voice === "clip" || d.voice === "shared") return true;
+  if (d.voice === "stream" && !usesLocalAsr(d, saved)) return true;
+  if (d.profile === "continuous" && (voice === "stream" || voice === "gateway")) return true;
+  return false;
 }
 
 export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabilities?: GatewayCapabilities | null): Record<string, unknown> {
