@@ -1,6 +1,6 @@
 {
   "name": "openskydive-desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "OpenSkydive decoupled desktop client shell (HUD + click-through Overlay + AEC3 audio)",
   "main": "electron/main.cjs",
