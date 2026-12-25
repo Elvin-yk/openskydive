@@ -3,6 +3,7 @@ import { HoloPanel } from "./HoloPanel";
 import { LocalAsrPanel } from "./LocalAsrPanel";
 import { FlashDiagnostics } from "./FlashDiagnostics";
 import { SettingsImport } from "./SettingsImport";
+import { daemonHeaders } from "../shared/client";
 import {
   activeGateway, architectureFor, canShareControls, catalogNotice, changeProfile, CONNECTION_PRESETS, connectionDraft,
   draftVoice, editConnection, localAsrError, settingsPatch, speechEndpoint, usesLocalAsr, type ConnectionDraft,
@@ -35,11 +36,6 @@ function WindowsControls({ saved, draft: d, update }: Editor) {
       (d.profile === "continuous" ? <p>持续推流通过鼠标单击。通过控件执行单击需选择按轮推理。</p>
       : d.policy === "guide" ? <p>只读指导仅标注位置。要配置控件单击，请先选择允许操作的执行策略。</p>
       : <>
-        <Toggle label="允许通过 Windows 控件执行已核验的单击" checked={d.nativeControls}
-          change={nativeControls => update({ nativeControls })} />
-        <p>支持按钮、复选框和可选项。关闭时仍会校准鼠标位置。原生操作结果不确定时停止。</p>
-        {d.nativeControls && <p>传统 Windows 列表或来源不明的列表项会使用鼠标单击，并核对目标。</p>}
-        {d.nativeControls && d.localFast && <p>启用 L0 后，可在本机按准确名称选中一项或勾选、取消勾选。找不到唯一目标会停止。</p>}
         <p>单次输入时会检查编辑器焦点。支持的控件可在本机核对新插入的文字。关闭控件辅助可停用此读取。</p>
       </>)}
   </>;
@@ -75,14 +71,6 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
         <p>{d.policy === "off"
           ? "单独说「打开浏览器」可走 L0。指定任务栏图标或要求继续搜索时交给模型。安全防护已关闭，快捷指令不再经过安全确认。"
           : "单独说「打开浏览器」可走 L0。指定任务栏图标或要求继续搜索时交给模型。快捷指令同样经过安全检查。"}</p>
-        {d.localFast && d.policy !== "guide" && typeof saved.local_macros === "boolean" && <>
-          <Toggle label="本地组合操作 · 编辑器输入与编辑" checked={d.localMacros}
-            change={localMacros => update({ localMacros })} />
-          {architectureFor(d.profile) === "A" && saved.windows_uia &&
-            <p>开启控件辅助、焦点保护和鼠标接管后，可在当前记事本光标处输入、追加到末尾或替换全文。
-              先核对听写正文，语音替换全文还需单独确认。
-              删除或重复唯一匹配的文字，需逐次确认后才在本机读回短文档。</p>}
-        </>}
       </>}
       {d.profile === "continuous" && <>
         <Toggle label="推理时附带上一步画面" checked={d.previousFrame} change={previousFrame => update({ previousFrame })} />
@@ -98,10 +86,6 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
             <input type="number" min="1" max="200" value={d.maxSteps} onChange={e => update({ maxSteps: e.target.value })} />
           </label>
           <Toggle label="流式解析完整动作" checked={d.stream} change={stream => update({ stream })} />
-          {(d.profile !== null || d.provider !== "codex") && <>
-            <Toggle label="允许额外的模型安全复核" checked={d.monitor} change={monitor => update({ monitor })} />
-            {d.monitor && <p>仅在配置了可用的复核模型时发送任务和动作摘要。本地规则始终生效。</p>}
-          </>}
           <Toggle label="保护前台窗口焦点" checked={d.focus} change={focus => update({ focus })} />
           {d.focus && <label className="field">
             额外保护窗口关键词
@@ -119,7 +103,7 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
 
 type Notice = { ok: boolean; text: string };
 
-function SettingsEditor({ http, initial, protocols }: { http: string; initial: ClientSettings; protocols: Protocols }) {
+function SettingsEditor({ http, token, initial, protocols }: { http: string; token: string; initial: ClientSettings; protocols: Protocols }) {
   const [saved, setSaved] = useState(initial);
   const [draft, setDraft] = useState(() => connectionDraft(initial));
   const previousA = useRef(architectureFor(draft.profile) === "B" ? null : draft.profile);
@@ -190,7 +174,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
         ? speechEndpoint(draft, saved)
         : { gateway_url: gw.url.trim(), gateway_token: gw.token.trim() || undefined };
       const res = await fetch(`${http}/api/audio/stream/test`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: daemonHeaders(token, { "Content-Type": "application/json" }),
         body: JSON.stringify({ voice_input: voice, ...destination }),
       });
       const result = await res.json();
@@ -221,7 +205,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
         : { gateway_url: gw.url.trim(), gateway_token: gw.token.trim() || undefined,
             gateway_profile: draft.profile, voice_input: voice };
       const res = await fetch(`${http}/api/${direct ? "provider" : "gateway"}/test`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+        method: "POST", headers: daemonHeaders(token, { "Content-Type": "application/json" }), body: JSON.stringify(body),
       });
       const result = await res.json() as ProviderTestResult | GatewayTestResult;
       if (!res.ok || !result.ok) throw new Error(result.error || "服务不可用，请检查地址和密钥。");
@@ -256,7 +240,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
     try {
       const patch = settingsPatch(draft, saved);
       const res = await fetch(`${http}/api/settings`, {
-        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch),
+        method: "PUT", headers: daemonHeaders(token, { "Content-Type": "application/json" }), body: JSON.stringify(patch),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "保存失败。");
@@ -276,7 +260,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
           <div className="row section-title">
             <h2>推理架构</h2>
             <span>切换后保存生效</span>
-            <SettingsImport http={http} saved={saved} dirty={dirty} onApplied={next => {
+            <SettingsImport http={http} token={token} saved={saved} dirty={dirty} onApplied={next => {
               reset(next);
               setNotice({ ok: true, text: "已备份并导入连接。语音已关闭。" });
             }} />
@@ -308,7 +292,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
                 {direct ? <ApiFields {...editor} protocols={protocols} models={catalog?.models || []} /> : <GatewayFields {...editor} />}
                 {direct && draft.output === "flash" && saved.openai_json_format === "flash" &&
                   !saved.openai_tool_calling && !saved.gateway_url && !dirty &&
-                  <FlashDiagnostics http={http} revision={saved.connection_revision} />}
+                  <FlashDiagnostics http={http} token={token} revision={saved.connection_revision} />}
                 {!direct && !live && <details key={draft.profile} open={legacy}>
                   <summary>网关路由 · {draft.profile}</summary>
                   <label className="field">
@@ -333,7 +317,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
                 <h3>{draft.profile === "native-realtime" ? "原生语音" : "输入与播报"}</h3>
                 <VoiceFields {...editor} />
                 {usesLocalAsr(draft, saved) && <LocalAsrPanel key={saved.connection_revision}
-                  http={http} saved={saved} onDownload={() => setSpeechTest(null)} />}
+                  http={http} token={token} saved={saved} onDownload={() => setSpeechTest(null)} />}
                 {(voice === "stream" || voice === "gateway") &&
                   <div className="test">
                     <button type="button" className="btn" onClick={probeSpeech}>
@@ -346,7 +330,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
             <div className="stack">
               <Destinations {...editor} />
               {saved.holo_supported && !(direct && draft.provider === "codex") &&
-                <HoloPanel key={saved.connection_revision} http={http} dirty={dirty} {...editor} />}
+                <HoloPanel key={saved.connection_revision} http={http} token={token} dirty={dirty} {...editor} />}
               <ExecutionFields {...editor} />
               <div className="key-hint"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>X</kbd> 紧急停止</div>
             </div>
@@ -368,7 +352,7 @@ function SettingsEditor({ http, initial, protocols }: { http: string; initial: C
 
 export function SettingsApp() {
   const [shared, setShared] = useState(false);
-  const [initial, setInitial] = useState<{ http: string; settings: ClientSettings; protocols: Protocols } | null>(null);
+  const [initial, setInitial] = useState<{ http: string; token: string; settings: ClientSettings; protocols: Protocols } | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -379,12 +363,13 @@ export function SettingsApp() {
         const cfg = await window.skydiveShell?.getConfig();
         if (!signal.aborted) setShared(Boolean(cfg?.shareSettings));
         const http = (cfg?.daemonHttp || DEFAULT_HTTP).replace(/\/$/, "");
+        const token = cfg?.daemonToken || "";
         const [settings, protocols] = await Promise.all(["settings", "providers"].map(async resource => {
-          const res = await fetch(`${http}/api/${resource}`, { signal });
+          const res = await fetch(`${http}/api/${resource}`, { signal, headers: daemonHeaders(token) });
           if (!res.ok) throw new Error(res.statusText);
           return res.json();
         }));
-        if (!signal.aborted) setInitial({ http, settings, protocols });
+        if (!signal.aborted) setInitial({ http, token, settings, protocols });
       } catch {
         if (!signal.aborted) setError(true);
       }
@@ -404,7 +389,7 @@ export function SettingsApp() {
           <button type="button" title="关闭设置窗口" onClick={() => window.skydiveShell?.closeSettings()}>✕</button>
         </div>
       </header>
-      {initial ? <SettingsEditor http={initial.http} initial={initial.settings} protocols={initial.protocols} /> :
+      {initial ? <SettingsEditor http={initial.http} token={initial.token} initial={initial.settings} protocols={initial.protocols} /> :
         <main className="loading">{error ? <>
           <p>无法读取本机配置。请检查客户端服务。</p>
           <button className="btn" type="button" onClick={() => { setError(false); setAttempt(n => n + 1); }}>重新加载</button>

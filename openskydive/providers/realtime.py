@@ -35,7 +35,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import time
 from abc import ABC, abstractmethod
 from typing import Any, AsyncIterator
 from urllib.parse import quote
@@ -278,10 +277,6 @@ class GeminiLiveSession(RealtimeSession):
             {"clientContent": {"turns": [{"role": "user", "parts": [{"text": text}]}], "turnComplete": True}}
         )
 
-    async def send_audio_activity(self, active: bool) -> None:
-        """Explicitly open/close an audio turn when server VAD is disabled."""
-        await self._send_json({"realtimeInput": {"audioStreamEnd": True} if not active else {"activityStart": {}}})
-
     @staticmethod
     def parse_server_message(data: dict[str, Any]) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -349,7 +344,7 @@ class OpenAIRealtimeSession(RealtimeSession):
     def _url(self) -> str:
         if self.url:
             return self.url
-        return f"{self.DEFAULT_URL}?model={self.model}"
+        return f"{self.DEFAULT_URL}?model={quote(self.model, safe='')}"
 
     def session_update_message(self) -> dict[str, Any]:
         session: dict[str, Any] = {
@@ -390,18 +385,6 @@ class OpenAIRealtimeSession(RealtimeSession):
         if create_response:
             await self._send_json({"type": "response.create"})
 
-    async def send_frame_data_url(self, data_url: str) -> None:
-        await self._send_json(
-            {
-                "type": "conversation.item.create",
-                "item": {
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_image", "image_url": data_url}],
-                },
-            }
-        )
-
     @staticmethod
     def parse_server_message(data: dict[str, Any]) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -433,7 +416,3 @@ class OpenAIRealtimeSession(RealtimeSession):
         elif t in ("response.function_call_arguments.delta", "response.output_item.added"):
             events.append({"type": "tool_call_delta", "data": data})
         return events
-
-
-def run_stub_clock() -> float:
-    return time.time()

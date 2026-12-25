@@ -281,13 +281,6 @@ def ordered_arrows(text: str) -> tuple[tuple[str, ...], bool]:
     return (), False
 
 
-_OPEN_AND_TYPE_EN_RE = re.compile(
-    r"^(?:open|launch)\s+(?:my\s+|the\s+)?([a-z0-9_.\s-]{1,40}?)\s+(?:and|then)\s+(?:type|write|enter)\s+(.{1,500})$",
-    re.I,
-)
-_OPEN_AND_TYPE_ZH_RE = re.compile(
-    r"^(?:打开|启动|点开)\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40}?)\s*(?:[,，]\s*|\s*并\s*|\s*然后\s*)(?:输入|写下|键入)\s*(.{1,500})$"
-)
 _FOLLOW_UP = re.compile(
     r"[,，;；\n]|然后|再|之后|接着|并|按下|回车|分别|多次|两次|每个|重复|"
     r"\b(and|then|before|after|into|twice|times|repeat|each|every|press|click)\b", re.I,
@@ -328,36 +321,6 @@ def single_argument(text: str) -> str:
         close = "”" if value[0] == "“" else value[0]
         return value[1:-1] if value.find(close, 1) == len(value) - 1 else ""
     return "" if _FOLLOW_UP.search(value) else value
-
-
-def new_document_entry(text: str) -> tuple[str, str]:
-    """Only an explicit named new document, optionally followed by one literal."""
-    match = _NEW_DOCUMENT.fullmatch(text.strip())
-    if not match:
-        return "", ""
-    editor = editor_name(match[1] or match[3])
-    raw = match[2] or match[4]
-    literal = single_argument(raw) if raw else ""
-    return (editor, literal) if editor and (not raw or literal) else ("", "")
-
-
-def editor_entry(text: str, *, taskbar: bool = False) -> tuple[str, str]:
-    """Recognize a named destination without granting access or selecting L0."""
-    match = (_TASKBAR_ENTRY if taskbar else _EDITOR_ENTRY).fullmatch(text.strip())
-    if match:
-        if taskbar:
-            label = re.sub(r"\s+(?:icon|button)$", "", match[1] or match[3] or match[4], flags=re.I)
-            raw = match[2] or match[5]
-            if raw is None:
-                return editor_name(label), ""
-        else:
-            label, raw = match[1] or match[2] or match[3], match[4]
-        editor = editor_name(label)
-        if editor:
-            literal = single_argument(raw)
-            if literal:
-                return editor, literal
-    return "", ""
 
 
 def _normalize_phrase(raw: str) -> str:
@@ -428,13 +391,14 @@ class LocalCommandRouter:
         m_type = _LITERAL_TYPE_RE.match(stripped)
         if m_type:
             literal = m_type.group(1)
-            if not single_argument(literal) or (not literal.startswith(('"', "'", "“")) and _TYPE_DESTINATION.search(literal)):
+            unquoted = single_argument(literal)
+            if not unquoted or (not literal.startswith(('"', "'", "“")) and _TYPE_DESTINATION.search(literal)):
                 return None
             return [
                 ParsedPlan(
                     thought="L0 local command: literal type",
                     message="",
-                    action=Action(type="type", text=literal),
+                    action=Action(type="type", text=unquoted),
                 ),
                 ParsedPlan(action=Action(type="done", text="Typed requested text.")),
             ]
@@ -487,10 +451,10 @@ class LocalCommandRouter:
         if m_zh:
             direction = 1 if m_zh.group(1) == "下" else -1
             magnitude = 5
-            if "一点" in phrase:
-                magnitude = 3
-            elif "多" in phrase:
+            if "多" in phrase:
                 magnitude = 8
+            elif "一点" in phrase:
+                magnitude = 3
             else:
                 digits = re.search(r"\d{1,4}", phrase)
                 if digits:

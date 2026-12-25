@@ -1,4 +1,5 @@
 import React, { useRef, useState } from "react";
+import { daemonHeaders } from "../shared/client";
 import type { ClientSettings } from "../shared/types";
 import { voiceLabels } from "./ConnectionForm";
 
@@ -63,8 +64,8 @@ function DestinationCard({ title, route, saved }: { title: string; route: Destin
   </article>;
 }
 
-export function SettingsImport({ http, saved, dirty, onApplied }: {
-  http: string; saved: ClientSettings; dirty: boolean; onApplied: (next: ClientSettings) => void;
+export function SettingsImport({ http, token = "", saved, dirty, onApplied }: {
+  http: string; token?: string; saved: ClientSettings; dirty: boolean; onApplied: (next: ClientSettings) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const file = useRef<HTMLInputElement>(null);
@@ -81,7 +82,7 @@ export function SettingsImport({ http, saved, dirty, onApplied }: {
     try {
       const body = selected ? { route: await readRoute(selected) } : { approve: preview!.token };
       const response = await fetch(http + "/api/settings/import", {
-        method: "POST", headers: { "Content-Type": "application/json" }, redirect: "error",
+        method: "POST", headers: daemonHeaders(token, { "Content-Type": "application/json" }), redirect: "error",
         body: JSON.stringify({ ...body, connection_revision: saved.connection_revision }),
       });
       if (response.status === 409) throw new Error("请停止任务和语音，重新打开设置并再次预览。");

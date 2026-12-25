@@ -439,6 +439,10 @@ class GatewayClient:
                     raise GatewayConnectionError("Gateway did not negotiate continuous media")
                 return ev
             if etype == "error":
+                ev_req_id = ev.get("request_id")
+                ev_sid = ev.get("session_id")
+                if (ev_req_id is not None and ev_req_id != req_id) or (ev_sid and ev_req_id is None):
+                    continue
                 err = ev.get("error") or {}
                 raise ProtocolError(
                     str(err.get("code") or "internal"),
@@ -612,16 +616,21 @@ class GatewayClient:
     async def send_audio(self, pcm16: bytes) -> None:
         expected_ws, expected_id = self._ws, self.session_id
         if self.session_capabilities.get("continuous"):
-            if (not self._audio_started or not pcm16 or len(pcm16) % 2 or len(pcm16) > 32000
-                    or self._samples + len(pcm16) // 2 > MAX_SPEECH_SAMPLES or self.media_error):
-                self.media_error = self.media_error or "Incomplete, out-of-order or excessive speech"
-                raise GatewayConnectionError(self.media_error)
-            await self._send_json({"type": "media.append", "session_id": self.session_id,
-                                   "utterance": self._utterance, "offset": self._samples,
-                                   "pcm": base64.b64encode(pcm16).decode("ascii")})
-            self._require_binding(expected_ws, expected_id)
-            self._samples += len(pcm16) // 2
-            self._has_signal = self._has_signal or any(pcm16)
+            async with self._send_lock:
+                self._require_binding(expected_ws, expected_id)
+                if (not self._audio_started or not pcm16 or len(pcm16) % 2 or len(pcm16) > 32000
+                        or self._samples + len(pcm16) // 2 > MAX_SPEECH_SAMPLES or self.media_error):
+                    self.media_error = self.media_error or "Incomplete, out-of-order or excessive speech"
+                    raise GatewayConnectionError(self.media_error)
+                ws = self._ws
+                if ws is None or ws.closed or not self.connected:
+                    raise GatewayConnectionError("Gateway WebSocket is not connected")
+                msg = {"type": "media.append", "session_id": self.session_id,
+                       "utterance": self._utterance, "offset": self._samples,
+                       "pcm": base64.b64encode(pcm16).decode("ascii")}
+                await ws.send_str(json.dumps(msg, ensure_ascii=False))
+                self._samples += len(pcm16) // 2
+                self._has_signal = self._has_signal or any(pcm16)
             return
         if not self.session_id or not pcm16 or len(pcm16) % 2 != 0:
             return
@@ -640,13 +649,15 @@ class GatewayClient:
 
     async def end_audio(self) -> None:
         if self.session_capabilities.get("continuous"):
-            if not self._audio_started:
-                raise GatewayConnectionError("No active speech")
-            self._audio_started = False
-            if not self._has_signal:
-                self.media_error = "The microphone input was silent. Check the microphone and try again."
-                raise GatewayConnectionError(self.media_error)
-            await self.media_control("media.end", utterance=self._utterance, offset=self._samples)
+            async with self._send_lock:
+                if not self._audio_started:
+                    raise GatewayConnectionError("No active speech")
+                self._audio_started = False
+                if not self._has_signal:
+                    self.media_error = "The microphone input was silent. Check the microphone and try again."
+                    raise GatewayConnectionError(self.media_error)
+                utterance, offset = self._utterance, self._samples
+            await self.media_control("media.end", utterance=utterance, offset=offset)
             return
         expected_ws, expected_id = self._ws, self.session_id
         async with self._send_lock:

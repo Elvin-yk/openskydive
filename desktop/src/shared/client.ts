@@ -164,10 +164,18 @@ function controlFailure(code: string, cause: unknown): string {
   }
 }
 
+export function daemonHeaders(token?: string, extra?: Record<string, string>): Record<string, string> {
+  return {
+    ...(extra || {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
 export class DaemonClient {
   private ws: WebSocket | null = null;
   private wsUrl: string;
   private httpUrl: string;
+  private token: string;
   private handlers: DaemonClientHandlers;
   private reconnectTimer: number | null = null;
   private destroyed = false;
@@ -175,9 +183,10 @@ export class DaemonClient {
   private revision?: number;
   private wantFrames = false;
 
-  constructor(httpUrl: string, wsUrl: string, handlers: DaemonClientHandlers) {
+  constructor(httpUrl: string, wsUrl: string, handlers: DaemonClientHandlers, token = "") {
     this.httpUrl = httpUrl.replace(/\/$/, "");
     this.wsUrl = wsUrl;
+    this.token = token;
     this.handlers = handlers;
   }
 
@@ -265,6 +274,7 @@ export class DaemonClient {
   openStreamingAudio(handlers: StreamingAudioHandlers, revision?: number): StreamingAudioHandle {
     const audioWsUrl = new URL(this.wsUrl.replace(/\/ws(\?.*)?$/, "/ws/audio$1"));
     if (revision !== undefined) audioWsUrl.searchParams.set("revision", String(revision));
+    if (this.token) audioWsUrl.searchParams.set("token", this.token);
     const ws = new WebSocket(audioWsUrl);
     ws.binaryType = "arraybuffer";
     let settled = false;
@@ -403,7 +413,7 @@ export class DaemonClient {
   async updateSettings(patch: Record<string, unknown>): Promise<ClientSettings> {
     const res = await fetch(`${this.httpUrl}/api/settings`, {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers: daemonHeaders(this.token, { "Content-Type": "application/json" }),
       body: JSON.stringify(patch),
     });
     if (!res.ok) {
@@ -416,7 +426,7 @@ export class DaemonClient {
   async testProviderConnection(params: { base_url?: string; api_key?: string }): Promise<ProviderTestResult> {
     const res = await fetch(`${this.httpUrl}/api/provider/test`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: daemonHeaders(this.token, { "Content-Type": "application/json" }),
       body: JSON.stringify(params),
     });
     const data = (await res.json().catch(() => ({ ok: false, status: res.status, latency_ms: 0, models: [], error: res.statusText }))) as ProviderTestResult;
@@ -435,7 +445,7 @@ export class DaemonClient {
     const res = await fetch(`${this.httpUrl}/api/audio/transcribe${suffix}`, {
       method: "POST",
       redirect: "error",
-      headers: { "Content-Type": wavBlob.type || "audio/wav" },
+      headers: daemonHeaders(this.token, { "Content-Type": wavBlob.type || "audio/wav" }),
       body: wavBlob,
       signal: opts?.signal,
     });
@@ -449,7 +459,11 @@ export class DaemonClient {
 
   async startVoiceClip(wav: Blob, revision: number, signal?: AbortSignal): Promise<void> {
     const res = await fetch(`${this.httpUrl}/api/session/start?revision=${revision}`, {
-      method: "POST", redirect: "error", headers: { "Content-Type": "audio/wav" }, body: wav, signal,
+      method: "POST",
+      redirect: "error",
+      headers: daemonHeaders(this.token, { "Content-Type": "audio/wav" }),
+      body: wav,
+      signal,
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -458,7 +472,9 @@ export class DaemonClient {
   }
 
   async fetchSettings(): Promise<ClientSettings> {
-    const res = await fetch(`${this.httpUrl}/api/settings`);
+    const res = await fetch(`${this.httpUrl}/api/settings`, {
+      headers: daemonHeaders(this.token),
+    });
     if (!res.ok) {
       throw new Error(`Failed to fetch settings (HTTP ${res.status})`);
     }
@@ -479,6 +495,7 @@ export class DaemonClient {
     // Opt out before the server queues a potentially large first screenshot.
     const url = new URL(this.wsUrl);
     if (!this.wantFrames) url.searchParams.set("frames", "0");
+    if (this.token) url.searchParams.set("token", this.token);
     const ws = new WebSocket(url);
     this.ws = ws;
 

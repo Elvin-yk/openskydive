@@ -8,7 +8,6 @@ from ..config import default_home
 
 
 _CONFIG = re.compile(r"(?:^|/)\.openskydive/config\.json(?=$|[\s*•])")
-_UNTITLED = re.compile(r"^(?:untitled|未命名|无标题)(?:[- ]\d+)?(?:\s+[-–—]\s+|$)", re.I)
 _PRIVATE_UI = re.compile(
     r"^openskydive\s*(?:[-–—:]\s*)?(?:settings|设置|(?:real-time computer-use )?console|desktop control)(?:$|\s+[-–—|])",
     re.I,
@@ -44,8 +43,3 @@ def capture_block_reason(title: str, owned: bool | None, keywords: str, *, local
     if not local_read_only and (owned or name.strip() in {"openskydive hud", "openskydive overlay"}):
         return "client_window"
     return ""
-
-
-def untitled_document(title: str) -> bool:
-    """A caption is a transition signal, never proof of document contents."""
-    return bool(_UNTITLED.match(title.strip()) and not client_settings_visible(title))

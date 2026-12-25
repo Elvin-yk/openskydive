@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { daemonHeaders } from "../shared/client";
 
 type Turn = {
   step: number; turn_ms: number; view: string; model_frame?: [number, number]; reported_model?: string;
@@ -37,7 +38,7 @@ function timing(t: Turn) {
 }
 
 /** Read only when opened. The daemon retains the last eight summaries for this task. */
-export function FlashDiagnostics({ http, revision }: { http: string; revision?: number }) {
+export function FlashDiagnostics({ http, token = "", revision }: { http: string; token?: string; revision?: number }) {
   const [open, setOpen] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [error, setError] = useState("");
@@ -49,7 +50,11 @@ export function FlashDiagnostics({ http, revision }: { http: string; revision?: 
     window.addEventListener("focus", reload);
     async function load() {
       try {
-        const res = await fetch(http + "/api/status", { signal: controller.signal, cache: "no-store" });
+        const res = await fetch(http + "/api/status", {
+          signal: controller.signal,
+          cache: "no-store",
+          headers: daemonHeaders(token),
+        });
         if (!res.ok) throw new Error();
         const data = await res.json();
         if (controller.signal.aborted) return;
@@ -61,7 +66,7 @@ export function FlashDiagnostics({ http, revision }: { http: string; revision?: 
     }
     void load();
     return () => { controller.abort(); window.removeEventListener("focus", reload); };
-  }, [http, revision, open, refresh]);
+  }, [http, token, revision, open, refresh]);
 
   return (
     <details onToggle={e => setOpen(e.currentTarget.open)}>

@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import math
+import os
 import sys
 import tempfile
 import threading
@@ -198,6 +199,11 @@ class _TLiveRuntime:
             task_text = "Continue the task from the screenshot."
         w, h = int(screen_size[0]), int(screen_size[1])
         with tempfile.TemporaryDirectory(prefix="tlive_turn_") as td:
+            if os.name != "nt":
+                try:
+                    os.chmod(td, 0o700)
+                except OSError:
+                    pass
             image_path = Path(td) / "obs.jpg"
             image_path.write_bytes(frame_bytes)
             record: dict[str, Any] = {
@@ -283,9 +289,13 @@ class _TLiveOmniSession(AdapterSession):
 
         worker_task = asyncio.create_task(asyncio.to_thread(_worker))
         result: dict[str, Any] | None = None
+        cancelled = False
         try:
             while True:
                 kind, payload = await queue.get()
+                if cancel_ev.is_set():
+                    cancelled = True
+                    raise asyncio.CancelledError()
                 if kind == "error":
                     yield AdapterEvent(
                         "error",
@@ -299,14 +309,17 @@ class _TLiveOmniSession(AdapterSession):
                 if kind == "done":
                     result = payload
                     break
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
             cancel_ev.set()
-            try:
-                await worker_task
-            except Exception:  # noqa: BLE001
-                pass
-            finally:
-                self._active_cancels.pop(req.turn_id, None)
+            if not cancelled:
+                try:
+                    await worker_task
+                except Exception:  # noqa: BLE001
+                    pass
+            self._active_cancels.pop(req.turn_id, None)
 
         assert result is not None
         raw_text = str(result.get("text") or "")

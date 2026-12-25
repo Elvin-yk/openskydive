@@ -2,6 +2,7 @@
 
 const path = require("node:path");
 const fs = require("node:fs");
+const crypto = require("node:crypto");
 const http = require("node:http");
 const zlib = require("node:zlib");
 const { spawn, execFile, execFileSync } = require("node:child_process");
@@ -76,6 +77,7 @@ let overlayHideTimer = null;
 let overlayHasSnapshot = false;
 let tray = null;
 let daemonProc = null;
+let daemonToken = "";
 let staticServer = null;
 let uiBaseUrl = "";
 let isQuitting = false;
@@ -365,7 +367,14 @@ async function ensureDaemonRunning() {
     args.push("--provider", EMBEDDED_PROVIDER);
   }
 
-  const childEnv = { ...process.env, PYTHONUTF8: "1", OPENSKYDIVE_SHELL_PID: String(process.pid) };
+  daemonToken = crypto.randomBytes(32).toString("hex");
+  const childEnv = {
+    ...process.env,
+    PYTHONUTF8: "1",
+    OPENSKYDIVE_SHELL_PID: String(process.pid),
+    OPENSKYDIVE_DAEMON_TOKEN: daemonToken,
+    ...(uiBaseUrl ? { OPENSKYDIVE_ALLOWED_ORIGINS: uiBaseUrl } : {}),
+  };
   if (RUN_MODE === "demo") {
     delete childEnv.OPENSKYDIVE_GATEWAY_URL;
     delete childEnv.OPENSKYDIVE_GATEWAY_TOKEN;
@@ -412,10 +421,21 @@ async function ensureDaemonRunning() {
 function hardenWebContents(win, allowedOrigin) {
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (ev, url) => {
-    if (new URL(url).origin !== new URL(allowedOrigin).origin) {
+    try {
+      if (new URL(url).origin !== new URL(allowedOrigin).origin) {
+        ev.preventDefault();
+      }
+    } catch (_) {
       ev.preventDefault();
     }
   });
+}
+
+function setOverlayBounds(win, bounds) {
+  const canToggle = typeof win.setResizable === "function";
+  if (canToggle) win.setResizable(true);
+  win.setBounds(bounds, false);
+  if (canToggle) win.setResizable(false);
 }
 
 // ------------------------------------------------------------------ Overlay Window
@@ -459,7 +479,7 @@ function createOverlayWindow(baseUrl) {
   overlayWin.setIgnoreMouseEvents(true, { forward: true });
   // Annotations are mapped to the full display, including the Windows taskbar.
   overlayWin.setAlwaysOnTop(true, process.platform === "win32" ? "screen-saver" : "floating");
-  if (process.platform === "win32") overlayWin.setBounds(display.bounds, false);
+  if (process.platform === "win32") setOverlayBounds(overlayWin, display.bounds);
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   if (process.env.OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE !== "1") {
     try {
@@ -488,7 +508,7 @@ function showOverlayWindow() {
   if (!overlayWin.isVisible()) {
     overlayWin.showInactive();
     if (process.platform === "win32") {
-      overlayWin.setBounds(screen.getPrimaryDisplay().bounds, false);
+      setOverlayBounds(overlayWin, screen.getPrimaryDisplay().bounds);
     }
   }
 }
@@ -508,7 +528,7 @@ function clearOverlayHideTimer() {
 
 function scheduleOverlayHide(delayMs) {
   clearOverlayHideTimer();
-  const delay = Number.isFinite(delayMs) ? Math.max(1, Math.round(delayMs)) : 0;
+  const delay = Number.isFinite(delayMs) ? Math.min(2_147_483_647, Math.max(1, Math.round(delayMs))) : 0;
   if (delay <= 0) return;
   overlayHideTimer = setTimeout(() => {
     overlayHideTimer = null;
@@ -870,7 +890,7 @@ function buildTrayMenu() {
     },
     {
       label: "Web 调试台",
-      click: () => shell.openExternal(DAEMON_HTTP),
+      click: () => shell.openExternal(daemonToken ? `${DAEMON_HTTP}/#token=${daemonToken}` : DAEMON_HTTP),
     },
     { type: "separator" },
     {
@@ -926,6 +946,7 @@ function setupIpc() {
   ipcMain.handle("skydive:config", () => ({
     daemonHttp: DAEMON_HTTP,
     daemonWs: DAEMON_WS,
+    ...(daemonToken ? { daemonToken } : {}),
     runMode: RUN_MODE,
     shareHud: SHARE_HUD,
     shareSettings: SHARE_SETTINGS,
@@ -1120,7 +1141,7 @@ function setupIpc() {
   });
 
   ipcMain.on("hud:open-inspector", () => {
-    shell.openExternal(DAEMON_HTTP);
+    shell.openExternal(daemonToken ? `${DAEMON_HTTP}/#token=${daemonToken}` : DAEMON_HTTP);
   });
 
   ipcMain.on("hud:quit", () => {
@@ -1229,7 +1250,7 @@ if (!gotLock) {
       }
       if (overlayWin && !overlayWin.isDestroyed()) {
         const { x, y, width, height } = screen.getPrimaryDisplay().bounds;
-        overlayWin.setBounds({ x, y, width, height });
+        setOverlayBounds(overlayWin, { x, y, width, height });
       }
     };
     screen.on("display-removed", refreshDisplays);

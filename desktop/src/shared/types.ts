@@ -1,6 +1,7 @@
 export interface ShellConfig {
   daemonHttp: string;
   daemonWs: string;
+  daemonToken?: string;
   runMode: string;
   shareHud?: boolean;
   shareSettings?: boolean;

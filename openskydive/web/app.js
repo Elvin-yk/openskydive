@@ -3,6 +3,21 @@
 const $ = (id) => document.getElementById(id);
 const enc = new TextEncoder();
 
+const daemonToken = (() => {
+  const m = /^#token=([A-Za-z0-9._-]+)$/.exec(location.hash || "");
+  if (m) {
+    history.replaceState(null, "", location.pathname + location.search);
+    return m[1];
+  }
+  return "";
+})();
+
+function apiFetch(url, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (daemonToken) headers.Authorization = `Bearer ${daemonToken}`;
+  return fetch(url, { ...options, headers });
+}
+
 const POLICIES = {
   permissive: "Ask only before destructive and financial actions; catastrophic commands are always blocked.",
   balanced: "Ask before sending, deleting, paying and system-changing actions; block catastrophic commands.",
@@ -65,7 +80,8 @@ const stateLabels = {
 // ───────────────────────────────────────────────────────────── WebSocket
 function connect() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}/ws`);
+  const query = daemonToken ? `?token=${encodeURIComponent(daemonToken)}` : "";
+  const ws = new WebSocket(`${proto}://${location.host}/ws${query}`);
   state.ws = ws;
   ws.onopen = () => {
     state.connected = true;
@@ -239,12 +255,14 @@ function handleEngineEvent(ev) {
     a._born = performance.now();
     a._id = `${Date.now()}-${Math.random()}`;
     state.annotations.push(a);
+    scheduleOverlay();
     setNarration(`Annotating: ${a.shape}${a.text ? " — " + a.text : ""}`);
     addEvent(ev);
     return;
   }
   if (ev.type === "annotation_clear") {
     state.annotations = [];
+    scheduleOverlay();
     return;
   }
   if (ev.type === "confirm_request") {
@@ -279,8 +297,10 @@ function handleEngineEvent(ev) {
     if (d.ok && ["click", "double_click", "right_click"].includes(a.type)) {
       state.ripples.push({ x: a.x, y: a.y, t0: performance.now(), dur: 520 });
       state.cursor = { x: a.x, y: a.y, t0: performance.now() };
+      scheduleOverlay();
     } else if (d.ok && ["move", "drag"].includes(a.type)) {
       state.cursor = { x: a.to_x ?? a.x, y: a.to_y ?? a.y, t0: performance.now() };
+      scheduleOverlay();
     }
     if (d.focus_blocked) setNarration("Focus changed. No input was sent.");
     else if (a.type === "key" && d.ok) setNarration(`Sent key · ${d.describe || a.keys}`);
@@ -602,7 +622,7 @@ function sendGuidance(text) {
 
 async function openSession(id) {
   try {
-    const r = await fetch(`/api/sessions/${encodeURIComponent(id)}`);
+    const r = await apiFetch(`/api/sessions/${encodeURIComponent(id)}`);
     if (!r.ok) throw new Error("Session not found");
     const data = await r.json();
     state.viewingSessionId = id;
@@ -619,7 +639,7 @@ async function openSession(id) {
 
 async function fetchSessions() {
   try {
-    const r = await fetch("/api/sessions?limit=24");
+    const r = await apiFetch("/api/sessions?limit=24");
     if (!r.ok) return;
     const data = await r.json();
     state.sessions = data.sessions || [];
@@ -629,7 +649,7 @@ async function fetchSessions() {
 
 async function fetchMemories() {
   try {
-    const r = await fetch("/api/memories");
+    const r = await apiFetch("/api/memories");
     if (!r.ok) return;
     const data = await r.json();
     state.memories = data.memories || [];
@@ -849,7 +869,7 @@ async function testProvider() {
     clear_api_key: $("clear-api-key").checked,
   };
   try {
-    const response = await fetch("/api/provider/test", {
+    const response = await apiFetch("/api/provider/test", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const data = await response.json();
@@ -902,7 +922,8 @@ function renderSettingsForm(fill = true) {
   $("set-hd-points").checked = s.openai_hd_points === true;
   selectProtocol();
   $("set-policy").value = s.policy || "balanced";
-  $("set-monitor").value = s.monitor || "auto";
+  const monitorEl = $("set-monitor");
+  if (monitorEl) monitorEl.value = s.monitor || "off";
   const speeds = ["0", "600", "1800", "5000"];
   $("set-speed").value = speeds.includes(String(s.cursor_speed)) ? String(s.cursor_speed) : "1800";
   $("set-fps").value = s.fps ?? 4;
@@ -937,7 +958,7 @@ async function openSettings() {
   if (!state.settings) return;
   if (state.settings.provider === "gateway") {
     try {
-      const r = await fetch("/api/providers");
+      const r = await apiFetch("/api/providers");
       if (r.ok) directChoices = await r.json();
     } catch { toast("Could not load direct providers", "err"); }
   }
@@ -972,7 +993,7 @@ async function testGateway() {
     }
     const tok = $("set-gateway-token").value.trim();
     if (tok) body.gateway_token = tok;
-    const r = await fetch("/api/gateway/test", {
+    const r = await apiFetch("/api/gateway/test", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -1008,7 +1029,7 @@ async function saveSettings() {
     gateway_url: gwUrl,
     gateway_profile: profile,
     policy: $("set-policy").value,
-    ...(!codex && { monitor: $("set-monitor").value }),
+    ...(!codex && $("set-monitor") && { monitor: $("set-monitor").value }),
     cursor_speed: Number($("set-speed").value),
     fps: Number($("set-fps").value),
     max_steps: Number($("set-max-steps").value),
@@ -1083,7 +1104,7 @@ async function saveSettings() {
   stopVoice();
   btn.disabled = true;
   try {
-    const r = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
+    const r = await apiFetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(patch) });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || "Could not save settings");
     state.settings = data;
@@ -1100,7 +1121,7 @@ async function saveSettings() {
 async function savePolicy(policy) {
   if (!state.settings || state.settings.policy === policy) return;
   try {
-    const r = await fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ policy }) });
+    const r = await apiFetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ policy }) });
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || "Could not update execution permissions");
     state.settings = data;
@@ -1118,7 +1139,7 @@ function renderMemories() {
   }
   list.innerHTML = mems.map((m) => `<div class="memory-item"><span>${esc(m.text)}</span><button class="icon-btn" data-memory="${m.id}" title="Delete memory" aria-label="Delete memory">✕</button></div>`).join("");
   list.querySelectorAll("button[data-memory]").forEach((b) => b.addEventListener("click", async () => {
-    await fetch(`/api/memories/${encodeURIComponent(b.dataset.memory)}`, { method: "DELETE" });
+    await apiFetch(`/api/memories/${encodeURIComponent(b.dataset.memory)}`, { method: "DELETE" });
     fetchMemories();
   }));
 }
@@ -1168,7 +1189,7 @@ async function toggleVoice() {
     rec.stream = stream;
     const ctx = rec.ctx = new AudioContext({ sampleRate: 16000 });
     if (ctx.sampleRate !== 16000) throw new Error("This browser cannot capture at 16 kHz.");
-    const processor = ctx.createScriptProcessor(1024, 1, 1);
+    const processor = rec.processor = ctx.createScriptProcessor(1024, 1, 1);
     const limit = rec.clip ? 6 : 60;
     processor.onaudioprocess = e => {
       if (rec !== state.voice || rec.sending) return;
@@ -1182,7 +1203,8 @@ async function toggleVoice() {
       }
       rec.chunks.push(pcm);
     };
-    ctx.createMediaStreamSource(stream).connect(processor);
+    const source = rec.source = ctx.createMediaStreamSource(stream);
+    source.connect(processor);
     processor.connect(ctx.destination);
     $("listening-text").textContent = "Recording · " + limit + "s max";
     $("listening-pill").classList.remove("hidden");
@@ -1198,9 +1220,12 @@ async function toggleVoice() {
 }
 
 function releaseMic(rec) {
+  try { rec.source?.disconnect(); } catch { /* ignore */ }
+  try { rec.processor?.disconnect(); } catch { /* ignore */ }
+  if (rec.processor) rec.processor.onaudioprocess = null;
   rec.stream?.getTracks().forEach(t => t.stop());
   if (rec.ctx && rec.ctx.state !== "closed") rec.ctx.close().catch(() => {});
-  rec.stream = rec.ctx = null;
+  rec.source = rec.processor = rec.stream = rec.ctx = null;
   $("listening-pill").classList.add("hidden");
   $("task-mic").classList.remove("listening");
   $("voice-toggle-btn").classList.remove("listening");
@@ -1229,7 +1254,7 @@ async function finishVoice() {
   const path = rec.clip ? "/api/session/start" : "/api/audio/transcribe";
   try {
     if (!valid()) return;
-    const r = await fetch(path + "?revision=" + rec.revision, {
+    const r = await apiFetch(path + "?revision=" + rec.revision, {
       method: "POST", body: wavBlob(rec.chunks, rec.bytes), signal: rec.controller.signal,
     });
     const data = await r.json();
@@ -1253,10 +1278,34 @@ async function finishVoice() {
 const canvas = $("overlay-canvas");
 const cctx = canvas.getContext("2d");
 let canvasDpr = 1;
+let overlayRaf = 0;
+let viewportRect = { width: 0, height: 0 };
+
+function updateViewportRect() {
+  const vp = $("viewport");
+  if (!vp) return;
+  const rect = vp.getBoundingClientRect();
+  viewportRect = { width: rect.width, height: rect.height };
+}
+
+if (typeof ResizeObserver !== "undefined" && $("viewport")) {
+  new ResizeObserver(() => {
+    updateViewportRect();
+    scheduleOverlay();
+  }).observe($("viewport"));
+}
+window.addEventListener("resize", () => {
+  updateViewportRect();
+  scheduleOverlay();
+});
+
+function scheduleOverlay() {
+  if (!overlayRaf) overlayRaf = requestAnimationFrame(overlayLoop);
+}
 
 function imageRect() {
-  const vp = $("viewport").getBoundingClientRect();
-  const cw = vp.width, ch = vp.height;
+  if (!viewportRect.width || !viewportRect.height) updateViewportRect();
+  const cw = viewportRect.width, ch = viewportRect.height;
   const fw = state.frame.w || 1280, fh = state.frame.h || 800;
   const scale = Math.min(cw / fw, ch / fh);
   const w = fw * scale, h = fh * scale;
@@ -1264,7 +1313,9 @@ function imageRect() {
 }
 
 function overlayLoop(now) {
-  const vp = $("viewport").getBoundingClientRect();
+  overlayRaf = 0;
+  if (!viewportRect.width || !viewportRect.height) updateViewportRect();
+  const vp = viewportRect;
   const dpr = window.devicePixelRatio || 1;
   if (canvas.width !== Math.round(vp.width * dpr) || canvas.height !== Math.round(vp.height * dpr)) {
     canvas.width = Math.max(1, Math.round(vp.width * dpr));
@@ -1375,7 +1426,9 @@ function overlayLoop(now) {
     }
     cctx.restore();
   }
-  requestAnimationFrame(overlayLoop);
+  if (state.cursor || state.ripples.length > 0 || state.annotations.length > 0) {
+    overlayRaf = requestAnimationFrame(overlayLoop);
+  }
 }
 
 // ─────────────────────────────────────────────────────── Narration & toasts
@@ -1505,13 +1558,13 @@ function bindEvents() {
   $("memory-add-btn").addEventListener("click", async () => {
     const text = $("memory-input").value.trim();
     if (!text) return;
-    await fetch("/api/memories", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+    await apiFetch("/api/memories", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
     $("memory-input").value = "";
     fetchMemories();
   });
   $("memory-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("memory-add-btn").click(); });
   $("memory-clear-btn").addEventListener("click", async () => {
-    await fetch("/api/memories", { method: "DELETE" });
+    await apiFetch("/api/memories", { method: "DELETE" });
     fetchMemories();
     toast("Memory reset", "ok");
   });
@@ -1556,4 +1609,4 @@ function bindEvents() {
 // ─────────────────────────────────────────────────────── Boot
 bindEvents();
 connect();
-requestAnimationFrame(overlayLoop);
+scheduleOverlay();

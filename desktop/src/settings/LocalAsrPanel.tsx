@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { daemonHeaders } from "../shared/client";
 import { localAsrError } from "../shared/connection";
 import type { ClientSettings, LocalAsrStatus } from "../shared/types";
 
@@ -9,8 +10,8 @@ const labels: Record<LocalAsrStatus["state"], string> = {
 
 type Status = LocalAsrStatus & { connection_revision?: number };
 
-export function LocalAsrPanel({ http, saved, onDownload }: {
-  http: string; saved: ClientSettings; onDownload: () => void;
+export function LocalAsrPanel({ http, token = "", saved, onDownload }: {
+  http: string; token?: string; saved: ClientSettings; onDownload: () => void;
 }) {
   const [status, setStatus] = useState<Status | undefined>(saved.local_asr);
   const [requesting, setRequesting] = useState(false);
@@ -24,7 +25,7 @@ export function LocalAsrPanel({ http, saved, onDownload }: {
     async function poll() {
       if (!document.hidden) {
         try {
-          const response = await fetch(url, { signal: controller.signal, cache: "no-store" });
+          const response = await fetch(url, { signal: controller.signal, cache: "no-store", headers: daemonHeaders(token) });
           if (!response.ok) throw new Error();
           const data: Status = await response.json();
           if (!controller.signal.aborted) setStatus(data);
@@ -36,7 +37,7 @@ export function LocalAsrPanel({ http, saved, onDownload }: {
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [url, active, requesting]);
+  }, [url, token, active, requesting]);
 
   async function download() {
     setRequesting(true);
@@ -44,7 +45,7 @@ export function LocalAsrPanel({ http, saved, onDownload }: {
     setError("");
     try {
       const response = await fetch(url, {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: daemonHeaders(token, { "Content-Type": "application/json" }),
         body: JSON.stringify({ action: "download", connection_revision: saved.connection_revision }),
       });
       if (!response.ok) throw new Error();

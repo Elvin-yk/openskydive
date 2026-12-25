@@ -295,6 +295,9 @@ def rescale_action_to_screen(action: Action, from_size: tuple[int, int], to_size
         y=_scale(action.y, th, sy),
         to_x=_scale(action.to_x, tw, sx),
         to_y=_scale(action.to_y, th, sy),
+        dx=int(round(action.dx * sx)) if action.dx is not None else None,
+        dy=int(round(action.dy * sy)) if action.dy is not None else None,
+        radius=round(action.radius * ((sx + sy) / 2.0), 2) if action.radius is not None else None,
     )
     if action.path:
         scaled.path = [
@@ -303,6 +306,15 @@ def rescale_action_to_screen(action: Action, from_size: tuple[int, int], to_size
                 max(0, min(th - 1, int(round(float(pt[1]) * sy)))),
             ]
             for pt in action.path
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2
+        ]
+    if action.points:
+        scaled.points = [
+            [
+                max(0, min(tw - 1, int(round(float(pt[0]) * sx)))),
+                max(0, min(th - 1, int(round(float(pt[1]) * sy)))),
+            ]
+            for pt in action.points
             if isinstance(pt, (list, tuple)) and len(pt) >= 2
         ]
     return scaled

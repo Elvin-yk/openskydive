@@ -92,6 +92,7 @@ export function HudApp() {
   const [shareHud, setShareHud] = useState(false);
   const [demo, setDemo] = useState(false);
   const [daemonHttp, setDaemonHttp] = useState("");
+  const [daemonToken, setDaemonToken] = useState("");
   const [input, setInput] = useState("");
   const [micOn, setMicOn] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -101,7 +102,7 @@ export function HudApp() {
   const [dispatchError, setDispatchError] = useState("");
   const showHolo = connected && expanded && settings?.holo_supported && settings.provider !== "codex" &&
     settings.grounder_base_url?.replace(/\/+$/, "") === "local://holo";
-  const [holo] = useHoloWorker(showHolo ? daemonHttp : undefined);
+  const [holo] = useHoloWorker(showHolo ? daemonHttp : undefined, false, daemonToken);
 
   const clientRef = useRef<DaemonClient | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
@@ -839,6 +840,7 @@ export function HudApp() {
       setShareHud(Boolean(cfg.shareHud));
       setDemo(cfg.runMode === "demo");
       setDaemonHttp(cfg.daemonHttp.replace(/\/+$/, ""));
+      setDaemonToken(cfg.daemonToken || "");
 
       client = new DaemonClient(cfg.daemonHttp, cfg.daemonWs, {
         onConnectionChange: (ok) => {
@@ -1008,7 +1010,7 @@ export function HudApp() {
         onSpokenMessage: (text) => {
           speakNarration(text, Boolean(settingsRef.current?.voice_tts));
         },
-      });
+      }, cfg.daemonToken || "");
       clientRef.current = client;
       client.setWantFrames(false);
       client.connect();

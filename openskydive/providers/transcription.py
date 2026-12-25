@@ -7,6 +7,115 @@ import math
 from typing import Any
 
 import aiohttp
+from aiohttp import web
+
+
+class AudioUploadError(ValueError):
+    """HTTP-mapped validation error for bounded audio upload parsing."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _audio_filename_for_content_type(content_type: str) -> str:
+    low = content_type.lower()
+    if "webm" in low:
+        return "voice.webm"
+    if "ogg" in low:
+        return "voice.ogg"
+    if "mpeg" in low or "mp3" in low:
+        return "voice.mp3"
+    return "voice.wav"
+
+
+async def read_audio_upload(
+    request: web.Request,
+    *,
+    max_bytes: int,
+    default_language: str = "",
+    default_model: str = "",
+    max_parts: int = 16,
+    max_field_bytes: int = 256,
+) -> tuple[bytes, str, str, str, str]:
+    """Read a raw or multipart audio upload with strict total and field byte limits."""
+    filename = "voice.wav"
+    content_type = request.content_type or "audio/wav"
+    language = str(request.query.get("language") or default_language or "").strip()
+    model = str(request.query.get("model") or default_model or "").strip()
+
+    if "multipart/form-data" in content_type.lower():
+        total_budget = max_bytes + 64 * 1024
+        total_read = 0
+        part_count = 0
+        seen_file = False
+        audio_bytes = b""
+        try:
+            reader = await request.multipart()
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                part_count += 1
+                if part_count > max_parts:
+                    raise AudioUploadError(400, "Too many multipart form fields.")
+                if part.name == "file":
+                    if seen_file:
+                        raise AudioUploadError(400, "Upload only one audio file per request.")
+                    seen_file = True
+                    filename = part.filename or filename
+                    content_type = part.headers.get("Content-Type") or "audio/wav"
+                    chunks: list[bytes] = []
+                    file_bytes = 0
+                    while True:
+                        chunk = await part.read_chunk(65536)
+                        if not chunk:
+                            break
+                        file_bytes += len(chunk)
+                        total_read += len(chunk)
+                        if file_bytes > max_bytes or total_read > total_budget:
+                            raise AudioUploadError(413, "Audio file too large (max 15 MB).")
+                        chunks.append(chunk)
+                    audio_bytes = b"".join(chunks)
+                elif part.name in ("language", "model"):
+                    buf = bytearray()
+                    while True:
+                        chunk = await part.read_chunk(max_field_bytes + 1)
+                        if not chunk:
+                            break
+                        total_read += len(chunk)
+                        if len(buf) + len(chunk) > max_field_bytes or total_read > total_budget:
+                            raise AudioUploadError(413, f"Form field '{part.name}' is too large.")
+                        buf.extend(chunk)
+                    val = buf.decode("utf-8", errors="strict").strip()
+                    if val:
+                        if part.name == "language":
+                            language = val
+                        else:
+                            model = val
+                else:
+                    while True:
+                        chunk = await part.read_chunk(65536)
+                        if not chunk:
+                            break
+                        total_read += len(chunk)
+                        if total_read > total_budget:
+                            raise AudioUploadError(413, "Multipart audio payload too large.")
+        except AudioUploadError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise AudioUploadError(400, f"Invalid multipart audio payload: {exc}") from exc
+        return audio_bytes, filename, content_type, language, model
+
+    chunks = []
+    total = 0
+    async for chunk in request.content.iter_chunked(65536):
+        total += len(chunk)
+        if total > max_bytes:
+            raise AudioUploadError(413, "Audio payload too large (max 15 MB).")
+        chunks.append(chunk)
+    return b"".join(chunks), _audio_filename_for_content_type(content_type), content_type, language, model
 
 
 async def _body(response: aiohttp.ClientResponse) -> str:

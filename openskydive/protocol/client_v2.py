@@ -1368,6 +1368,11 @@ def _preprocess_compact_line(
     stripped = line.strip()
     if not stripped:
         return line
+    if stripped.startswith("{") and coord_space != "norm1000":
+        raise ProtocolError(
+            MALFORMED_OUTPUT,
+            "JSON fallback lines are not allowed in compact output with non-norm1000 coordinates",
+        )
     low = stripped.lower()
     if low.startswith(("#", "think:", "thought:", "//")):
         return line
@@ -1443,7 +1448,7 @@ def _parse_compact_response(
     processed = _preprocess_compact_text(response, coord_space, frame, clamp_policy == "clamp")
     try:
         plans = parse_compact_plans_v2(processed, None, None)
-    except ActionError as exc:
+    except (ActionError, OverflowError) as exc:
         message = str(exc)
         if "confidence" in message.lower():
             raise ProtocolError(INVALID_CONFIDENCE, message) from exc
@@ -1632,38 +1637,47 @@ _NORM_COORD_FIELDS = frozenset({"x", "y", "to_x", "to_y"})
 
 def extract_json_object(text: str) -> str | None:
     """Strip markdown fences/trailing commas and return the first balanced JSON object."""
+    from ..actions import _strip_trailing_commas
+
     if not isinstance(text, str) or not text.strip():
         return None
     cleaned = text.strip()
+
+    def _first_balanced(src: str) -> str | None:
+        start = src.find("{")
+        if start < 0:
+            return None
+        depth = 0
+        in_str = False
+        escaped = False
+        for idx in range(start, len(src)):
+            ch = src[idx]
+            if in_str:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return _strip_trailing_commas(src[start : idx + 1])
+        return None
+
+    if cleaned.startswith("{"):
+        direct = _first_balanced(cleaned)
+        if direct is not None:
+            return direct
     fence = re.search(r"```(?:json)?\s*(.*?)```", cleaned, re.DOTALL | re.IGNORECASE)
     if fence:
         cleaned = fence.group(1).strip()
-    start = cleaned.find("{")
-    if start < 0:
-        return None
-    depth = 0
-    in_str = False
-    escaped = False
-    for idx in range(start, len(cleaned)):
-        ch = cleaned[idx]
-        if in_str:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_str = False
-            continue
-        if ch == '"':
-            in_str = True
-        elif ch == "{":
-            depth += 1
-        elif ch == "}":
-            depth -= 1
-            if depth == 0:
-                candidate = cleaned[start : idx + 1]
-                return re.sub(r",(\s*[}\]])", r"\1", candidate)
-    return None
+    return _first_balanced(cleaned)
 
 
 def sanitize_model_action(raw: dict[str, Any], *, clamp_boundary: bool = True) -> dict[str, Any]:

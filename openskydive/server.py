@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hmac
 import io
 import json
 import logging
@@ -29,7 +30,7 @@ from .config import (
     normalize_gateway_url, save_settings,
 )
 from .gateway import GatewayServer, build_default_registry, mount_gateway
-from .providers.transcription import read_transcription
+from .providers.transcription import AudioUploadError, read_audio_upload, read_transcription
 from .routing import VOICE_INPUTS, resolve_connection
 from .settings_import import ImportPreview, StaleImport, import_patch
 from .store import Store
@@ -106,25 +107,53 @@ def _host_only(netloc: str) -> str:
     return netloc.split(":", 1)[0]
 
 
-def _same_origin_ok(request: web.Request) -> bool:
-    """Reject cross-site browser requests while allowing local loopback shells."""
+def _normalize_origins(origins: set[str] | None) -> set[str]:
+    if origins is None:
+        raw = os.environ.get("OPENSKYDIVE_ALLOWED_ORIGINS", "")
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+    else:
+        items = [str(part).strip() for part in origins if str(part).strip()]
+    return {item.rstrip("/").lower() for item in items}
+
+
+def _same_origin_ok(request: web.Request, allowed_origins: set[str] | None = None) -> bool:
+    """Reject DNS rebinding and cross-site/cross-port browser requests."""
+    try:
+        host = request.host.lower()
+    except Exception:  # noqa: BLE001
+        return False
+    remote = request.remote
+    if remote in _LOOPBACK_HOSTS and _host_only(host) not in _LOOPBACK_HOSTS:
+        return False
     site = request.headers.get("Sec-Fetch-Site")
     if site and site.strip().lower() == "cross-site":
         return False
     origin = request.headers.get("Origin")
     if not origin:
         return True
-    if origin.strip().lower() == "null":
+    norm_origin = origin.strip().rstrip("/").lower()
+    if norm_origin == "null":
         return False
     try:
-        origin_netloc = urlsplit(origin).netloc.lower()
-        host = request.host.lower()
+        origin_netloc = urlsplit(norm_origin).netloc.lower()
     except Exception:  # noqa: BLE001
         return False
     if origin_netloc == host:
         return True
-    # Allow local Electron / Vite dev shells on loopback ports when server is on loopback.
-    return _host_only(origin_netloc) in _LOOPBACK_HOSTS and _host_only(host) in _LOOPBACK_HOSTS
+    return bool(allowed_origins and norm_origin in allowed_origins)
+
+
+def _request_token_ok(request: web.Request, auth_token: str) -> bool:
+    auth = request.headers.get("Authorization", "").strip()
+    if auth.lower().startswith("bearer "):
+        candidate = auth[7:].strip()
+        if candidate and hmac.compare_digest(candidate, auth_token):
+            return True
+    if request.path in {"/ws", "/ws/audio"}:
+        qtok = request.query.get("token", "").strip()
+        if qtok and hmac.compare_digest(qtok, auth_token):
+            return True
+    return False
 
 
 async def _read_json_object(request: web.Request) -> tuple[dict[str, Any] | None, web.Response | None]:
@@ -261,7 +290,6 @@ class ServerContext:
         self.stream = StreamingVideoMonitor(runtime.size[0], runtime.size[1], max_keyframes=3)
         self.frame_task: asyncio.Task | None = None
         self.stop_esc: Any = None
-        self.stop_hotkey: Any = None
         self._capture_errors = 0
         self.stop_tasks: set[asyncio.Task] = set()
         self.gateway_http: Any = None
@@ -269,11 +297,6 @@ class ServerContext:
 
 def _public_runtime_info(runtime: Runtime) -> dict[str, Any]:
     return {"mode": runtime.mode, "size": list(runtime.size)}
-
-
-async def _engine_event_broadcaster(event: dict[str, Any]) -> None:
-    # Engine events are wrapped so they never collide with transport-level messages.
-    return None
 
 
 def create_app(
@@ -286,6 +309,8 @@ def create_app(
     persist_settings: bool = True,
     embed_gateway: bool = False,
     gateway_auth_tokens: set[str] | None = None,
+    allowed_origins: set[str] | None = None,
+    auth_token: str | None = None,
 ) -> web.Application:
     settings = settings or load_settings()
     if runtime is None:
@@ -309,9 +334,12 @@ def create_app(
     # Let the engine see the latest L1 streaming analysis (diff/keyframe/watcher state).
     engine.stream_provider = lambda: ctx.stream.last
 
+    origins_allowlist = _normalize_origins(allowed_origins)
+    daemon_token = (os.environ.get("OPENSKYDIVE_DAEMON_TOKEN", "") if auth_token is None else auth_token).strip()
+
     @web.middleware
     async def origin_guard(request: web.Request, handler):
-        if not _same_origin_ok(request):
+        if not _same_origin_ok(request, origins_allowlist):
             return web.json_response({"error": "Cross-origin request rejected"}, status=403)
         origin = request.headers.get("Origin")
         if request.method == "OPTIONS" and origin:
@@ -324,6 +352,14 @@ def create_app(
                     "Vary": "Origin",
                 },
             )
+        if (
+            daemon_token
+            and request.path not in {"/", "/api/health"}
+            and not request.path.startswith("/static/")
+            and not request.path.startswith("/gateway/v1/")
+            and not _request_token_ok(request, daemon_token)
+        ):
+            return web.json_response({"error": "Unauthorized"}, status=401)
         resp = await handler(request)
         if origin and isinstance(resp, web.StreamResponse) and not isinstance(resp, web.WebSocketResponse):
             resp.headers["Access-Control-Allow-Origin"] = origin
@@ -424,7 +460,14 @@ def create_app(
 
     # ---------------------------------------------------------------- index/api
     async def index(request: web.Request) -> web.StreamResponse:
-        return web.FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+        return web.FileResponse(
+            WEB_DIR / "index.html",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Frame-Options": "DENY",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     async def api_status(request: web.Request) -> web.Response:
         return web.json_response(
@@ -565,6 +608,14 @@ def create_app(
             raise ValueError(plan.problem)
         if candidate.stt_base_url and (plan.voice in {"whisper", "stream"} or "stt_base_url" in patch):
             _check_endpoint(candidate.stt_base_url)
+        if candidate.l2_base_url and ("l2_base_url" in patch or candidate.tier_mode != "L3"):
+            _check_endpoint(candidate.l2_base_url)
+        if (
+            candidate.grounder_base_url
+            and candidate.grounder_base_url.rstrip("/") != "local://holo"
+            and "grounder_base_url" in patch
+        ):
+            _check_endpoint(candidate.grounder_base_url)
         if candidate.gateway_url:
             _check_endpoint(candidate.gateway_url, ("ws", "wss"))
         elif candidate.provider not in choices and ("provider" in patch or "gateway_url" in patch):
@@ -643,7 +694,7 @@ def create_app(
             # A clip and its task are submitted atomically. No global PCM ring
             # can carry a failed recording into the next keyboard command.
             saved, generation = connection_revision, voice_generation
-            if resolve_connection(settings).voice != "clip":
+            if resolve_connection(settings, gateway=engine.using_gateway).voice != "clip":
                 return web.json_response({"error": "Recorded audio is disabled for this connection."}, status=409)
             raw = await request.read()
             if (saved != connection_revision or generation != voice_generation
@@ -788,16 +839,26 @@ def create_app(
             if voice == "stream":
                 address = str(body.get("stt_base_url") or "").strip()
                 _check_endpoint(address)
-                token = str(body.get("stt_api_key") or "").strip()
-                if (not token and settings.stt_base_url.rstrip("/") == address.rstrip("/")
-                        and body.get("clear_stt_api_key") is not True):
+                raw_tok = body.get("stt_api_key")
+                if isinstance(raw_tok, str) and raw_tok.strip() and not (set(raw_tok.strip()) <= {"*", "•"}):
+                    token = raw_tok.strip()
+                elif (
+                    settings.stt_base_url.rstrip("/") == address.rstrip("/")
+                    and body.get("clear_stt_api_key") is not True
+                ):
                     token = settings.stt_api_key
+                else:
+                    token = ""
             elif voice == "gateway":
                 address = normalize_gateway_url(str(body.get("gateway_url") or ""))
                 _check_endpoint(address, ("ws", "wss"))
-                token = str(body.get("gateway_token") or "").strip()
-                if not token and settings.gateway_url == address:
+                raw_tok = body.get("gateway_token")
+                if isinstance(raw_tok, str) and raw_tok.strip() and not (set(raw_tok.strip()) <= {"*", "•"}):
+                    token = raw_tok.strip()
+                elif settings.gateway_url == address and body.get("clear_gateway_token") is not True:
                     token = settings.gateway_token
+                else:
+                    token = ""
             else:
                 raise ValueError("Select a streaming recognition service.")
         except ValueError as exc:
@@ -828,54 +889,15 @@ def create_app(
             return web.json_response({"ok": False, "error": route.problem or "Transcription is disabled."}, status=409)
 
         max_bytes = 15 * 1024 * 1024
-        audio_bytes = b""
-        filename = "voice.wav"
-        content_type = request.content_type or "audio/wav"
-        language = str(request.query.get("language") or settings.voice_lang or "").strip()
-        model = str(request.query.get("model") or settings.effective_stt_model or "whisper-1").strip()
-
-        if "multipart/form-data" in content_type.lower():
-            try:
-                reader = await request.multipart()
-                while True:
-                    part = await reader.next()
-                    if part is None:
-                        break
-                    if part.name == "file":
-                        filename = part.filename or filename
-                        content_type = part.headers.get("Content-Type") or "audio/wav"
-                        chunks: list[bytes] = []
-                        total = 0
-                        while True:
-                            chunk = await part.read_chunk(65536)
-                            if not chunk:
-                                break
-                            total += len(chunk)
-                            if total > max_bytes:
-                                return web.json_response({"ok": False, "error": "Audio file too large (max 15 MB)."}, status=413)
-                            chunks.append(chunk)
-                        audio_bytes = b"".join(chunks)
-                    elif part.name == "language":
-                        val = (await part.text()).strip()
-                        if val:
-                            language = val
-                    elif part.name == "model":
-                        val = (await part.text()).strip()
-                        if val:
-                            model = val
-            except Exception as exc:  # noqa: BLE001
-                return web.json_response({"ok": False, "error": f"Invalid multipart audio payload: {exc}"}, status=400)
-        else:
-            raw = await request.read()
-            if len(raw) > max_bytes:
-                return web.json_response({"ok": False, "error": "Audio payload too large (max 15 MB)."}, status=413)
-            audio_bytes = raw
-            if "webm" in content_type.lower():
-                filename = "voice.webm"
-            elif "ogg" in content_type.lower():
-                filename = "voice.ogg"
-            elif "mpeg" in content_type.lower() or "mp3" in content_type.lower():
-                filename = "voice.mp3"
+        try:
+            audio_bytes, filename, content_type, language, model = await read_audio_upload(
+                request,
+                max_bytes=max_bytes,
+                default_language=settings.voice_lang or "",
+                default_model=settings.effective_stt_model or "whisper-1",
+            )
+        except AudioUploadError as exc:
+            return web.json_response({"ok": False, "error": exc.message}, status=exc.status)
 
         if (revision != connection_revision or generation != voice_generation
                 or request.query.get("revision", str(revision)) != str(revision)):
@@ -1066,7 +1088,7 @@ def create_app(
 
     # --------------------------------------------------------------- websocket
     async def ws_handler(request: web.Request) -> web.StreamResponse:
-        if not _same_origin_ok(request):
+        if not _same_origin_ok(request, origins_allowlist):
             return web.Response(status=403, text="Cross-origin WebSocket rejected")
         # The client stream is local and preview JPEGs are already compressed.
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=8 * 1024 * 1024, compress=False)
@@ -1098,7 +1120,7 @@ def create_app(
                 elif msg.type == WSMsgType.BINARY:
                     # Raw mic audio (PCM16 16k mono) — forwarded to realtime voice pipeline if active.
                     if client.audio_revision == connection_revision:
-                        if resolve_connection(settings).continuous and media_owner is not client:
+                        if resolve_connection(settings, gateway=engine.using_gateway).continuous and media_owner is not client:
                             continue
                         try:
                             await _handle_ws_audio(msg.data)

@@ -10,14 +10,17 @@ resume replay.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
+import math
 import time
 import uuid
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 
@@ -66,11 +69,44 @@ from .adapters import (
     build_default_registry,
 )
 from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION
+from ..providers.transcription import AudioUploadError, read_audio_upload
 from .continuous import ContinuousInput
 from .streaming_asr import MAX_AUDIO_FILE_BYTES
 from .stt import GatewaySTT
 
 logger = logging.getLogger("openskydive.gateway")
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+def _host_only(netloc: str) -> str:
+    if netloc.startswith("["):
+        end = netloc.find("]")
+        return netloc[: end + 1] if end != -1 else netloc
+    return netloc.split(":", 1)[0]
+
+
+def _gateway_origin_ok(request: web.Request) -> bool:
+    """Block cross-site/DNS-rebinding browser access when no bearer token is configured."""
+    try:
+        host = request.host.lower()
+    except Exception:  # noqa: BLE001
+        return False
+    if request.remote in _LOOPBACK_HOSTS and _host_only(host) not in _LOOPBACK_HOSTS:
+        return False
+    site = request.headers.get("Sec-Fetch-Site")
+    if site and site.strip().lower() == "cross-site":
+        return False
+    origin = request.headers.get("Origin")
+    if not origin:
+        return True
+    norm_origin = origin.strip().rstrip("/").lower()
+    if norm_origin == "null":
+        return False
+    try:
+        origin_netloc = urlsplit(norm_origin).netloc.lower()
+    except Exception:  # noqa: BLE001
+        return False
+    return origin_netloc == host
 
 
 @dataclass
@@ -103,6 +139,7 @@ class GatewaySessionState:
 
     # Turn / history / audio state
     active_turn_id: str | None = None
+    active_turn_obs_seq: int | None = None
     completed_turn_id: str | None = None
     active_turn_task: asyncio.Task | None = None
     cancel_reasons: dict[str, str] = field(default_factory=dict)
@@ -243,12 +280,16 @@ class GatewayServer:
         stt: GatewaySTT | None = None,
         max_sessions: int | None = None,
         max_audio_requests: int | None = None,
+        max_sessions_per_connection: int | None = None,
+        idle_timeout_s: float = 600.0,
     ) -> None:
-        for limit in (max_sessions, max_audio_requests):
+        for limit in (max_sessions, max_audio_requests, max_sessions_per_connection):
             if limit is not None and (type(limit) is not int or limit <= 0):
                 raise ValueError("Gateway admission limits must be positive integers")
         self.max_sessions = max_sessions
         self.max_audio_requests = max_audio_requests
+        self.max_sessions_per_connection = max_sessions_per_connection
+        self.idle_timeout_s = float(idle_timeout_s)
         self._opening_sessions = 0
         self.registry = registry
         self.auth_tokens = {t.strip() for t in (auth_tokens or set()) if t and t.strip()}
@@ -279,7 +320,7 @@ class GatewayServer:
             return None
         for allowed in self.auth_tokens:
             if hmac.compare_digest(token, allowed):
-                return f"token:{allowed}"
+                return f"token:{hashlib.sha256(allowed.encode('utf-8')).hexdigest()[:16]}"
         return None
 
     def _detach(self, sess: GatewaySessionState) -> None:
@@ -302,7 +343,15 @@ class GatewayServer:
         expired = [
             sess
             for sess in list(self.sessions.values())
-            if sess.ws is None and sess.detached_at is not None and now - sess.detached_at >= self.resume_window_s
+            if (
+                (sess.ws is None and sess.detached_at is not None and now - sess.detached_at >= self.resume_window_s)
+                or (
+                    self.idle_timeout_s > 0
+                    and sess.active_turn_task is None
+                    and not sess.live
+                    and now - sess.last_activity >= self.idle_timeout_s
+                )
+            )
         ]
         for sess in expired:
             await self._close_session(sess, notify=False)
@@ -424,6 +473,20 @@ class GatewayServer:
 
                 try:
                     if mtype == "session.create":
+                        await self._prune_expired_sessions()
+                        for dead_sid in [k for k, s in attached_sessions.items() if s.closed]:
+                            attached_sessions.pop(dead_sid, None)
+                        per_conn_cap = self.max_sessions_per_connection
+                        if per_conn_cap is None and self.max_sessions is not None and self.max_sessions >= 2:
+                            per_conn_cap = max(1, self.max_sessions // 2)
+                        live_attached = sum(1 for s in attached_sessions.values() if not s.closed)
+                        if per_conn_cap is not None and live_attached >= per_conn_cap:
+                            raise ProtocolError(
+                                RATE_LIMITED,
+                                "Per-connection session limit reached. Close an existing session first.",
+                                retryable=True,
+                                request_id=str(data.get("request_id") or "") or None,
+                            )
                         sess = await self._handle_session_create(
                             ws, principal, data, client_platform=client_platform,
                             client_actions=client_actions,
@@ -655,11 +718,12 @@ class GatewayServer:
                 UNSUPPORTED_CAPABILITY,
                 "No common action types between the client and the selected adapter",
             )
+        raw_tf = requirements.get("temporal_frames", caps.temporal_frames)
+        if isinstance(raw_tf, bool) or not isinstance(raw_tf, int):
+            raise ProtocolError(BAD_MESSAGE, "requirements.temporal_frames must be an integer")
         return {
             "streaming_actions": bool(caps.streaming_actions and requirements.get("streaming_actions", True)),
-            "temporal_frames": min(
-                caps.temporal_frames, max(1, int(requirements.get("temporal_frames", caps.temporal_frames)))
-            ),
+            "temporal_frames": min(caps.temporal_frames, max(1, raw_tf)),
             "audio": bool(caps.audio and requirements.get("audio", False)),
             "max_fps": caps.max_fps,
             "max_frame_width": caps.max_frame_width,
@@ -735,6 +799,8 @@ class GatewayServer:
                                         temporal=negotiated_caps["temporal_frames"] >= 2)
             negotiated_caps.update(continuous=CONTINUOUS_EXTENSION, live_vision=True,
                                    incremental_audio=negotiated_caps["audio"])
+        # Reclaim expired or idle slots before checking admission limits.
+        await self._prune_expired_sessions()
         # Reserve on this event loop before the first await. Opening an
         # adapter can itself allocate GPU buffers or start a model process.
         if self.max_sessions is not None and self.active_sessions >= self.max_sessions:
@@ -816,7 +882,13 @@ class GatewayServer:
         obs_seq = data.get("obs_seq")
         if isinstance(obs_seq, bool) or not isinstance(obs_seq, int):
             raise ProtocolError(BAD_MESSAGE, "turn.request requires integer obs_seq", turn_id=turn_id)
-        step = int(data.get("step") or 1)
+        raw_step = data.get("step", 1)
+        if raw_step is None:
+            step = 1
+        elif isinstance(raw_step, bool) or not isinstance(raw_step, int) or raw_step < 1:
+            raise ProtocolError(BAD_MESSAGE, "turn.request 'step' must be a positive integer", turn_id=turn_id)
+        else:
+            step = raw_step
         include_prev = bool(data.get("include_prev", True)) and sess.capabilities.get("temporal_frames", 1) >= 2
 
         current_frame, prev_frame = sess.snapshot_frames(obs_seq, include_prev)
@@ -826,22 +898,30 @@ class GatewayServer:
             media.pending = None
             prev_frame = media.reference(current_frame) if include_prev else None
 
-        history = data.get("history")
-        if isinstance(history, list) and history:
-            merged_history = list(history[-18:])
+        raw_history = data.get("history")
+        if raw_history is not None and not isinstance(raw_history, list):
+            raise ProtocolError(BAD_MESSAGE, "turn.request 'history' must be a list", turn_id=turn_id)
+        if isinstance(raw_history, list) and raw_history:
+            merged_history = [item for item in raw_history[-18:] if isinstance(item, dict)]
         else:
             merged_history = list(sess.history[-18:])
 
+        raw_user_messages = data.get("user_messages")
+        if raw_user_messages is not None and not isinstance(raw_user_messages, list):
+            raise ProtocolError(BAD_MESSAGE, "turn.request 'user_messages' must be a list", turn_id=turn_id)
         user_messages: list[str] = []
         seen_msgs: set[str] = set()
-        for msg in list(data.get("user_messages") or []) + list(sess.pending_messages):
+        for msg in list(raw_user_messages or []) + list(sess.pending_messages):
             s = str(msg).strip()
             if s and s not in seen_msgs:
                 seen_msgs.add(s)
                 user_messages.append(s)
         sess.pending_messages.clear()
 
-        memories = list(data.get("memories") or [])
+        raw_memories = data.get("memories")
+        if raw_memories is not None and not isinstance(raw_memories, list):
+            raise ProtocolError(BAD_MESSAGE, "turn.request 'memories' must be a list", turn_id=turn_id)
+        memories = [str(m) for m in (raw_memories or [])]
         metadata = observation_metadata(
             data.get("metadata"), turn=True,
             vision_only=bool(sess.metadata.get("vision_only") or (sess.live and sess.live.metadata.get("vision_only"))),
@@ -861,6 +941,7 @@ class GatewayServer:
             metadata=metadata,
         )
         sess.active_turn_id = turn_id
+        sess.active_turn_obs_seq = obs_seq
         sess.completed_turn_id = None
         sess.pinned_frames[obs_seq] = current_frame
         sess.active_turn_task = asyncio.create_task(
@@ -979,9 +1060,21 @@ class GatewayServer:
                         sess.adapter_index += 1
                         next_adapter = sess.candidates[sess.adapter_index]
                         try:
+                            new_caps = self._negotiate_caps(
+                                next_adapter, sess.requirements, sess.client_actions
+                            )
+                        except ProtocolError as exc:
+                            await sess.emit_event(
+                                {"type": "turn.failed", "turn_id": req.turn_id, "error": exc.to_error_dict()},
+                                window_s=self.resume_window_s,
+                            )
+                            return
+                        try:
                             await adapter_sess.close()
                         except Exception:  # noqa: BLE001
                             pass
+                        sess.adapter_session = None
+                        new_adapter_sess: AdapterSession | None = None
                         try:
                             new_adapter_sess = await next_adapter.open(
                                 SessionConfig(
@@ -995,6 +1088,11 @@ class GatewayServer:
                                 )
                             )
                         except Exception as exc:  # noqa: BLE001
+                            if new_adapter_sess is not None:
+                                try:
+                                    await new_adapter_sess.close()
+                                except Exception:  # noqa: BLE001
+                                    pass
                             await sess.emit_event(
                                 {
                                     "type": "turn.failed",
@@ -1009,9 +1107,7 @@ class GatewayServer:
                             )
                             return
                         sess.route = next_adapter.route
-                        sess.capabilities = self._negotiate_caps(
-                            next_adapter, sess.requirements, sess.client_actions
-                        )
+                        sess.capabilities = new_caps
                         sess.adapter_session = new_adapter_sess
                         await sess.emit_event(
                             {
@@ -1073,6 +1169,7 @@ class GatewayServer:
             sess.cancel_reasons.pop(req.turn_id, None)
             if sess.active_turn_id == req.turn_id:
                 sess.active_turn_id = None
+                sess.active_turn_obs_seq = None
                 sess.active_turn_task = None
 
     def _handle_action_result(self, sess: GatewaySessionState, data: dict[str, Any]) -> None:
@@ -1081,12 +1178,19 @@ class GatewayServer:
         action_id = data.get("action_id")
         if not isinstance(action_id, str) or not action_id:
             raise ProtocolError(BAD_MESSAGE, "action.result requires non-empty action_id")
+        raw_latency = data.get("latency_ms", 0.0)
+        if raw_latency is None:
+            latency_ms = 0.0
+        elif isinstance(raw_latency, bool) or not isinstance(raw_latency, (int, float)) or not math.isfinite(float(raw_latency)):
+            raise ProtocolError(BAD_MESSAGE, "action.result 'latency_ms' must be a finite number")
+        else:
+            latency_ms = float(raw_latency)
         entry = {
             "action_id": action_id,
             "turn_id": data.get("turn_id"),
             "ok": bool(data.get("ok", False)),
             "detail": str(data.get("detail") or ""),
-            "latency_ms": float(data.get("latency_ms") or 0.0),
+            "latency_ms": latency_ms,
             "kind": "denied" if data.get("denied") or data.get("blocked") else "action",
         }
         sess.history.append(entry)
@@ -1118,6 +1222,9 @@ class GatewayServer:
         if turn_id and turn_id in sess.cancel_reasons:
             sess.cancel_reasons.pop(turn_id, None)
             if sess.active_turn_id == turn_id:
+                if sess.active_turn_obs_seq is not None:
+                    sess.pinned_frames.pop(sess.active_turn_obs_seq, None)
+                    sess.active_turn_obs_seq = None
                 sess.active_turn_id = None
                 sess.active_turn_task = None
             await sess.emit_event(
@@ -1246,49 +1353,13 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
 
     @count_audio
     async def audio_transcribe(request: web.Request) -> web.Response:
-        max_bytes = MAX_AUDIO_FILE_BYTES
-        audio_bytes = b""
-        filename = "voice.wav"
-        content_type = request.content_type or "audio/wav"
-        language = str(request.query.get("language") or "").strip()
-        model = str(request.query.get("model") or "").strip()
-
-        if "multipart/form-data" in content_type.lower():
-            try:
-                reader = await request.multipart()
-                while True:
-                    part = await reader.next()
-                    if part is None:
-                        break
-                    if part.name == "file":
-                        filename = part.filename or filename
-                        content_type = part.headers.get("Content-Type") or "audio/wav"
-                        chunks: list[bytes] = []
-                        total = 0
-                        while True:
-                            chunk = await part.read_chunk(65536)
-                            if not chunk:
-                                break
-                            total += len(chunk)
-                            if total > max_bytes:
-                                return web.json_response({"ok": False, "error": "Audio file too large (max 15 MB)."}, status=413)
-                            chunks.append(chunk)
-                        audio_bytes = b"".join(chunks)
-                    elif part.name == "language":
-                        val = (await part.text()).strip()
-                        if val:
-                            language = val
-                    elif part.name == "model":
-                        val = (await part.text()).strip()
-                        if val:
-                            model = val
-            except Exception as exc:  # noqa: BLE001
-                return web.json_response({"ok": False, "error": f"Invalid multipart audio payload: {exc}"}, status=400)
-        else:
-            raw = await request.read()
-            if len(raw) > max_bytes:
-                return web.json_response({"ok": False, "error": "Audio payload too large (max 15 MB)."}, status=413)
-            audio_bytes = raw
+        try:
+            audio_bytes, filename, content_type, language, model = await read_audio_upload(
+                request,
+                max_bytes=MAX_AUDIO_FILE_BYTES,
+            )
+        except AudioUploadError as exc:
+            return web.json_response({"ok": False, "error": exc.message}, status=exc.status)
 
         result = await gateway.stt.transcribe(
             audio_bytes,
@@ -1409,13 +1480,33 @@ def create_gateway_app(
     stt: GatewaySTT | None = None,
     max_sessions: int | None = None,
     max_audio_requests: int | None = None,
+    max_sessions_per_connection: int | None = None,
+    idle_timeout_s: float = 600.0,
 ) -> web.Application:
     """Create a standalone Inference Gateway aiohttp application."""
     cfg = settings or load_settings()
     reg = registry or build_default_registry(cfg)
-    gateway = GatewayServer(reg, auth_tokens=auth_tokens, resume_window_s=resume_window_s, stt=stt,
-                            max_sessions=max_sessions, max_audio_requests=max_audio_requests)
-    app = web.Application(client_max_size=DEFAULT_MAX_MESSAGE_BYTES)
+    gateway = GatewayServer(
+        reg,
+        auth_tokens=auth_tokens,
+        resume_window_s=resume_window_s,
+        stt=stt,
+        max_sessions=max_sessions,
+        max_audio_requests=max_audio_requests,
+        max_sessions_per_connection=max_sessions_per_connection,
+        idle_timeout_s=idle_timeout_s,
+    )
+
+    @web.middleware
+    async def gateway_origin_guard(request: web.Request, handler):
+        if not gateway.auth_tokens and not _gateway_origin_ok(request):
+            return web.json_response({"ok": False, "error": "Cross-origin request rejected"}, status=403)
+        return await handler(request)
+
+    app = web.Application(
+        client_max_size=max(DEFAULT_MAX_MESSAGE_BYTES, MAX_AUDIO_FILE_BYTES + 1024 * 1024),
+        middlewares=[gateway_origin_guard],
+    )
     app[GATEWAY_APP_KEY] = gateway
     mount_gateway(app, gateway)
     return app

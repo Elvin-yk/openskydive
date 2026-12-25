@@ -475,6 +475,26 @@ class Provider(ABC):
         chunks: list[str] = []
         async for chunk in self.stream_raw(ctx):
             chunks.append(chunk)
+        if ctx.response_is_norm1000 and ctx.response_frame_size is None:
+            from ..protocol.actions_v3 import action_v3_to_pixel
+
+            model_size = (1001, 1001)
+            plans = parse_plans("".join(chunks), *model_size)
+            if len(plans) != 1:
+                raise ProviderError("Expected one action for this observation.")
+            plan = plans[0]
+            try:
+                norm_dict = plan.action.to_dict()
+                pixel_action = action_v3_to_pixel(norm_dict, int(ctx.screen_size[0]), int(ctx.screen_size[1]))
+            except Exception as exc:  # noqa: BLE001
+                raise ProviderError(f"Invalid normalized action coordinates: {exc}") from exc
+            return ParsedPlan(
+                action=pixel_action,
+                thought=plan.thought,
+                message=plan.message,
+                confidence=plan.confidence,
+                response_action_count=plan.response_action_count,
+            )
         model_size = ctx.response_frame_size or model_frame_size_for_context(ctx)
         plans = parse_plans("".join(chunks), *model_size)
         if len(plans) != 1:
@@ -485,6 +505,8 @@ class Provider(ABC):
                 action=rescale_action_to_screen(plan.action, model_size, ctx.screen_size),
                 thought=plan.thought,
                 message=plan.message,
+                confidence=plan.confidence,
+                response_action_count=plan.response_action_count,
             )
         return plan
 

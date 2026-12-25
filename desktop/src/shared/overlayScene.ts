@@ -56,6 +56,7 @@ export interface OverlayItem {
 export interface OverlaySnapshot {
   screen: [number, number];
   active_canvas?: string;
+  render_style?: OverlayRenderStyle;
   canvases?: OverlayCanvasInfo[];
   items: OverlayItem[];
   [key: string]: unknown;
@@ -360,6 +361,7 @@ export function normalizeSnapshot(raw: unknown): OverlaySnapshot | null {
     ...raw,
     screen,
     active_canvas: typeof raw.active_canvas === "string" ? raw.active_canvas : "default",
+    ...(raw.render_style === "classic" || raw.render_style === "glass_brush" ? { render_style: raw.render_style } : {}),
     canvases,
     items,
   } as OverlaySnapshot;

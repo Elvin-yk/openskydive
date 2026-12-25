@@ -1249,6 +1249,7 @@ class OverlayEngine:
             return {
                 "screen": [self.width, self.height],
                 "active_canvas": self._active_canvas,
+                "render_style": self.render_style,
                 "canvases": self._canvas_list_locked(),
                 "items": copy.deepcopy(canvas.items),
             }

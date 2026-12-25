@@ -142,9 +142,21 @@ def canonicalize_key_chord(raw: str) -> str:
     Used by gateway adapters when normalizing model output. Modifiers are
     deduplicated and ordered ``ctrl+alt+shift+meta`` followed by one main key.
     """
-    if not isinstance(raw, str) or not raw.strip():
+    if not isinstance(raw, str) or not raw:
         raise ProtocolError(INVALID_ACTION, "key action requires a non-empty 'keys' string")
-    parts = [p.strip().lower() for p in raw.split("+") if p.strip()]
+    if raw == " ":
+        return "space"
+    stripped = raw.strip()
+    if not stripped:
+        raise ProtocolError(INVALID_ACTION, "key action requires a non-empty 'keys' string")
+    if stripped == "+":
+        return "+"
+    trailing_plus = stripped.endswith("++")
+    if trailing_plus:
+        body = stripped[:-2]
+        parts = [p.strip().lower() for p in body.split("+") if p.strip()] + ["+"]
+    else:
+        parts = [p.strip().lower() for p in stripped.split("+") if p.strip()]
     if not parts:
         raise ProtocolError(INVALID_ACTION, "key action requires a non-empty 'keys' string")
     mods: set[str] = set()

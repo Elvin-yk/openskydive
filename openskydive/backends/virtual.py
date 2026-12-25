@@ -818,57 +818,6 @@ class VirtualDesktop:
             self._draw_app_glyph(d, app, (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2, 20, (15, 23, 42))
         d.text((W - 24, H - TASKBAR_H // 2), "09:41", font=font(13, "bold"), fill=TEXT, anchor="rm")
 
-    def _draw_annotations(self, d: ImageDraw.ImageDraw, now: float) -> None:
-        for a in self.annotations:
-            if a.get("expires_at", 0) <= now:
-                continue
-            shape = a.get("shape")
-            color = (251, 191, 36)
-            halo = (2, 6, 23)
-            x, y = a.get("x") or 0, a.get("y") or 0
-            tx, ty = a.get("to_x"), a.get("to_y")
-            label = a.get("text")
-            lw = 6
-            if shape == "circle":
-                r = 70
-                if tx is not None and ty is not None:
-                    r = max(24, int(((tx - x) ** 2 + (ty - y) ** 2) ** 0.5))
-                box = (x - r, y - r, x + r, y + r)
-                d.ellipse(box, outline=halo, width=lw + 4)
-                d.ellipse(box, outline=color, width=lw)
-            elif shape == "rect":
-                box = (x, y, tx if tx is not None else x + 120, ty if ty is not None else y + 80)
-                d.rounded_rectangle(box, radius=10, outline=halo, width=lw + 4)
-                d.rounded_rectangle(box, radius=10, outline=color, width=lw)
-            elif shape == "highlight":
-                box = (min(x, tx if tx is not None else x + 160), min(y, ty if ty is not None else y + 40), max(x, tx if tx is not None else x + 160), max(y, ty if ty is not None else y + 40))
-                overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-                od = ImageDraw.Draw(overlay)
-                od.rounded_rectangle(box, radius=8, fill=(251, 191, 36, 90))
-                # composite is handled by caller? draw approximated solid ring instead
-                d.rounded_rectangle(box, radius=8, outline=(251, 191, 36), width=4)
-            elif shape == "arrow":
-                ex = tx if tx is not None else x + 120
-                ey = ty if ty is not None else y + 60
-                d.line((x, y, ex, ey), fill=halo, width=lw + 4)
-                d.line((x, y, ex, ey), fill=color, width=lw)
-                import math
-
-                ang = math.atan2(ey - y, ex - x)
-                for delta in (2.6, -2.6):
-                    hx = ex + 26 * math.cos(ang + delta)
-                    hy = ey + 26 * math.sin(ang + delta)
-                    d.line((ex, ey, hx, hy), fill=color, width=lw)
-            if label:
-                lf = _text_font(label, 16, "bold")
-                lx = x
-                ly = y - 96 if shape == "circle" else y - 34
-                tw = d.textlength(label, font=lf)
-                bx0, by0 = lx - 6, ly - 14
-                d.rounded_rectangle((bx0, by0, bx0 + tw + 20, by0 + 34), radius=9, fill=(2, 6, 23))
-                d.rounded_rectangle((bx0, by0, bx0 + tw + 20, by0 + 34), radius=9, outline=color, width=1)
-                d.text((bx0 + 10, by0 + 17), label, font=lf, fill=color, anchor="lm")
-
 
 class VirtualRuntime(Runtime):
     """Runtime adapter around :class:`VirtualDesktop`."""
@@ -1015,14 +964,6 @@ class VirtualRuntime(Runtime):
                     if action.text is not None:
                         self._task_states[tid]["summary"] = action.text
                 return ActionResult(True, f"{t.replace('_', ' ')} {tid}.")
-            if t == "release":
-                try:
-                    d.apply_overlay(action, annotate_ttl_ms)
-                except Exception:  # noqa: BLE001
-                    pass
-                self._held_keys.clear()
-                self._held_mouse.clear()
-                return ActionResult(True, "Released held inputs.")
             if t in {"ask", "done", "noop"}:
                 return ActionResult(True, f"Recorded {t}.")
             return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")

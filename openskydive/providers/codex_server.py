@@ -33,6 +33,8 @@ class CodexAppServer:
         self.process: asyncio.subprocess.Process | None = None
         self.events: asyncio.Queue = asyncio.Queue(maxsize=4096)
         self._lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()
+        self._reply_tasks: set[asyncio.Task] = set()
         self._reader: asyncio.Task | None = None
         self._directory: tempfile.TemporaryDirectory | None = None
         self._next_id = 0
@@ -84,11 +86,12 @@ class CodexAppServer:
                 raise
 
     async def _write(self, message: dict) -> None:
-        proc = self.process
-        if proc is None or proc.stdin is None or proc.returncode is not None:
-            raise ProviderError("Codex App Server is offline.", hint=_HINT)
-        proc.stdin.write(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n")
-        await proc.stdin.drain()
+        async with self._write_lock:
+            proc = self.process
+            if proc is None or proc.stdin is None or proc.returncode is not None:
+                raise ProviderError("Codex App Server is offline.", hint=_HINT)
+            proc.stdin.write(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n")
+            await proc.stdin.drain()
 
     async def request(self, method: str, params: dict) -> dict[str, Any]:
         if not self._reader or self._reader.done():
@@ -129,9 +132,14 @@ class CodexAppServer:
                 if "id" in event:
                     if method:
                         # Never delegate OS access, approval or tool execution to Codex.
-                        await self._write({"id": event["id"], "error": {
-                            "code": -32601, "message": "Client requests are disabled.",
-                        }})
+                        # Reply asynchronously so _read() cannot deadlock on stdin.drain().
+                        reply = asyncio.create_task(self._write({
+                            "id": event["id"], "error": {
+                                "code": -32601, "message": "Client requests are disabled.",
+                            },
+                        }))
+                        self._reply_tasks.add(reply)
+                        reply.add_done_callback(lambda t: (self._reply_tasks.discard(t), t.exception() if not t.cancelled() else None))
                         continue
                     if type(event["id"]) is not int:
                         continue
@@ -146,8 +154,11 @@ class CodexAppServer:
                     if method in ("item/started", "item/completed") and params.get("item", {}).get("type") != "agentMessage":
                         continue  # Don't queue echoed user messages containing image data.
                     if params.get("threadId") == self._thread:
+                        if self.events.full():
+                            with suppress(asyncio.QueueEmpty):
+                                self.events.get_nowait()
                         self.events.put_nowait(event)
-        except (ProviderError, ValueError, AttributeError, TypeError, OSError, asyncio.QueueFull):
+        except (ProviderError, ValueError, AttributeError, TypeError, OSError):
             pass
         finally:
             for pending in self._pending.values():
@@ -173,6 +184,11 @@ class CodexAppServer:
             if self._reader:
                 self._reader.cancel()
                 await asyncio.gather(self._reader, return_exceptions=True)
+        if self._reply_tasks:
+            for task in list(self._reply_tasks):
+                task.cancel()
+            await asyncio.gather(*list(self._reply_tasks), return_exceptions=True)
+            self._reply_tasks.clear()
         self._thread = None
         self._reader = self.process = None
         if self._directory:

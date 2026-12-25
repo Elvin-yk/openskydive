@@ -585,14 +585,25 @@ class RealRuntime(Runtime):
         return None
 
     def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
-        if action.type not in {"click", "right_click", "double_click", "drag", "move", "scroll"}:
+        if action.type not in {
+            "click", "right_click", "double_click", "middle_click",
+            "mouse_down", "mouse_up", "drag", "move", "scroll",
+        }:
             return False
+        points: list[tuple[int | float | None, int | float | None]] = [
+            (action.x, action.y),
+            (action.to_x, action.to_y),
+        ]
+        if action.path:
+            for pt in action.path:
+                if isinstance(pt, (list, tuple)) and len(pt) >= 2:
+                    points.append((pt[0], pt[1]))
         recorded = frame.info.get("_client_masks", ()) if frame is not None else ()
         for region in (*recorded, self._shared_hud_bounds()):
             if region is None:
                 continue
             left, top, right, bottom = region
-            for x, y in ((action.x, action.y), (action.to_x, action.to_y)):
+            for x, y in points:
                 if x is not None and y is not None and left <= x < right and top <= y < bottom:
                     return True
         return False
@@ -1488,7 +1499,9 @@ class RealRuntime(Runtime):
             _input_delay(0.35, dispatch_guard)
             return ActionResult(True, f"Opened folder {folder_map[clean_key].name}.")
 
-        # 3. Direct existing file path
+        # 3. Direct existing file path (block UNC network shares to prevent NTLM leaks / remote exec).
+        if raw.startswith(("\\\\", "//")):
+            return ActionResult(False, "Network share paths are blocked for open_app.")
         if Path(raw).exists():
             _check_dispatch(dispatch_guard)
             os.startfile(raw)
@@ -1748,6 +1761,7 @@ class RealRuntime(Runtime):
                 move(action.x, action.y, drag_speed)
                 if self.input_obscured(action):
                     raise _TargetChangedError("The desktop controller moved over the drag target.")
+                start_phys_seq = self.physical_mouse_seq() if takeover_guard else None
                 self._win_button_down(button, dispatch_guard)
                 try:
                     waypoints: list[tuple[int, int]] = []
@@ -1775,7 +1789,12 @@ class RealRuntime(Runtime):
                         _set_cursor_pos(tx, ty)
                         time.sleep(0.012)
                         if takeover_guard:
-                            self._check_cursor_takeover_win((tx, ty), threshold=16, check_buttons=False)
+                            self._check_cursor_takeover_win(
+                                (tx, ty),
+                                threshold=16,
+                                check_buttons=False,
+                                start_phys_seq=start_phys_seq,
+                            )
                 finally:
                     self._win_button_up(button)
                 return ActionResult(True, f"Dragged ({action.x}, {action.y}) → ({action.to_x}, {action.to_y}).")
@@ -1787,6 +1806,8 @@ class RealRuntime(Runtime):
                         return ActionResult(False, f"Mouse button '{button}' is already held.", code="invalid_action")
                     if action.x is not None and action.y is not None:
                         move(action.x, action.y, speed)
+                    if self.input_obscured(action):
+                        raise _TargetChangedError("The desktop controller moved over the mouse_down target.")
                     self._win_button_down(button, dispatch_guard)
                     return ActionResult(True, f"Mouse down {button}.")
                 self._win_button_up(button)
@@ -1846,8 +1867,7 @@ class RealRuntime(Runtime):
                 self._win_key_down(action.keys or "", dispatch_guard)
                 return ActionResult(True, f"Holding {action.keys}.")
             if t == "key_up":
-                if target_guard is not None and not target_guard():
-                    raise _TargetChangedError("The foreground changed before the key chord.")
+                # Always allow releasing owned keys even if focus changed, to avoid stuck modifiers.
                 self._win_key_up(action.keys)
                 return ActionResult(True, f"Released {action.keys or 'all held keys'}.")
         except (_MouseTakeoverError, _TargetChangedError) as exc:
@@ -1964,8 +1984,8 @@ class RealRuntime(Runtime):
                     cmds = [f"rc:{cp}"] * count
                 else:
                     # dc and tc already generate complete double and triple clicks.
-                    verb = {1: "c", 2: "dc", 3: "tc"}[count]
-                    cmds = [f"{verb}:{cp}"]
+                    verb = {1: "c", 2: "dc", 3: "tc"}.get(count)
+                    cmds = [f"{verb}:{cp}"] if verb else [f"c:{cp}"] * max(1, count)
                 run([cliclick, "m:" + cp, *cmds])
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
@@ -2013,9 +2033,13 @@ class RealRuntime(Runtime):
                 fingers = action.fingers if action.fingers is not None else 2
                 if fingers not in (1, 2):
                     return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.", code="unsupported_action")
-                direction = "d" if amount > 0 else "u"
-                script = f'tell application "System Events" to scroll {direction} {abs(amount)}'
-                run(["osascript", "-e", script])
+                delta = -int(amount)  # Quartz positive scroll moves up; action.amount positive scrolls down.
+                script = (
+                    'ObjC.import("Quartz"); '
+                    f'var ev = $.CGEventCreateScrollWheelEvent(null, 1, 1, {delta}); '
+                    '$.CGEventPost($.kCGHIDEventTap, ev);'
+                )
+                run(["osascript", "-l", "JavaScript", "-e", script])
                 return ActionResult(True, f"Scrolled {amount:+d}.")
             if t == "type":
                 text = action.text or ""
@@ -2052,11 +2076,29 @@ class RealRuntime(Runtime):
 
     def _press_chord_mac(self, combo: str, dispatch_guard: Callable[[], bool] | None = None) -> None:
         tokens = [tok.strip().lower() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
-        mods = {"ctrl": "control down", "control": "control down", "shift": "shift down", "alt": "option down", "option": "option down", "cmd": "command down", "command": "command down"}
+        mods = {
+            "ctrl": "control down", "control": "control down",
+            "shift": "shift down",
+            "alt": "option down", "option": "option down",
+            "cmd": "command down", "command": "command down",
+            "meta": "command down", "win": "command down", "super": "command down",
+        }
         using = [mods[tok] for tok in tokens[:-1] if tok in mods]
         key = tokens[-1] if tokens else ""
-        special = {"enter": "return", "return": "return", "esc": "escape", "escape": "escape", "tab": "tab", "space": "space", "delete": "delete", "backspace": "delete", "up": "up arrow", "down": "down arrow", "left": "left arrow", "right": "right arrow"}
-        key_map = {"up arrow": 126, "down arrow": 125, "left arrow": 123, "right arrow": 124, "return": 36, "escape": 53, "tab": 48, "space": 49, "delete": 51}
+        special = {
+            "enter": "return", "return": "return", "esc": "escape", "escape": "escape",
+            "tab": "tab", "space": "space", "delete": "delete", "backspace": "delete",
+            "forwarddelete": "forwarddelete", "home": "home", "end": "end",
+            "pageup": "pageup", "page_up": "pageup", "pagedown": "pagedown", "page_down": "pagedown",
+            "up": "up arrow", "down": "down arrow", "left": "left arrow", "right": "right arrow",
+        }
+        key_map = {
+            "up arrow": 126, "down arrow": 125, "left arrow": 123, "right arrow": 124,
+            "return": 36, "escape": 53, "tab": 48, "space": 49, "delete": 51,
+            "forwarddelete": 117, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
+            "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
+            "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
+        }
         key_name = special.get(key, key)
         if key_name in key_map:
             script = f'tell application "System Events" to key code {key_map[key_name]}' + (f" using {{{', '.join(using)}}}" if using else "")
@@ -2080,13 +2122,15 @@ class RealRuntime(Runtime):
                 raw = (action.text or "").strip()
                 if not raw:
                     return ActionResult(False, "Missing app name for open_app.")
+                if raw.startswith("-"):
+                    return ActionResult(False, "Invalid app name for open_app.")
                 exe = shutil.which(raw)
                 if exe:
                     self._check_input()
                     _check_dispatch(dispatch_guard)
                     subprocess.Popen([exe], close_fds=True)
                 else:
-                    run([self._require("xdg-open"), raw])
+                    run([self._require("xdg-open"), "--", raw])
                 _input_delay(0.35, dispatch_guard)
                 return ActionResult(True, f"Opened {raw}.")
             xdotool = self._require("xdotool")
@@ -2119,7 +2163,10 @@ class RealRuntime(Runtime):
                     x, y = cur[0] + int(action.dx), cur[1] + int(action.dy)
                 else:
                     return ActionResult(False, "Missing move coordinates.")
-                run([xdotool, "mousemove", "--sync", str(x), str(y)])
+                w, h = self.size
+                x = max(0, min(max(0, w - 1), x))
+                y = max(0, min(max(0, h - 1), y))
+                run([xdotool, "mousemove", "--sync", "--", str(x), str(y)])
                 return ActionResult(True, f"Moved cursor to ({x}, {y}).")
             if t == "drag":
                 if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
@@ -2199,7 +2246,15 @@ class RealRuntime(Runtime):
                 return ActionResult(True, f"Typed {len(text)} characters.")
             if t in {"key", "key_down", "key_up"}:
                 tokens = [tok.strip().lower() for tok in (action.keys or "").replace(" ", "+").split("+") if tok.strip()]
-                alias = {"ctrl": "ctrl", "control": "ctrl", "enter": "Return", "return": "Return", "esc": "Escape", "escape": "Escape", "delete": "Delete", "del": "Delete", "backspace": "BackSpace", "tab": "Tab", "space": "space", "up": "Up", "down": "Down", "left": "Left", "right": "Right"}
+                alias = {
+                    "ctrl": "ctrl", "control": "ctrl", "meta": "Super_L", "win": "Super_L", "super": "Super_L",
+                    "enter": "Return", "return": "Return", "esc": "Escape", "escape": "Escape",
+                    "delete": "Delete", "del": "Delete", "backspace": "BackSpace", "tab": "Tab",
+                    "space": "space", "up": "Up", "down": "Down", "left": "Left", "right": "Right",
+                    "home": "Home", "end": "End", "insert": "Insert",
+                    "pageup": "Page_Up", "page_up": "Page_Up", "pagedown": "Page_Down", "page_down": "Page_Down",
+                    **{f"f{i}": f"F{i}" for i in range(1, 13)},
+                }
                 keys = [alias.get(tok, tok) for tok in tokens]
                 if t == "key_up":
                     targets = ([("key", k) for k in keys] if keys else

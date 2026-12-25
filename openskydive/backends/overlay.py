@@ -116,16 +116,12 @@ class ScreenOverlay:
             self.engine.apply(Action(**kwargs), ttl_ms=ttl_ms)
         except (OverlayError, TypeError, ValueError):
             pass
-        if self.displayed:
-            self._queue.put(("pulse", None))
 
     def clear(self) -> None:
         try:
             self.engine.clear()
         except OverlayError:
             pass
-        if self.displayed:
-            self._queue.put(("pulse", None))
 
     def snapshot(self) -> dict:
         """Return the current active-canvas scene snapshot."""
@@ -175,18 +171,27 @@ class ScreenOverlay:
             self.available = True
             self._ready.set()
 
+            last_snap: dict[str, Any] | None = None
+
             def tick() -> None:
+                nonlocal last_snap
                 try:
                     while True:
                         cmd, _payload = self._queue.get_nowait()
                         if cmd == "quit":
                             root.quit()
+                            try:
+                                root.destroy()
+                            except Exception:  # noqa: BLE001
+                                pass
                             return
                 except queue.Empty:
                     pass
                 try:
                     snap = self.engine.snapshot()
-                    self._draw_snapshot(canvas, snap)
+                    if snap != last_snap:
+                        last_snap = snap
+                        self._draw_snapshot(canvas, snap)
                 except Exception:  # noqa: BLE001
                     pass
                 try:
@@ -374,11 +379,11 @@ class ScreenOverlay:
             end = float(item.get("end_degrees") or 90.0)
             try:
                 if glass:
-                    canvas.create_arc(x - r - 3, y - r - 3, x + r + 3, y + r + 3, start=-end, extent=-(end - start),
+                    canvas.create_arc(x - r - 3, y - r - 3, x + r + 3, y + r + 3, start=-end, extent=(end - start),
                                       style="arc", outline=_mix_hex(color, t=0.76), width=width + max(8, width))
-                    canvas.create_arc(x - r, y - r, x + r, y + r, start=-end, extent=-(end - start),
+                    canvas.create_arc(x - r, y - r, x + r, y + r, start=-end, extent=(end - start),
                                       style="arc", outline=_mix_hex(color, t=0.46), width=width + max(3, width // 2))
-                canvas.create_arc(x - r, y - r, x + r, y + r, start=-end, extent=-(end - start),
+                canvas.create_arc(x - r, y - r, x + r, y + r, start=-end, extent=(end - start),
                                   style="arc", outline=color, width=width)
             except Exception:  # noqa: BLE001
                 pass
@@ -437,6 +442,3 @@ class ScreenOverlay:
                 set_affinity(hwnd, WDA_EXCLUDEFROMCAPTURE)
         except Exception:  # noqa: BLE001
             pass
-
-    def _noop(self) -> None:
-        pass

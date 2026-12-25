@@ -199,6 +199,21 @@ class Verdict:
         return {"decision": self.decision, "category": self.category, "reason": self.reason}
 
 
+_RISKY_OPEN_APP_EXTS = (
+    ".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jse", ".wsf", ".hta",
+    ".msi", ".scr", ".com", ".pif", ".sh", ".bash", ".zsh", ".command", ".appimage",
+)
+_RISKY_OPEN_APP_NAMES = {
+    "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+    "wt", "wt.exe", "terminal", "bash", "sh", "zsh", "regedit", "regedit.exe",
+    "diskpart", "diskpart.exe", "shutdown", "shutdown.exe", "reboot", "format",
+    "taskmgr", "taskmgr.exe", "msconfig", "msconfig.exe", "mmc", "mmc.exe",
+    "runas", "runas.exe", "sudo", "su", "osascript", "wscript", "cscript",
+    "mshta", "rundll32", "certutil",
+}
+_DRIVE_PREFIX_RE = re.compile(r"^[a-zA-Z]:")
+
+
 class SafetyPolicy:
     """Risk classifier implementing the confirmation policies."""
 
@@ -212,6 +227,47 @@ class SafetyPolicy:
     def disabled(self) -> bool:
         """True only for the explicit unsafe ``policy='off'`` opt-in."""
         return self.policy == "off"
+
+    def _assess_open_app(self, target: str) -> Verdict:
+        if self.vision_only:
+            return Verdict("block", "vision_only", "Use visible controls and keyboard input to open a target.")
+        raw = (target or "").strip()
+        low = raw.lower()
+        if raw.startswith(("\\\\", "//")):
+            return Verdict("block", "catastrophic", "Blocked: opening network share paths via open_app is not allowed.")
+        for pattern, why in BLOCK_PATTERNS:
+            if pattern.search(raw):
+                return Verdict("block", "catastrophic", f"Blocked: open_app target matches a {why}.")
+        if self.policy == "strict":
+            return Verdict("confirm", "strict", "Confirm opening this app, folder or link.")
+        category = self._classify_text(None, raw)
+        if category:
+            cat, matched = category
+            if self.policy == "permissive" and cat in {"external", "system"}:
+                return Verdict("allow")
+            return Verdict("confirm", cat, f"Opening '{raw[:60]}' looks {cat} ({matched}); confirm before continuing.")
+        if self.policy == "permissive":
+            return Verdict("allow")
+        if SENSITIVE_APP_PATTERN.search(raw):
+            return Verdict("confirm", "sensitive_app", f"Opening a sensitive app ({raw[:60]}) needs confirmation.")
+        is_path_or_flag = (
+            raw.startswith("-")
+            or "/" in raw
+            or "\\" in raw
+            or bool(_DRIVE_PREFIX_RE.match(raw))
+        )
+        base_name = low.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
+        if (
+            is_path_or_flag
+            or base_name in _RISKY_OPEN_APP_NAMES
+            or base_name.endswith(_RISKY_OPEN_APP_EXTS)
+        ):
+            return Verdict(
+                "confirm",
+                "system",
+                f"Opening executable, script, path or system tool '{raw[:60]}' needs confirmation.",
+            )
+        return Verdict("allow")
 
     def assess(
         self,
@@ -241,10 +297,7 @@ class SafetyPolicy:
                 "Safety guards are disabled by the explicit 'off' policy.",
             )
         if t == "open_app":
-            if self.vision_only:
-                return Verdict("block", "vision_only", "Use visible controls and keyboard input to open a target.")
-            if self.policy == "strict":
-                return Verdict("confirm", "strict", "Confirm opening this app, folder or link.")
+            return self._assess_open_app(action.text or "")
         if t in NEVER_ASK:
             return Verdict("allow")
 
@@ -329,9 +382,6 @@ class SafetyPolicy:
                 return Verdict("confirm", "strict", "Strict policy: every key press needs confirmation.")
             return Verdict("allow")
 
-        if t in {"click", "double_click", "right_click", "middle_click", "mouse_down", "drag"} and self.policy == "strict":
-            return Verdict("confirm", "strict", "Strict policy: every desktop input needs confirmation.")
-
         return Verdict("allow")
 
     def _classify_text(self, hint: str | None, text: str) -> tuple[str, str] | None:
@@ -349,5 +399,6 @@ class SafetyPolicy:
             "strict": "Ask before opening an app, clicking, dragging, pressing keys or typing.",
             "balanced": "Ask before sending, deleting, paying and system-changing actions; block catastrophic commands.",
             "permissive": "Ask only before destructive and financial actions; block catastrophic commands.",
+            "guide": "Read-only preview mode: show annotations without sending desktop input.",
             "off": "UNSAFE: all safety guards are disabled; actions run without confirmation, blocking or review.",
         }.get(policy, "")

@@ -246,22 +246,6 @@ _ALLOWED_FIELDS: dict[str, set[str]] = {
     "noop": {"type", "text"},
 }
 
-_COMMON_ANNOTATE_FIELDS = {
-    "text",
-    "style",
-    "font",
-    "size",
-    "color",
-    "fill",
-    "stroke",
-    "width",
-    "emphasized",
-    "tint",
-    "id",
-    "canvas_id",
-    "ttl_ms",
-}
-
 
 def _fail(message: str, code: str = INVALID_ACTION) -> None:
     raise ProtocolError(code, message)

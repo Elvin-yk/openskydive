@@ -503,6 +503,7 @@ def test_daemon_with_embedded_gateway_and_loopback_origin(tmp_path: Path):
             store=store,
             persist_settings=False,
             embed_gateway=True,
+            allowed_origins={"http://127.0.0.1:5173"},
         )
 
         async with TestServer(app) as server:
@@ -510,11 +511,15 @@ def test_daemon_with_embedded_gateway_and_loopback_origin(tmp_path: Path):
             settings.gateway_url = str(server.make_url("/gateway/v1/ws")).replace("http://", "ws://")
 
             async with TestClient(server) as http:
-                # Loopback dev shell origin (different port) must be allowed.
+                # Explicitly allowlisted loopback dev shell origin must be allowed.
                 r = await http.get("/api/health", headers={"Origin": "http://127.0.0.1:5173"})
                 assert r.status == 200
                 body = await r.json()
                 assert body["gateway_mode"] is True
+
+                # Unlisted loopback origins must be rejected.
+                r_denied = await http.get("/api/health", headers={"Origin": "http://127.0.0.1:3000"})
+                assert r_denied.status == 403
 
                 r_gw = await http.get("/gateway/v1/health")
                 assert r_gw.status == 200

@@ -769,6 +769,7 @@ class _LocalOmniRuntime:
         start_pos: int,
         max_new: int,
         cancel_event: threading.Event | None,
+        stop_event: threading.Event | None = None,
         on_line: Callable[[str], None] | None,
         live: LiveOmniInput | None = None,
         graph: DecodeGraph | None = None,
@@ -788,6 +789,9 @@ class _LocalOmniRuntime:
         for _ in range(max_new):
             if cancel_event is not None and cancel_event.is_set():
                 raise TurnCancelledError()
+            if stop_event is not None and stop_event.is_set():
+                hit_stop = True
+                break
             if live:
                 live.between_tokens()
             tid = int(next_tok.item())
@@ -845,7 +849,7 @@ class _LocalOmniRuntime:
         if cancel_event is not None and cancel_event.is_set():
             raise TurnCancelledError()
 
-        if self.compact:
+        if self.compact and not (stop_event is not None and stop_event.is_set()):
             # A syntactically valid prefix can still be part of a number or a
             # longer entry. The final forward pass already predicted the next ID.
             if (len(gen_ids) == max_new and not hit_stop and decoded_text.rpartition("\n")[2].strip()
@@ -875,6 +879,7 @@ class _LocalOmniRuntime:
         audio_pcm16: bytes | None = None,
         session_state: _SessionKVState | None = None,
         cancel_event: threading.Event | None = None,
+        stop_event: threading.Event | None = None,
         on_line: Callable[[str], None] | None = None,
     ) -> tuple[str, int, int, float]:
         """Run one GPU inference turn and return ``(text, in_tokens, out_tokens, latency_ms)``."""
@@ -900,7 +905,7 @@ class _LocalOmniRuntime:
             if session_state is not None and session_state.live is not None:
                 return self._generate_live(
                     session_state, task, screen_size, curr_jpeg, prev_jpeg or b"", audio_pcm16 or b"", history_lines,
-                    user_messages, instructions, cancel_event, on_line, t0, observation,
+                    user_messages, instructions, cancel_event, on_line, t0, observation, stop_event=stop_event,
                 )
             if self.kv_mode == "stateless" or self._system_prefix_kv is None:
                 return self._generate_stateless(
@@ -915,6 +920,7 @@ class _LocalOmniRuntime:
                     audio_list=audio_list,
                     session_state=session_state,
                     cancel_event=cancel_event,
+                    stop_event=stop_event,
                     on_line=on_line,
                     t0=t0,
                 )
@@ -1011,6 +1017,7 @@ class _LocalOmniRuntime:
                     start_pos=max_pos_in_delta + 1,
                     max_new=max_new,
                     cancel_event=cancel_event,
+                    stop_event=stop_event,
                     on_line=on_line,
                 )
 
@@ -1205,7 +1212,7 @@ class _LocalOmniRuntime:
                     graph = None
                 text, tokens, _ = self._decode_incremental(
                     logits=out.logits, kv=kv, start_pos=cursor, max_new=budget,
-                    cancel_event=cancel, on_line=on_line, live=live, graph=graph,
+                    cancel_event=cancel, stop_event=stop_event, on_line=on_line, live=live, graph=graph,
                 )
             finally:
                 if graph is not None:
@@ -1228,6 +1235,7 @@ class _LocalOmniRuntime:
         on_line: Callable[[str], None] | None,
         t0: float,
         observation: str = "",
+        stop_event: threading.Event | None = None,
     ) -> tuple[str, int, int, float]:
         from transformers.cache_utils import DynamicCache
 
@@ -1276,6 +1284,7 @@ class _LocalOmniRuntime:
             start_pos=int(pos.max().item()) + 1,
             max_new=max_new,
             cancel_event=cancel_event,
+            stop_event=stop_event,
             on_line=on_line,
         )
         latency_ms = (time.perf_counter() - t0) * 1000.0
@@ -1340,6 +1349,7 @@ class _LocalOmniSession(AdapterSession):
         if req.turn_id in self._cancelled_turns:
             raise asyncio.CancelledError()
 
+        stop_ev = threading.Event()
         cancel_ev = threading.Event()
         self._active_cancels[req.turn_id] = cancel_ev
 
@@ -1385,6 +1395,7 @@ class _LocalOmniSession(AdapterSession):
                     audio_pcm16=audio_snapshot,
                     session_state=self._state,
                     cancel_event=cancel_ev,
+                    stop_event=stop_ev,
                     # A v2 suffix applies to the entire response, including
                     # earlier lines. Validate it before releasing any action.
                     on_line=on_line if self.runtime.compact and self._v2_profile is None else None,
@@ -1448,7 +1459,7 @@ class _LocalOmniSession(AdapterSession):
                         streamed_lines = True
                         if norm_action["type"] in TERMINAL_ACTION_TYPES:
                             finish_reason = norm_action["type"]
-                            cancel_ev.set()
+                            stop_ev.set()
                             break
                 elif kind == "cancelled":
                     raise asyncio.CancelledError()

@@ -134,11 +134,11 @@ class Store:
     def get_events(self, session_id: str, limit: int = 500) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, session_id, ts, type, data FROM events WHERE session_id = ? ORDER BY id ASC LIMIT ?",
+                "SELECT id, session_id, ts, type, data FROM events WHERE session_id = ? ORDER BY id DESC LIMIT ?",
                 (session_id, limit),
             ).fetchall()
         out: list[dict[str, Any]] = []
-        for r in rows:
+        for r in reversed(rows):
             item = dict(r)
             try:
                 item["data"] = json.loads(item["data"])

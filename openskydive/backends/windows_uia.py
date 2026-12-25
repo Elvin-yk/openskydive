@@ -215,7 +215,23 @@ class WindowsControls:
         self._closed = threading.Event()
 
     def _work(self, com: Any) -> None:
-        com.CoInitializeEx(com.COINIT_MULTITHREADED)
+        try:
+            com.CoInitializeEx(com.COINIT_MULTITHREADED)
+        except Exception:
+            self.status = "unavailable"
+            try:
+                job = self._jobs.get_nowait()
+            except queue.Empty:
+                job = None
+            finally:
+                self._busy.release()
+            if job is not None:
+                _, future, _ = job
+                try:
+                    future.set_result(None)
+                except concurrent.futures.InvalidStateError:
+                    pass
+            return
         client = None
         try:
             while (job := self._jobs.get()) is not None:
@@ -415,17 +431,6 @@ class WindowsControls:
             return False
         owner = snapshot.taskbar or snapshot.window
         return self.top_window(*target.center) == owner[0]
-
-    async def verify(self, snapshot: ControlSnapshot, target: Control, *,
-                     point: tuple[int, int] | None = None) -> bool:
-        def current():
-            return (self.current(snapshot, target) and
-                    (point is None or (target.contains(*point) and self.top_window(*point) == snapshot.window[0])))
-
-        def check(client, valid):
-            return (current() and bool(client.resolve(target, snapshot.size, window=snapshot.window, point=point))
-                    and valid() and current())
-        return bool(await self._call(check, 0.5))
 
     async def read_effect(self, snapshot: ControlSnapshot, target: Control) -> str:
         """Read a specific post-click state without relaxing the identity check for dispatch."""

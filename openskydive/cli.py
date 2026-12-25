@@ -207,7 +207,7 @@ async def _run_server(args: argparse.Namespace) -> int:
                 f"  console : {url}",
                 f"  desktop : {mode}" + (" (virtual demo desktop)" if mode == "virtual" else " (isolated page)" if mode == "browser" else " (live screen)"),
                 f"  provider: {settings.provider} · {settings.effective_model}",
-                f"  safety  : {settings.policy} policy · monitor={settings.monitor}",
+                f"  safety  : {settings.policy} policy",
                 *(["  WARNING : policy 'off' disables ALL safety guards; desktop actions run without confirmation."]
                   if not settings.safety_guards_enabled else []),
                 "",
@@ -561,12 +561,26 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     if getattr(args, "preload", False) and stt.mode in {"sensevoice", "paraformer", "local"}:
         print(f"Preloading gateway STT ({stt.backend_name})...", flush=True)
         await asyncio.to_thread(stt.preload)
+    loopback = args.host in {"127.0.0.1", "localhost", "::1"}
+    if not loopback and not tokens and os.environ.get("OPENSKYDIVE_GATEWAY_ALLOW_UNAUTHENTICATED") != "1":
+        print(
+            f"error: refusing to bind unauthenticated gateway to {args.host}. "
+            "Pass --token or set OPENSKYDIVE_GATEWAY_ALLOW_UNAUTHENTICATED=1.",
+            file=sys.stderr,
+        )
+        return 2
     app = create_gateway_app(settings, registry=registry, auth_tokens=tokens, stt=stt,
-                             max_sessions=args.max_sessions, max_audio_requests=args.max_audio_requests)
+                             max_sessions=args.max_sessions, max_audio_requests=args.max_audio_requests,
+                             max_sessions_per_connection=getattr(args, "max_sessions_per_connection", None))
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
-    await site.start()
+    try:
+        await site.start()
+    except OSError as exc:
+        print(f"error: could not bind {args.host}:{args.port}: {exc}", file=sys.stderr)
+        await runner.cleanup()
+        return 2
     base = f"{_connectable_host(args.host)}:{args.port}/gateway/v1"
     if speech_only:
         print(f"OpenSkydive local ASR {__version__} listening on http://{base}/audio/transcriptions")
@@ -693,6 +707,13 @@ async def _run_daemon(args: argparse.Namespace) -> int:
         return 2
     mode = runtime.mode
     store = Store(db_path())
+    store.mark_stale_running()
+    loopback = args.host in {"127.0.0.1", "localhost", "::1"}
+    if not loopback:
+        print(
+            f"warning: binding daemon to {args.host} exposes desktop control to other machines on the network.",
+            file=sys.stderr,
+        )
     tokens = {settings.gateway_token} if embedded and settings.gateway_token else set()
     app = create_app(
         settings,
@@ -705,7 +726,12 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, args.host, args.port)
-    await site.start()
+    try:
+        await site.start()
+    except OSError as exc:
+        print(f"error: could not bind {args.host}:{args.port}: {exc}", file=sys.stderr)
+        await runner.cleanup()
+        return 2
     url = f"http://{args.host}:{args.port}"
     print(f"OpenSkydive Client Daemon {__version__} ({mode}) listening on {url}")
     print(f"  gateway_url     : {settings.gateway_url or '(direct local provider)'}")
@@ -778,6 +804,8 @@ def build_parser() -> argparse.ArgumentParser:
     gw.add_argument("--token", default="", help="Optional Bearer token required by clients")
     gw.add_argument("--max-sessions", type=_positive_count,
                     help="Limit model sessions including startup and disconnected sessions awaiting resume")
+    gw.add_argument("--max-sessions-per-connection", type=_positive_count,
+                    help="Limit concurrent sessions created on a single WebSocket connection")
     gw.add_argument("--max-audio-requests", type=_positive_count,
                     help="Limit simultaneous speech streams and file transcriptions together")
     gw.add_argument("--adapter", default=None, help="LoRA directory for qwen-stream, or local path / Hub ID for local-omni")

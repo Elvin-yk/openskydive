@@ -1,12 +1,13 @@
 import { useState } from "react";
+import { daemonHeaders } from "../shared/client";
 import { holoFailure, holoLabels, holoReasons, holoStages, useHoloWorker } from "../shared/holo";
 import { Toggle, type Editor } from "./ConnectionForm";
 
 type Command = "load" | "restart" | "unload";
 
-function HoloStatus({ http, revision, dirty, manual }: { http: string; revision?: number; dirty: boolean; manual: boolean }) {
+function HoloStatus({ http, token, revision, dirty, manual }: { http: string; token: string; revision?: number; dirty: boolean; manual: boolean }) {
   const [command, setCommand] = useState<Command | null>(null);
-  const [worker, setWorker] = useHoloWorker(http, !!command);
+  const [worker, setWorker] = useHoloWorker(http, !!command, token);
   const [error, setError] = useState("");
 
   async function run(action: Command) {
@@ -14,7 +15,7 @@ function HoloStatus({ http, revision, dirty, manual }: { http: string; revision?
     setError("");
     try {
       const response = await fetch(http + "/api/holo", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: daemonHeaders(token, { "Content-Type": "application/json" }),
         body: JSON.stringify({ action, connection_revision: revision }),
       });
       if (!response.ok) throw new Error(response.status === 409 ? "请停止任务并重新打开设置。" : "操作失败，请检查本机服务。");
@@ -68,7 +69,7 @@ function HoloStatus({ http, revision, dirty, manual }: { http: string; revision?
   );
 }
 
-export function HoloPanel({ saved, draft: d, update, http, dirty }: Editor & { http: string; dirty: boolean }) {
+export function HoloPanel({ saved, draft: d, update, http, token = "", dirty }: Editor & { http: string; token?: string; dirty: boolean }) {
   const local = saved.grounder_base_url?.replace(/\/+$/, "") === "local://holo";
   return (
     <section>
@@ -77,7 +78,7 @@ export function HoloPanel({ saved, draft: d, update, http, dirty }: Editor & { h
         <Toggle label="Holo" checked={d.holoEnabled} change={holoEnabled => update({ holoEnabled })} />
       </div>
       {d.holoEnabled && <>
-        {local && saved.grounder_model && <HoloStatus http={http} revision={saved.connection_revision} dirty={dirty}
+        {local && saved.grounder_model && <HoloStatus http={http} token={token} revision={saved.connection_revision} dirty={dirty}
           manual={saved.holo_load === "manual"} />}
         <p>在独立进程中运行。未就绪时继续使用主模型和已启用的本地检查。{d.output === "flash" && d.profile === null &&
           "Flash 电脑操作仅在模型请求精定位时调用 Holo。"}</p>

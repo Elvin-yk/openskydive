@@ -83,6 +83,7 @@ class HoloWorker:
         self._deadline: asyncio.TimerHandle | None = None
         self._lock = asyncio.Lock()
         self._job: asyncio.Task | None = None
+        self._stopping = False
         self._proc: asyncio.subprocess.Process | None = None
         self._request = 0
         self._pending: asyncio.Future | None = None
@@ -164,13 +165,19 @@ class HoloWorker:
             self._restart = None
             self.stage = ""
         if self._job is not None:
-            if not self._job.done():
-                self._retire("manual")
-            await asyncio.shield(self._job)
-            self._job = None
+            self._stopping = True
+            try:
+                if not self._job.done():
+                    self._retire("manual")
+                await asyncio.shield(self._job)
+                self._job = None
+            finally:
+                self._stopping = False
 
     def available(self) -> bool:
         """Wake evicted workers without stalling an input on a cold load."""
+        if self._stopping:
+            return False
         if self.state == "unloaded" and self.reason in ("on_demand", "idle") and self._load != "manual":
             self._start()
         return self.state == "ready"

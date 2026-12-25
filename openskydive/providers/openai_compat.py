@@ -359,8 +359,7 @@ def _decode_inclusive(raw: str, ctx: PlanContext, *, tool_reply: bool = False) -
         return flash.decode(data, ctx)
     if set(data) - {"thought", "message", "action"}:
         raise NormalizedEnvelopeError("extra_fields")
-    if tool_reply:
-        data["action"] = validate_desktop_step(data["action"], vision_only=ctx.vision_only)
+    data["action"] = validate_desktop_step(data["action"], vision_only=ctx.vision_only)
     item, = _convert_tool_steps([data["action"]], ctx)
     if ctx.response_types and item.get("type") not in ctx.response_types:
         if item.get("type") == "done" and ctx.next_arrow and not ctx.metadata.get("read_only"):
@@ -741,7 +740,7 @@ class OpenAICompatProvider(Provider):
                     total_tokens=_to_int(usage.get("total_tokens") or 0),
                 )
             choices = event.get("choices")
-            if (choices is None or choices == []) and isinstance(usage, dict):
+            if choices is None or choices == []:
                 return
             if (finish_reason is not None or not isinstance(choices, list) or len(choices) != 1
                     or not isinstance(choices[0], dict) or type(choices[0].get("index", 0)) is not int
@@ -1050,11 +1049,8 @@ class OpenAICompatProvider(Provider):
         session = self._session
         owned = False
         if session is None or session.closed:
-            session = aiohttp.ClientSession(timeout=timeout)
-            if self._reuse_connections:
-                self._session = session
-            else:
-                owned = True
+            session = aiohttp.ClientSession(timeout=timeout, cookie_jar=aiohttp.DummyCookieJar())
+            owned = True
         try:
             async with session.post(url, allow_redirects=False, headers=self._headers(), json=payload, timeout=timeout) as resp:
                 await raise_for_status(resp, "OpenAI-compatible")

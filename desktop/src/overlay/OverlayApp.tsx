@@ -22,6 +22,67 @@ export function OverlayApp() {
   const seqRef = useRef(0);
 
   useEffect(() => {
+    let raf = 0;
+    let expiryTimer: number | null = null;
+
+    const clearExpiry = () => {
+      if (expiryTimer !== null) {
+        window.clearTimeout(expiryTimer);
+        expiryTimer = null;
+      }
+    };
+
+    const scheduleRender = () => {
+      if (!raf) raf = requestAnimationFrame(render);
+    };
+
+    const render = () => {
+      raf = 0;
+      clearExpiry();
+      const canvas = canvasRef.current;
+      const now = Date.now();
+      legacyRef.current = legacyRef.current.filter((v) => v.expiresAtMs > now);
+      fallbackRef.current = fallbackRef.current.filter((v) => v.expiresAtMs > now);
+      let activeSnapshotItemsList: ReturnType<typeof activeSnapshotItems> = [];
+      if (snapshotRef.current) {
+        activeSnapshotItemsList = activeSnapshotItems(snapshotRef.current, now);
+        if (activeSnapshotItemsList.length === 0) {
+          snapshotRef.current = null;
+        }
+      }
+      if (canvas) {
+        const dpr = window.devicePixelRatio || 1;
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+          canvas.width = Math.round(w * dpr);
+          canvas.height = Math.round(h * dpr);
+        }
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          const snapshot = snapshotRef.current;
+          const legacy = [...legacyRef.current, ...fallbackRef.current];
+          const style = snapshot?.render_style === "classic" ? "classic" : undefined;
+          renderSnapshot(ctx, snapshot, w, h, now, { clear: true, legacy, style });
+        }
+      }
+      // Keep 60fps rAF running only for time-animated legacy/fallback visuals.
+      if (legacyRef.current.length > 0 || fallbackRef.current.length > 0) {
+        raf = requestAnimationFrame(render);
+      } else if (activeSnapshotItemsList.length > 0) {
+        let nextExpiry = Infinity;
+        for (const item of activeSnapshotItemsList) {
+          const exp = normalizeEpochMs(item.expires_at_epoch);
+          if (exp !== null && exp > now && exp < nextExpiry) nextExpiry = exp;
+        }
+        if (Number.isFinite(nextExpiry)) {
+          const delay = Math.min(2_147_483_647, Math.max(16, Math.ceil(nextExpiry - now + 16)));
+          expiryTimer = window.setTimeout(scheduleRender, delay);
+        }
+      }
+    };
+
     const off = window.skydiveShell?.onOverlayEvent((msg: OverlayEventMessage) => {
       const now = Date.now();
       if (Array.isArray(msg.screen) && msg.screen.length === 2) {
@@ -38,6 +99,7 @@ export function OverlayApp() {
         snapshotRef.current = null;
         legacyRef.current = [];
         fallbackRef.current = [];
+        scheduleRender();
         return;
       }
       if (msg.kind === "overlay_snapshot") {
@@ -47,6 +109,7 @@ export function OverlayApp() {
         screenRef.current = normalized.screen;
         fallbackRef.current = [];
         snapshotRef.current = activeSnapshotItems(normalized, now).length > 0 ? normalized : null;
+        scheduleRender();
         return;
       }
       if (msg.kind === "overlay_action") {
@@ -61,6 +124,7 @@ export function OverlayApp() {
         );
         if (visual) {
           fallbackRef.current.push({ ...visual, id: `fallback-${(seqRef.current += 1)}` });
+          scheduleRender();
         }
         return;
       }
@@ -74,6 +138,7 @@ export function OverlayApp() {
           ),
           id: `ao-${now}-${(seqRef.current += 1)}`,
         });
+        scheduleRender();
         return;
       }
       if (msg.kind === "annotation" && msg.annotation) {
@@ -87,42 +152,16 @@ export function OverlayApp() {
             expiresAtMs,
           }),
         });
+        scheduleRender();
       }
     });
 
-    let raf = 0;
-    const render = () => {
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const dpr = window.devicePixelRatio || 1;
-        const w = window.innerWidth;
-        const h = window.innerHeight;
-        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
-          canvas.width = Math.round(w * dpr);
-          canvas.height = Math.round(h * dpr);
-        }
-        const ctx = canvas.getContext("2d");
-        if (ctx) {
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          const now = Date.now();
-          legacyRef.current = legacyRef.current.filter((v) => v.expiresAtMs > now);
-          fallbackRef.current = fallbackRef.current.filter((v) => v.expiresAtMs > now);
-          if (snapshotRef.current) {
-            if (activeSnapshotItems(snapshotRef.current, now).length === 0) {
-              snapshotRef.current = null;
-            }
-          }
-          const snapshot = snapshotRef.current;
-          const legacy = [...legacyRef.current, ...fallbackRef.current];
-          renderSnapshot(ctx, snapshot, w, h, now, { clear: true, legacy });
-        }
-      }
-      raf = requestAnimationFrame(render);
-    };
-
-    raf = requestAnimationFrame(render);
+    window.addEventListener("resize", scheduleRender);
+    scheduleRender();
     return () => {
-      cancelAnimationFrame(raf);
+      if (raf) cancelAnimationFrame(raf);
+      clearExpiry();
+      window.removeEventListener("resize", scheduleRender);
       off?.();
     };
   }, []);

@@ -49,7 +49,7 @@ export const holoReasons: Record<string, string> = {
   timeout: "定位进程超时，已停止。", process: "定位进程已退出。", model: "模型加载或推理失败。",
 };
 
-export function useHoloWorker(http: string | undefined, paused = false) {
+export function useHoloWorker(http: string | undefined, paused = false, token = "") {
   const [worker, setWorker] = useState<Worker | null>(null);
   useEffect(() => {
     if (!http) {
@@ -61,7 +61,11 @@ export function useHoloWorker(http: string | undefined, paused = false) {
     async function poll() {
       if (!document.hidden) {
         try {
-          const response = await fetch(http + "/api/holo", { signal: controller.signal, cache: "no-store" });
+          const response = await fetch(http + "/api/holo", {
+            signal: controller.signal,
+            cache: "no-store",
+            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+          });
           if (!response.ok) throw new Error();
           const data = await response.json() as Worker;
           if (!controller.signal.aborted) setWorker(data);
@@ -73,7 +77,7 @@ export function useHoloWorker(http: string | undefined, paused = false) {
     }
     if (!paused) void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [http, paused]);
+  }, [http, paused, token]);
   return [worker, setWorker] as const;
 }
 

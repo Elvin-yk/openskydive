@@ -122,9 +122,15 @@ def _unescape_type_text(text: str) -> str:
 
 def _parse_int(tok: str) -> int:
     try:
-        return int(round(float(tok)))
+        val = float(tok)
     except (TypeError, ValueError) as exc:
         raise ActionError(f"expected a number, got {tok!r}") from exc
+    if not math.isfinite(val):
+        raise ActionError(f"expected a finite number, got {tok!r}")
+    try:
+        return int(round(val))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ActionError(f"expected a finite number, got {tok!r}") from exc
 
 
 def _parse_float(tok: str) -> float:
