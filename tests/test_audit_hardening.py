@@ -544,3 +544,44 @@ def test_local_commands_unquoted_type_and_zh_scroll_more():
     scroll_more = router.match("向下滚多一点")
     assert scroll_more is not None and scroll_more[0].action.type == "scroll"
     assert abs(scroll_more[0].action.amount or 0) > 3
+
+
+def test_read_audio_upload_preserves_middleware_cached_body():
+    from aiohttp import web
+    from openskydive.providers.transcription import AudioUploadError, read_audio_upload
+
+    async def scenario():
+        @web.middleware
+        async def cache_body(request, handler):
+            await request.read()
+            return await handler(request)
+
+        async def upload(request):
+            try:
+                data, filename, content_type, _, _ = await read_audio_upload(request, max_bytes=64)
+            except AudioUploadError as exc:
+                return web.json_response({"error": exc.message}, status=exc.status)
+            return web.json_response({
+                "size": len(data),
+                "filename": filename,
+                "content_type": content_type,
+                "matched": data == b"R" * 32,
+            })
+
+        app = web.Application(middlewares=[cache_body])
+        app.router.add_post("/upload", upload)
+        async with TestServer(app) as server:
+            async with TestClient(server) as http:
+                r_ok = await http.post("/upload", data=b"R" * 32, headers={"Content-Type": "audio/wav"})
+                assert r_ok.status == 200
+                body = await r_ok.json()
+                assert body == {
+                    "size": 32,
+                    "filename": "voice.wav",
+                    "content_type": "audio/wav",
+                    "matched": True,
+                }
+                r_big = await http.post("/upload", data=b"X" * 128, headers={"Content-Type": "audio/wav"})
+                assert r_big.status == 413
+
+    asyncio.run(scenario())

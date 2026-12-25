@@ -31,7 +31,10 @@ from training.qwen4_arch import (
 
 
 def _tiny_qwen4_config(num_layers: int = 8):
-    from transformers import Qwen4MoeConfig
+    transformers = pytest.importorskip("transformers")
+    Qwen4MoeConfig = getattr(transformers, "Qwen4MoeConfig", None)
+    if Qwen4MoeConfig is None:
+        pytest.skip("Installed transformers does not provide Qwen4MoeConfig")
 
     layer_types = ["linear_attention", "linear_attention", "linear_attention", "full_attention"] * (
         num_layers // 4
@@ -89,7 +92,11 @@ def _tiny_qwen4_config(num_layers: int = 8):
 
 
 def _tiny_qwen4_model():
-    from transformers import Qwen4MoeForConditionalGeneration
+    pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    Qwen4MoeForConditionalGeneration = getattr(transformers, "Qwen4MoeForConditionalGeneration", None)
+    if Qwen4MoeForConditionalGeneration is None:
+        pytest.skip("Installed transformers does not provide Qwen4MoeForConditionalGeneration")
 
     cfg = _tiny_qwen4_config()
     return cfg, Qwen4MoeForConditionalGeneration(cfg)

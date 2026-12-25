@@ -108,6 +108,12 @@ async def read_audio_upload(
             raise AudioUploadError(400, f"Invalid multipart audio payload: {exc}") from exc
         return audio_bytes, filename, content_type, language, model
 
+    cached = getattr(request, "_read_bytes", None)
+    if cached is not None:
+        if len(cached) > max_bytes:
+            raise AudioUploadError(413, "Audio payload too large (max 15 MB).")
+        return bytes(cached), _audio_filename_for_content_type(content_type), content_type, language, model
+
     chunks = []
     total = 0
     async for chunk in request.content.iter_chunked(65536):

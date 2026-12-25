@@ -22,6 +22,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 defaults:
   run:
     shell: bash
@@ -46,7 +50,12 @@ jobs:
           - ubuntu-latest
           - windows-latest
           - ${{ inputs.stage-release && 'macos-latest' || 'macos-26-intel' }}
-        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python: ${{ fromJSON(inputs.stage-release && '["3.10","3.11","3.12","3.13","3.14"]' || '["3.12"]') }}
+        include:
+          - os: ubuntu-latest
+            python: "3.10"
+          - os: ubuntu-latest
+            python: "3.14"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,10 +63,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install package + test deps
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]" "pytest>=9.2"
+        run: python -m pip install -e ".[dev]" "pytest>=9.2"
       - name: Exercise real audio codecs without ASR weights
         if: matrix.os == 'windows-latest' && matrix.python == '3.12'
         run: |
@@ -88,7 +97,7 @@ jobs:
         if: matrix.python == '3.12'
         run: python scripts/check_install.py --baseline-repo .openskydive/install-baseline
       - name: Test actual X11 and GTK controls on a private Xvfb display
-        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.11'
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.10'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends xvfb xauth xdotool scrot dbus-x11 at-spi2-core \
@@ -106,13 +115,17 @@ jobs:
           xcrun clang -fobjc-arc -framework Cocoa benchmarks/macos_ax_smoke.m -o "$RUNNER_TEMP/ax-smoke"
           "$RUNNER_TEMP/ax-smoke"
       - name: Demo CLI doctor
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: python -m openskydive doctor --demo
       - name: Demo CLI task run
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: |
           python -m openskydive run "Write a note: ci smoke test" --demo --yes
       - name: Virtual desktop benchmark
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: python -m openskydive bench --repeat 1
       - name: Dataset and training CLI help
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: |
           python training/check_dataset.py training/data/virtual training/data/virtual_v2 training/data/videocua_sample training/data/distilled_astra_sample training/data/synthetic_ui_sample
           python training/train_lora.py --help
@@ -131,8 +144,63 @@ jobs:
           python training/eval_engine_l2.py --help
           python training/verify_v2_release.py --help
 
+  desktop-ui:
+    name: Desktop UI & unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install locked desktop dependencies without lifecycle scripts
+        run: npm --prefix desktop ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always
+      - name: Verify and compile the desktop client
+        run: |
+          node --experimental-strip-types --test desktop/tests/*.test.mjs
+          npm --prefix desktop run typecheck
+          npm --prefix desktop run build:web
+
+  windows-integration:
+    name: Windows HUD & isolated apps
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          architecture: x64
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install locked desktop dependencies without lifecycle scripts
+        run: npm --prefix desktop ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always
+      - name: Compile the desktop client
+        run: npm --prefix desktop run build:web
+      - name: Exercise the built HUD and isolated applications in headless Edge
+        env:
+          OPENSKYDIVE_TEST_HUD: "1"
+          OPENSKYDIVE_TEST_BROWSER: "1"
+        run: |
+          python -m venv .venv
+          .venv/Scripts/python.exe -m pip install -e ".[dev,browser]" "pytest>=9.2"
+          .venv/Scripts/python.exe -m pytest -vv --durations=10 -o faulthandler_timeout=90 -o faulthandler_exit_on_timeout=true tests/test_hud_integration.py tests/test_settings_integration.py tests/test_windows_apps.py
+      - name: Check UI Automation on a private Win32 desktop
+        run: |
+          .venv/Scripts/python.exe -m benchmarks.windows_uia_smoke
+          .venv/Scripts/python.exe -m benchmarks.windows_apps.win32
+
   desktop:
-    name: Desktop and release packages · Windows x64
+    name: Desktop release package · Windows x64
     runs-on: windows-latest
     timeout-minutes: 25
     outputs:
@@ -146,29 +214,16 @@ jobs:
         with:
           python-version: "3.13"
           architecture: x64
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
           package-manager-cache: false
       - name: Install locked desktop dependencies without lifecycle scripts
         run: npm --prefix desktop ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always
-      - name: Verify and compile the desktop client
-        run: |
-          node --experimental-strip-types --test desktop/tests/*.test.mjs
-          npm --prefix desktop run typecheck
-          npm --prefix desktop run build:web
-      - name: Exercise the built HUD and isolated applications in headless Edge
-        env:
-          OPENSKYDIVE_TEST_HUD: "1"
-          OPENSKYDIVE_TEST_BROWSER: "1"
-        run: |
-          python -m venv .venv
-          .venv/Scripts/python.exe -m pip install -e ".[dev,browser]" "pytest>=9.2"
-          .venv/Scripts/python.exe -m pytest -vv --durations=10 -o faulthandler_timeout=90 -o faulthandler_exit_on_timeout=true tests/test_hud_integration.py tests/test_settings_integration.py tests/test_windows_apps.py
-      - name: Check UI Automation on a private Win32 desktop
-        run: |
-          .venv/Scripts/python.exe -m benchmarks.windows_uia_smoke
-          .venv/Scripts/python.exe -m benchmarks.windows_apps.win32
+      - name: Compile the desktop client
+        run: npm --prefix desktop run build:web
       - name: Build, install and smoke-test the release files
         id: build
         env:
@@ -206,6 +261,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"

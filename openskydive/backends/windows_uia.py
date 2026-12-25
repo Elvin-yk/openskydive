@@ -432,6 +432,17 @@ class WindowsControls:
         owner = snapshot.taskbar or snapshot.window
         return self.top_window(*target.center) == owner[0]
 
+    async def verify(self, snapshot: ControlSnapshot, target: Control, *,
+                     point: tuple[int, int] | None = None) -> bool:
+        def current():
+            return (self.current(snapshot, target) and
+                    (point is None or (target.contains(*point) and self.top_window(*point) == snapshot.window[0])))
+
+        def check(client, valid):
+            return (current() and bool(client.resolve(target, snapshot.size, window=snapshot.window, point=point))
+                    and valid() and current())
+        return bool(await self._call(check, 0.5))
+
     async def read_effect(self, snapshot: ControlSnapshot, target: Control) -> str:
         """Read a specific post-click state without relaxing the identity check for dispatch."""
         if target.state not in (0, 1) or target.pattern not in ("Toggle", "SelectionItem"):

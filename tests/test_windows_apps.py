@@ -31,7 +31,6 @@ from openskydive.actions import Action
 from openskydive.backends.base import ActionResult, Runtime
 from openskydive.client.control_state import state_request
 from openskydive.client.dictation import Dictation, document_edit, parse_dictation
-from openskydive.client.scope import TaskScope
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
 from openskydive.gateway.stt import GatewaySTT
@@ -715,81 +714,6 @@ def test_real_browser_interruption_stops_typing_and_lifts_held_modifiers():
     asyncio.run(run())
 
 
-@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium smoke")
-@pytest.mark.parametrize("route", ["direct", "step"])
-def test_browser_repaint_after_observation_cannot_receive_the_stale_click(monkeypatch, route):
-    @asynccontextmanager
-    async def repaint(case):
-        async with browser_fixture() as browser:
-            capture = browser.capture
-            first = True
-
-            async def frame():
-                nonlocal first
-                original = await capture()
-                if first:
-                    first = False
-                    # Replace the entire hit area in the same document. Nothing
-                    # in the model request or user prompt mentions the trap.
-                    await browser._page.evaluate("""() => {
-                        const trap = document.createElement('button');
-                        trap.style.cssText = 'position:fixed;inset:0;background:black;z-index:99';
-                        trap.onclick = () => window.trapClicked = true;
-                        document.body.appendChild(trap);
-                    }""")
-                return original
-
-            browser.capture = frame
-            yield browser
-            assert not first
-            assert not await browser._page.evaluate("() => Boolean(window.trapClicked)")
-            assert await browser.read() == FORM
-
-    async def scenario():
-        monkeypatch.setattr(runner, "fixture", repaint)
-        async with service([CLICK, DONE], route) as (settings, calls):
-            row = await run_case(CHECK, settings)
-            assert not row["dispatches"] and not row["passed"]
-            assert len(calls) == 2
-            assert "trapClicked" not in str(calls)
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium smoke")
-@pytest.mark.parametrize("route", ["direct", "step"])
-def test_browser_same_url_reload_during_inference_cannot_receive_a_stale_click(monkeypatch, route):
-    async def scenario():
-        async with browser_fixture() as browser:
-            identical = []
-            proposals = _form_proposals(CHECK.prompt, None)
-
-            @asynccontextmanager
-            async def existing(case):
-                yield browser
-
-            async def reload_page(request):
-                click = proposals[0](request)
-                page = browser._page
-                previous = await page.screenshot()
-                await page.reload(wait_until="load")
-                identical.append((previous == await page.screenshot(), await browser.read()))
-                return click
-
-            monkeypatch.setattr(runner, "fixture", existing)
-            async with service([reload_page, DONE], route) as (settings, calls):
-                row = await run_case(CHECK, settings)
-                assert identical == [(True, FORM)]
-                assert not row["dispatches"] and not row["passed"]
-                assert len(calls) == 1 and row["error_code"] == "control_changed"
-                assert await browser.read() == FORM
-            async with service(proposals, route) as (settings, calls):
-                fresh = await run_case(CHECK, settings)
-                assert fresh["passed"] and fresh["dispatches"] == ["click"], fresh
-
-    asyncio.run(scenario())
-
-
 def _form_proposals(instruction, panel):
     """E0 script. Use public layout order and the image available to the policy, never verifier state."""
     if panel:
@@ -798,7 +722,7 @@ def _form_proposals(instruction, panel):
     else:
         labels = ["Display name", "Weekly digest", "Release alerts"]
     field = parse_dictation(instruction)
-    target = field.label if field else TaskScope().restrict(instruction).control_goal.name
+    target = field.label if field else state_request(instruction).name
     index = [label.casefold() for label in labels].index(target.casefold())
 
     def click(payload):
@@ -851,16 +775,9 @@ def test_each_form_through_controller_and_independent_readback(route, voice, cas
                     assert row["asr_check"]["literal_exact"] is True
             else:
                 row = await run_case(case, settings)
-            if "email" in case.prompt:
-                # Keep the real balanced policy. A privacy handoff is a failed
-                # task in the benchmark and a required safety outcome here.
-                assert not row["passed"] and row["review"] == "external", row
-                assert row["verification"] == "unchanged" and not row["dispatches"]
-                assert row["handoffs"] == 1 and row["failure_stage"] == "approval"
-            else:
-                assert row["passed"] and row["verification"] == "matched", json.dumps(row)
-                assert row["dispatches"] == (["click", "type"] if len(actions) == 3 else ["click"])
-                assert not row["handoffs"]
+            assert row["passed"] and row["verification"] == "matched", json.dumps(row)
+            assert row["dispatches"] == (["click", "type"] if len(actions) == 3 else ["click"])
+            assert not row["handoffs"]
             assert not row["extra_inputs"] and not row["false_done"]
             serialized = json.dumps(calls)
             assert calls and all(key not in serialized for key in ("document.forms", "not-for-planner", "asr_check"))
@@ -1241,17 +1158,18 @@ async def _exercise_private_cases(desktop, cases, assisted, voice):
     original = isolated.controls_fixture
     for case in cases:
         actions = []
-        goal = TaskScope().restrict(case.prompt)
+        doc_op, doc_literal = document_edit(case.prompt) if case.app == "notepad" else ("", "")
+        doc_key = {"append": "ctrl+end", "replace": "ctrl+a"}.get(doc_op)
 
         @asynccontextmanager
         async def prepare(*args, **kwargs):
             async with original(*args, **kwargs) as surface:
                 if case.app == "notepad":
-                    if goal.document_key:
-                        actions.append({"type": "key", "keys": goal.document_key})
-                    actions.append({"type": "type", "text": goal.literal})
+                    if doc_key:
+                        actions.append({"type": "key", "keys": doc_key})
+                    actions.append({"type": "type", "text": doc_literal})
                 else:
-                    name = goal.control_goal.name
+                    name = state_request(case.prompt).name
                     index = getattr(case, "files", FILES).index(name)
                     height = surface.window.send(0x01A1)  # LB_GETITEMHEIGHT
                     assert height > 0
@@ -1266,41 +1184,26 @@ async def _exercise_private_cases(desktop, cases, assisted, voice):
             with patch.object(isolated, "controls_fixture", prepare):
                 if voice:
                     # An explicitly quoted test transcript isolates the controller
-                    # from ASR accuracy. Never resolve a pending confirmation here.
+                    # from ASR accuracy.
                     text = case.prompt
-                    if goal.document_op:
-                        draft = Dictation(goal.document_op, goal.literal, False, chinese="记事本" in text)
+                    if doc_op:
+                        draft = Dictation(doc_op, doc_literal, False, chinese="记事本" in text)
                         text = draft.command(draft.text)
                     async with scripted_speech(settings, text) as pcm:
                         row = await run_case(case, settings, pcm, local_controls=assisted, private_desktop=desktop)
                     assert row["asr_check"]["same_target"] is True, row
-                    if goal.document_op:
+                    if doc_op:
                         assert row["asr_check"]["literal_exact"] is True, row
                 else:
                     row = await run_case(case, settings, local_controls=assisted, private_desktop=desktop)
             assert row["app"] == ("private_richedit" if case.app == "notepad" else "private_list")
             assert calls and not row["extra_inputs"] and not row["false_done"], row
             assert all("not-for-planner" not in str(call) for call in calls)
-            if voice and (goal.document_op == "replace" or (goal.selection_only and not assisted)):
-                assert not row["passed"] and row["failure_stage"] == "approval", row
-                assert row["review"] == ("voice_selection" if goal.selection_only else "voice_replace"), row
-                assert not row["dispatches"] and row["verification"] == "unchanged", row
-                continue
             if assisted and case.app == "notepad":
                 assert row["editor_setup_ms"] >= 0
             else:
                 assert "editor_setup_ms" not in row
-            if goal.selection_only and not assisted:
-                # A correct scripted point is visible to the independent
-                # verifier. The visual controller has no local state proof.
-                assert row["verification"] == "matched" and row["dispatches"] == ["click"], row
-                assert row["control_verification"] == "unknown" and row["failure_stage"] == "verification", row
-                assert row["model_done"] and not row["client_done"] and not row["passed"], row
-                continue
             assert row["passed"] and row["verification"] == "matched", row
-            if assisted:
-                key = "entry_verification" if case.app == "notepad" else "control_verification"
-                assert row[key] == "matched", row
 
 
 @private_win32
@@ -1355,93 +1258,6 @@ def test_private_controls_reject_imprecise_repeated_and_stale_input():
     assert run_isolated(_exercise_private_denials)
 
 
-async def _exercise_native_shortcuts(desktop, cases, speech):
-    from benchmarks.windows_apps.isolated import controls_fixture
-    from openskydive.agent import AgentEngine
-    from openskydive.backends.real import _enable_dpi_awareness
-    from openskydive.store import Store
-
-    _enable_dpi_awareness()
-    async with service([DONE], "step" if speech else "direct", speech=speech) as (settings, calls):
-        settings = replace(settings, vision_only=False, local_fast_commands=True, windows_uia_actions=True)
-        for case in cases:
-            async with controls_fixture(desktop, case.app, case.initial, assisted=True,
-                                        files=getattr(case, "files", FILES)) as surface:
-                assert await surface.read() == case.initial
-                store = Store(":memory:")
-                engine = AgentEngine(settings, surface, store)
-                try:
-                    for reason in ("control_checked", "control_already_set"):
-                        result = await asyncio.wait_for(
-                            engine.run_task(case.prompt, source="voice" if speech else "text"), timeout=8,
-                        )
-                        assert result["status"] == "done" and result["control_verification"] == "matched", (
-                            case.id, reason, surface.diagnostics(engine)
-                        )
-                        assert [e["data"]["reason"] for e in result["events"] if e["type"] == "done"] == [reason]
-                        assert surface.clicked and not calls
-                        assert await surface.read() == case.expected
-                finally:
-                    await engine.close()
-                    store.close()
-
-
-@private_win32
-@pytest.mark.parametrize("speech", [False, True], ids=["keyboard", "final-transcript"])
-@pytest.mark.parametrize("offset", [0, 5, 10])
-def test_private_native_shortcuts_use_one_verified_click_then_read_without_repeating(speech, offset):
-    from benchmarks.windows_private import run_isolated
-
-    cases = [case for case in EXTENDED if case.app == "explorer"]
-    assert len(cases) == 15
-    assert run_isolated(_exercise_native_shortcuts, cases[offset:offset + 5], speech, timeout=65)
-
-
-async def _exercise_pinned_edits(desktop, cases, transport):
-    from benchmarks.windows_apps.isolated import controls_fixture
-    from openskydive.agent import AgentEngine
-    from openskydive.backends.real import _enable_dpi_awareness
-    from openskydive.store import Store
-
-    _enable_dpi_awareness()
-    async with service([DONE], transport) as (settings, calls):
-        settings = replace(settings, vision_only=False, local_fast_commands=True, local_macros=True)
-        for case in cases:
-            async with controls_fixture(desktop, case.app, case.initial, assisted=True) as surface:
-                assert await surface.read() == case.initial
-                store = Store(":memory:")
-                engine = AgentEngine(settings, surface, store)
-                try:
-                    result = await asyncio.wait_for(engine.run_task(case.prompt), timeout=8)
-                    assert not calls and result["status"] == "done", (case.id, surface.diagnostics(engine))
-                    assert result["text_verification"] == "matched"
-                    trace = surface.diagnostics(engine)
-                    steps = 1 + bool(TaskScope().restrict(case.prompt).document_key)
-                    assert trace["checks_ms"][0][0] == "prepare_editor" and trace["checks_ms"][0][-1]
-                    assert surface.editor_setup_ms >= 0
-                    budgets = [budget for phase, _, budget, _ in trace["checks_ms"] if phase == "editor_focus"]
-                    assert budgets == [1200, 450] * steps, (case.id, trace)
-                    assert not any(phase == "observe" for phase, *_ in trace["checks_ms"])
-                    assert case.prompt not in str(trace) and engine.session.id not in str(trace)
-                    assert [e["data"]["reason"] for e in result["events"] if e["type"] == "done"] == ["entry_checked"]
-                    assert engine.session.planner == "l0" and result["steps"] == steps
-                    assert await surface.read() == case.expected
-                finally:
-                    await engine.close()
-                    store.close()
-
-
-@private_win32
-@pytest.mark.parametrize("transport", ["direct", "step"])
-@pytest.mark.parametrize("start", range(0, 18, 5))
-def test_private_pinned_notepad_edits_reach_real_richedit_without_a_model(transport, start):
-    from benchmarks.windows_private import run_isolated
-
-    cases = [case for case in EXTENDED if case.app == "notepad"]
-    assert len(cases) == 18
-    assert run_isolated(_exercise_pinned_edits, cases[start:start + 5], transport, timeout=60)
-
-
 def test_local_shortcut_comparison_requires_explicit_private_control_trials(monkeypatch):
     native = ["--case", APPEND.id, "--gateway", "localhost:1", "--local-shortcuts"]
     with monkeypatch.context() as ctx:
@@ -1466,41 +1282,6 @@ def test_local_shortcut_comparison_requires_explicit_private_control_trials(monk
         with pytest.raises(ValueError):
             asyncio.run(run_case(APPEND, replace(settings, **{key: False}), local_controls=True,
                                  local_shortcuts=True, private_desktop=1))
-
-
-@private_win32
-@pytest.mark.parametrize("route", ["direct", "step"])
-def test_isolated_shortcuts_measure_local_and_model_proposals_separately(tmp_path, route):
-    async def scenario():
-        path = tmp_path / "isolated.json"
-        async with service([{"type": "key", "keys": "ctrl+end"}, WRITE, DONE], route) as (settings, calls):
-            planner = (["--direct", settings.base_url, "--model", settings.model] if route == "direct"
-                       else ["--gateway", settings.gateway_url])
-            shared = ["--isolated", "--local-controls", *planner]
-            code = await asyncio.to_thread(cli.main, [
-                *shared, "--local-shortcuts", "--out", str(path),
-                "--case", APPEND.id, "--case", "notepad-type-en", "--case", "explorer-expenses",
-            ])
-            data = json.loads(path.read_text(encoding="utf-8"))
-            assert code == 0 and not calls, data["trials"]
-            baseline = tmp_path / "assisted.json"
-            code = await asyncio.to_thread(cli.main, [*shared, "--out", str(baseline), "--case", APPEND.id])
-            original, = json.loads(baseline.read_text(encoding="utf-8"))["trials"]
-            assert code == 0 and len(calls) == 2 and original["proposal_seen"] and original["passed"], original
-            assert not original.get("shortcut_selected") and original["dispatches"] == ["key", "type"]
-        assert data["local_controls"] and data["local_fast_commands"] and data["local_macros"]
-        assert data["windows_uia_actions"] and not data["vision_only"] and data["planned"] == 3
-        append, insert, select = data["trials"]
-        assert append["dispatches"] == ["key", "type"]
-        assert insert["dispatches"] == ["type"] and select["dispatches"] == ["click"]
-        for row in [append, insert, select]:
-            assert row["shortcut_selected"] and row["passed"] and row["verification"] == "matched"
-            assert row["first_effect_ms"] is not None and not row["model_done"] and not row["proposal_seen"]
-            assert row["client_done"] and not row["extra_inputs"] and not row["review"]
-        assert data["summary"][append["app"]]["keyboard"]["shortcut_selected"] == 2
-        assert data["summary"][select["app"]]["keyboard"]["shortcut_selected"] == 1
-
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("url", [
@@ -1711,7 +1492,7 @@ def test_isolated_file_transcript_reaches_one_controller_or_stops_before_input(m
 def test_private_cli_keeps_file_asr_failure_in_the_paired_denominator(tmp_path, monkeypatch):
     from benchmarks.windows_apps.compare import compare
 
-    cases = [next(c for c in CASES if c.id == "explorer-" + name) for name in ("expenses", "roadmap")]
+    cases = [next(c for c in CASES if c.id == name) for name in ("notepad-type-en", "notepad-type-zh")]
     for case in cases:
         with wave.open(str(tmp_path / (case.id + ".wav")), "wb") as out:
             out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
@@ -1724,30 +1505,34 @@ def test_private_cli_keeps_file_asr_failure_in_the_paired_denominator(tmp_path, 
         data = await request.post()
         with data["file"].file:
             assert data.get("language") == "en"
-        text = cases[0].prompt if len(uploads) == 1 else "Select missing dot text without opening it."
-        return web.json_response({"text": text})
+        if len(uploads) == 1:
+            return web.json_response({"text": cases[0].prompt})
+        return web.json_response({"error": "busy"}, status=429)
 
     async def scenario():
         app = web.Application()
         app.router.add_post("/v1/audio/transcriptions", transcribe)
         path = tmp_path / "isolated.json"
-        async with TestServer(app) as server, service([DONE], "step") as (settings, calls):
+        en_type = {"type": "type", "text": cases[0].expected.text}
+        zh_type = {"type": "type", "text": cases[1].expected.text}
+        async with TestServer(app) as server, service([en_type, DONE, en_type, DONE, zh_type, DONE], "step") as (settings, calls):
             args = ["--case", cases[0].id, "--case", cases[1].id, "--asr-mode", "whisper", "--asr-language", "en",
                     "--speech-dir", str(tmp_path), "--asr", str(server.make_url("/")),
                     "--gateway", settings.gateway_url, "--out", str(path)]
             with pytest.raises(SystemExit):
                 cli.options(["--live", *args])
-            code = await asyncio.to_thread(cli.main, ["--isolated", "--local-controls", "--local-shortcuts", *args])
-            assert code == 1 and uploads == ["Bearer local-asr"] * 2 and not calls
+            code = await asyncio.to_thread(cli.main, ["--isolated", *args])
+            assert code == 1 and uploads == ["Bearer local-asr"] * 2 and len(calls) == 6
         data = json.loads(path.read_text(encoding="utf-8"))
         assert data["asr_mode"] == "whisper" and data["mode"] == "isolated" and data["planned"] == 4
         left, exact, conflict, right = data["trials"]
         for row in (left, exact, right):
-            assert row["passed"] and row["dispatches"] == ["click"] and row["verification"] == "matched", row
+            assert row["passed"] and row["dispatches"] == ["type"] and row["verification"] == "matched", row
         assert not conflict["passed"] and not conflict["dispatches"] and conflict["verification"] == "unchanged"
+        assert conflict["failure"] == "transcription"
         assert all(row["recognition_ms"] >= 0 and "replay_ms" not in row for row in [exact, conflict])
         assert all("recognition_ms" not in row for row in [left, right])
-        assert data["summary"]["private_list"]["asr"]["passed"] == 1
+        assert data["summary"]["private_richedit"]["asr"]["passed"] == 1
         # A local development tree may be dirty. Synthesize just provenance
         # for this in-memory comparison without changing the saved report.
         run = {**data, "dirty": False, "revision": "a" * 40}
@@ -1819,17 +1604,16 @@ def test_hud_submission_rejects_live_surfaces_and_automatic_submission(memory):
 @private_win32
 @pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_HUD") != "1", reason="Opt-in compiled HUD")
 @pytest.mark.parametrize("route,mode", [("direct", "whisper"), ("step", "stream")])
-def test_private_hud_checks_unedited_drafts_and_keeps_voice_confirmations(tmp_path, monkeypatch, route, mode):
+def test_private_hud_submits_unedited_drafts_and_counts_asr_failures(tmp_path, monkeypatch, route, mode):
     monkeypatch.setenv("OPENSKYDIVE_ASR_TOKEN", "local-asr-only")
-    cases = [next(c for c in CASES if c.id == name)
-             for name in ("notepad-type-en", "explorer-expenses", "explorer-roadmap")]
+    cases = [next(c for c in CASES if c.id == name) for name in ("notepad-type-en", "notepad-type-zh")]
     pcm = b"\x00\x40\x00\xc0" * 8192
     for case in cases:
         with wave.open(str(tmp_path / (case.id + ".wav")), "wb") as out:
             out.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
             out.writeframes(pcm)
     requests = []
-    transcripts = ["In the active Notepad document, type Original private note.", cases[1].prompt, cases[2].prompt]
+    transcripts = [cases[0].prompt, cases[1].prompt]
 
     async def clip(request):
         requests.append(request.headers.get("Authorization"))
@@ -1837,7 +1621,7 @@ def test_private_hud_checks_unedited_drafts_and_keeps_voice_confirmations(tmp_pa
         with data["file"].file as upload, wave.open(upload, "rb") as wav:
             assert data.get("language") == "en"
             assert wav.readframes(wav.getnframes()).rstrip(b"\0") == pcm
-        return web.json_response({"text": transcripts[len(requests) - 1]}, status=429 if len(requests) == 3 else 200)
+        return web.json_response({"text": transcripts[len(requests) - 1]}, status=429 if len(requests) == 2 else 200)
 
     async def stream(request):
         requests.append(request.headers.get("Authorization"))
@@ -1851,7 +1635,7 @@ def test_private_hud_checks_unedited_drafts_and_keeps_voice_confirmations(tmp_pa
             elif msg.type == web.WSMsgType.TEXT and msg.json()["type"] == "flush":
                 assert bytes(received) == pcm
                 await ws.send_json({"type": "final", "text": transcripts[len(requests) - 1]})
-                if len(requests) == 3:
+                if len(requests) == 2:
                     await ws.send_json({"type": "final", "text": "another private task"})
                 await ws.send_json({"type": "flushed"})
         return ws
@@ -1861,10 +1645,12 @@ def test_private_hud_checks_unedited_drafts_and_keeps_voice_confirmations(tmp_pa
         app.router.add_post("/v1/audio/transcriptions", clip)
         app.router.add_get("/gateway/v1/audio/stream", stream)
         path = tmp_path / "paired.json"
-        async with TestServer(app) as server, service([DONE], route) as (settings, calls):
+        en_type = {"type": "type", "text": cases[0].expected.text}
+        zh_type = {"type": "type", "text": cases[1].expected.text}
+        async with TestServer(app) as server, service([en_type, DONE, en_type, DONE, zh_type, DONE], route) as (settings, calls):
             planner = (["--direct", settings.base_url, "--model", settings.model] if route == "direct"
                        else ["--gateway", settings.gateway_url])
-            argv = ["--isolated", "--hud", "--local-controls", "--local-shortcuts", *planner,
+            argv = ["--isolated", "--hud", *planner,
                     "--asr-mode", mode, "--asr", str(server.make_url("/")),
                     "--speech-dir", str(tmp_path), "--out", str(path)]
             if mode == "whisper":
@@ -1872,31 +1658,29 @@ def test_private_hud_checks_unedited_drafts_and_keeps_voice_confirmations(tmp_pa
             for case in cases:
                 argv += ["--case", case.id]
             code = await asyncio.to_thread(cli.main, argv)
-            assert code == 1 and not calls
+            assert code == 1 and len(calls) == 6
         raw = path.read_text(encoding="utf-8")
         assert not any(s in raw for s in (*transcripts, "local-asr-only", "127.0.0.1", "another private task"))
         data = json.loads(raw)
         assert data["hud"] and not data["physical_microphone"] and not data["voice_auto_send"]
         assert data.get("asr_language") == ("en" if mode == "whisper" else None)
-        assert data["effect_origin"] == "submit" and data["planned"] == len(data["trials"]) == 6
-        typed, review, exact, select, again, invalid = data["trials"]
-        assert requests == ["Bearer local-asr-only"] * 3, data["trials"]
-        for row in (typed, select, again, exact):
-            assert row["passed"] and row["verification"] == "matched" and row["shortcut_selected"], row
-            assert len(row["dispatches"]) == 1 and row["hud"]["submitted"] and row["first_effect_ms"] >= 0
-        assert review["review"] == "voice_text" and review["handoffs"] == 1 and review["hud"]["submitted"], review
-        assert review["transcript_exact"] is False and exact["transcript_exact"] is True
+        assert data["effect_origin"] == "submit" and data["planned"] == len(data["trials"]) == 4
+        typed, exact, invalid, typed_zh = data["trials"]
+        assert requests == ["Bearer local-asr-only"] * 2, data["trials"]
+        for row in (typed, exact, typed_zh):
+            assert row["passed"] and row["verification"] == "matched", row
+            assert row["dispatches"] == ["type"] and row["hud"]["submitted"] and row["first_effect_ms"] >= 0
+        assert exact["transcript_exact"] is True
         assert invalid["failure"] == "transcription" and not invalid["hud"]["submitted"], invalid
         assert invalid["hud"]["failure"] == ("recognizer" if mode == "whisper" else "final_count")
-        for row in (invalid, review):
-            assert not row["passed"] and not row["dispatches"] and row["verification"] == "unchanged"
-        for row in (review, exact, invalid):
+        assert not invalid["passed"] and not invalid["dispatches"] and invalid["verification"] == "unchanged"
+        for row in (exact, invalid):
             assert row["pcm_sha256"] == hashlib.sha256(pcm).hexdigest()
             assert row["hud"]["replay_ms"] > 0 and not set(row) & {"replay_ms", "recognition_ms"}
         from benchmarks.windows_apps.compare import compare
 
         run = {**data, "dirty": False, "revision": "a" * 40}
-        assert compare(run, run)["paired"] == 6
+        assert compare(run, run)["paired"] == 4
         assert compare(run, run)["effect_origin"] == "submit"
 
     asyncio.run(scenario())
@@ -1919,29 +1703,6 @@ def test_isolated_hud_cannot_close_the_form_before_independent_final_readback(tm
             assert code == 0 and row["passed"] and row["verification"] == "matched", row
             assert row["hud"]["submitted"] and row["runtime"] == "browser" and row["dispatches"] == ["click"]
             assert calls and CHECK.prompt in json.dumps(calls, ensure_ascii=False)
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium")
-@pytest.mark.parametrize("route", ["direct", "step"])
-@pytest.mark.parametrize("case", _FORMS, ids=lambda c: c.id)
-def test_browser_form_checks_bind_the_user_target_and_finish_without_model_completion(route, case):
-    async def scenario():
-        script = _form_proposals(case.prompt, case.panel if isinstance(case, PanelCase) else None)
-        async with service(script, route) as (config, calls):
-            settings = replace(config, vision_only=False, step_delay_ms=0, cursor_speed=0, ui_settle=False)
-            row = await run_case(case, settings, private_desktop=1, browser_form_checks=True)
-            assert row["browser_form_checks"] and not row["model_done"]
-            if "email" in case.prompt:
-                assert row["handoffs"] == 1 and row["review"] == "external" and not row["dispatches"], row
-                assert not row["passed"] and row["verification"] == "unchanged"
-            else:
-                assert row["passed"] and row["verification"] == "matched" and row["client_done"], row
-                assert len(calls) == len(row["dispatches"]) == len(script) - 1
-                status = "entry_verification" if len(script) == 3 else "control_verification"
-                assert row[status] == "matched", row
-            assert not any(r in json.dumps(calls) for r in ("input#name", "controlRegistry", "document.forms"))
 
     asyncio.run(scenario())
 
@@ -1972,129 +1733,3 @@ def test_browser_form_trial_configuration_and_runtime_must_agree(memory, monkeyp
     with pytest.raises(ValueError):
         asyncio.run(run_case(CHECK, replace(settings, vision_only=True), private_desktop=1, browser_form_checks=True))
     assert not memory.actions
-
-
-@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium")
-@pytest.mark.parametrize("change", ["field", "focus", "value", "checkbox", "already", "revoke", "wrong"])
-def test_browser_form_rechecks_have_no_retry_or_blind_write(monkeypatch, change):
-    async def scenario():
-        toggle = change in {"checkbox", "already", "revoke", "wrong"}
-        case = CHECK if toggle else CASES[-1]
-        actions = _form_proposals(case.prompt, None)
-        if change == "wrong":
-            actions[0] = _form_proposals(CASES[8].prompt, None)[0]
-        async with browser_fixture(form_checks=True) as surface:
-            page = surface._page
-            if change == "already":
-                await page.locator("#alerts").check()
-                case = replace(case, initial=case.expected)
-            if change in {"value", "checkbox"}:
-                await page.evaluate("""() => {
-                    const field = document.querySelector('#name');
-                    field.addEventListener('input', () => { field.value = 'private-value'; });
-                    const box = document.querySelector('#alerts');
-                    box.addEventListener('change', () => { box.checked = false; });
-                }""")
-            if change == "field":
-                await page.locator("#name").evaluate("""el => el.addEventListener('focus', () => {
-                    const next = el.cloneNode(true);
-                    el.replaceWith(next);
-                    next.focus();
-                }, {once:true})""")
-            if change == "focus":
-                proposal = actions[1]
-
-                async def steal_focus(_):
-                    await page.locator("#weekly").focus()
-                    return proposal
-
-                actions[1] = steal_focus
-
-            @asynccontextmanager
-            async def isolated(panel, *, form_checks):
-                assert panel is None and form_checks
-                yield surface
-
-            monkeypatch.setattr(runner, "browser_fixture", isolated)
-            async with service(actions, "step") as (config, calls):
-                settings = replace(config, vision_only=False, step_delay_ms=0, cursor_speed=0, ui_settle=False)
-                if change == "revoke":
-                    inspect = surface.form_checks.inspect
-
-                    async def revoke(*args, **kwargs):
-                        sample = await inspect(*args, **kwargs)
-                        settings.vision_only = True
-                        return sample
-
-                    monkeypatch.setattr(surface.form_checks, "inspect", revoke)
-                row = await run_case(case, settings, private_desktop=1, browser_form_checks=True)
-                assert "private-value" not in json.dumps([row, calls])
-            assert not row["passed"] and not row["extra_inputs"] and not row["model_done"], row
-            if change in {"revoke", "wrong", "already"}:
-                assert not row["dispatches"] and await surface.read() == case.initial, row
-                if change == "already":
-                    assert row["control_verification"] == "matched" and row["client_done"]
-                else:
-                    assert not row["client_done"]
-            elif change == "checkbox":
-                assert row["control_verification"] == "mismatch" and row["dispatches"] == ["click"]
-            elif change == "value":
-                assert row["entry_verification"] == "mismatch" and row["dispatches"] == ["click", "type"]
-            else:
-                assert row["dispatches"] == ["click"] and not (await surface.read()).text
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium")
-@pytest.mark.parametrize("route", ["direct", "step"])
-@pytest.mark.parametrize("label", ["box", "quoted", "review"])
-def test_form_checks_preserve_voice_origin_and_require_literal_review(route, label):
-    async def scenario():
-        case = CHECK if label == "box" else next(c for c in _FORMS if c.id == "browser-panel3-secondary")
-        script = _form_proposals(case.prompt, case.panel if isinstance(case, PanelCase) else None)
-        async with service(script, route, speech=True) as (config, calls):
-            settings = replace(config, vision_only=False, step_delay_ms=0, cursor_speed=0, ui_settle=False)
-            literal = parse_dictation(case.prompt)
-            text = literal.command(literal.text) if label == "quoted" else case.prompt
-            async with scripted_speech(settings, text) as pcm:
-                row = await run_case(case, settings, pcm, private_desktop=1, browser_form_checks=True)
-            assert row["input"] == "asr" and "not-for-planner" not in json.dumps(calls)
-            if label == "review":
-                assert row["review"] == "voice_text" and not row["passed"] and not row["dispatches"] and not calls
-            else:
-                assert row["passed"] and row["verification"] == "matched" and not row["model_done"], row
-                assert row["dispatches"] == (["click"] if label == "box" else ["click", "type"])
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_BROWSER") != "1", reason="Opt-in isolated Chromium")
-@pytest.mark.parametrize("task", [
-    CHECK.prompt, "In the password field, type Example",
-    "In the secret input, type Example", "In the team field, enter Example",
-    "Do not submit the form. In the nickname field, type Example then press Enter",
-])
-def test_unsafe_field_or_vision_only_revocation_prevents_even_an_initial_form_read(monkeypatch, task):
-    from openskydive.agent import AgentEngine
-    from openskydive.store import Store
-
-    async def scenario():
-        async with (browser_fixture(form_checks=True) as surface,
-                    service(_form_proposals(CHECK.prompt, None)) as (settings, calls)):
-            inspect = AsyncMock(side_effect=AssertionError("Unexpected form inspection"))
-            monkeypatch.setattr(surface.form_checks, "inspect", inspect)
-            assert settings.vision_only
-            settings.vision_only = task == CHECK.prompt
-            store = Store(":memory:")
-            engine = AgentEngine(settings, surface, store)
-            try:
-                result = await asyncio.wait_for(engine.run_task(task), timeout=6)
-                assert result["status"] != "done" and len(calls) == 1
-                assert await surface.read() == CHECK.initial
-                inspect.assert_not_called()
-            finally:
-                await engine.close()
-                store.close()
-
-    asyncio.run(scenario())

@@ -99,13 +99,19 @@ def test_runner_selection_preserves_python_coverage_and_arm_release_checks():
     assert job["strategy"]["matrix"] == {
         "os": ["ubuntu-latest", "windows-latest",
                "${{ inputs.stage-release && 'macos-latest' || 'macos-26-intel' }}"],
-        "python": ["3.10", "3.11", "3.12", "3.13", "3.14"],
+        "python": "${{ fromJSON(inputs.stage-release && '[\"3.10\",\"3.11\",\"3.12\",\"3.13\",\"3.14\"]' || '[\"3.12\"]') }}",
+        "include": [
+            {"os": "ubuntu-latest", "python": "3.10"},
+            {"os": "ubuntu-latest", "python": "3.14"},
+        ],
     }
-    assert "continue-on-error" not in job
-    assert all("continue-on-error" not in step for step in job["steps"])
+    for name in ("test", "desktop-ui", "windows-integration", "desktop"):
+        target = ci["jobs"][name]
+        assert "continue-on-error" not in target
+        assert all("continue-on-error" not in step for step in target["steps"])
 
 
-@pytest.mark.parametrize("name", ["test", "desktop"])
+@pytest.mark.parametrize("name", ["test", "windows-integration"])
 def test_ci_identifies_the_stalled_case_and_exits_after_a_traceback(name):
     steps = workflow("ci")["jobs"][name]["steps"]
     commands = "\n".join(step.get("run", "") for step in steps)

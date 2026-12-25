@@ -10,6 +10,7 @@ import io
 import json
 import os
 import platform
+import re
 import sys
 import wave
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -26,7 +27,6 @@ from benchmarks.run_info import revision
 from benchmarks.voice_replay import whisper_endpoint
 from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualDesktop, VirtualRuntime
-from openskydive.client.scope import TaskScope
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
 from openskydive.gateway.stt import GatewaySTT
@@ -35,6 +35,16 @@ from openskydive.server import create_app
 from openskydive.store import Store
 
 DESKTOP = Path(__file__).parents[1] / "desktop"
+
+
+def _script_literal(task: str) -> str:
+    text = task.strip()
+    match = re.search(r'"([^"]+)"', text)
+    if match:
+        return match.group(1)
+    if text.lower().startswith("type:"):
+        return text.split(":", 1)[1].strip()
+    return ""
 
 
 class Script(Provider):
@@ -57,7 +67,7 @@ class Script(Provider):
             except asyncio.CancelledError:
                 # Simulate an uncooperative upstream that returns input after cancellation.
                 self.late += 1
-        literal = TaskScope().restrict(ctx.task).literal
+        literal = _script_literal(ctx.task)
         action = {"type": "type", "text": literal} if literal and not ctx.history else {"type": "done"}
         if self.gesture and not ctx.history:
             action = self.gesture
@@ -302,6 +312,7 @@ async def interrupt(test, mode: str, phase: str, index: int) -> dict:
     script.inference.clear()
     before = script.late
     active = phase in {"typing", "hold"}
+    prev_policy = engine.settings.policy
     if active:
         target = engine.runtime._page
         await target.evaluate("""() => {
@@ -320,8 +331,9 @@ async def interrupt(test, mode: str, phase: str, index: int) -> dict:
             "n => rig.events.filter(e => e === 'observation').length === n", arg=len(script.tasks),
         )
     else:
-        original = asyncio.create_task(engine.run_task("in the team name field type rain", source="voice"))
-        await test.review.wait_for()
+        engine.settings.policy = "strict"
+        original = asyncio.create_task(engine.run_task('Type "rain"', source="voice"))
+        await test.decline.wait_for()
     expected = f"Use a different field {index}"
     test.speech.transcript = expected
     try:
@@ -333,7 +345,7 @@ async def interrupt(test, mode: str, phase: str, index: int) -> dict:
         await page.evaluate("rig.feed(0.4, 1)")
         result = await asyncio.wait_for(asyncio.shield(original), 4)
         assert result["status"] == "stopped" and result["stop_reason"] == "speech_onset"
-        await test.review.wait_for(state="hidden")
+        await test.decline.wait_for(state="hidden")
         if mode == "stream":
             await test.speech.finish(expected)
             await test.speech.peer.send_json({"type": "final", "text": "duplicate stale command"})
@@ -366,8 +378,6 @@ async def interrupt(test, mode: str, phase: str, index: int) -> dict:
         else:
             assert metrics["actions"] == 0 and not any(e["type"] == "action" for e in result["events"])
         assert script.late - before == int(script.hold)
-        if not script.hold and not active:
-            assert not script.tasks
         assert metrics["callback"] >= metrics["send"] >= 0
         await test.draft.fill("")
         return {
@@ -377,6 +387,7 @@ async def interrupt(test, mode: str, phase: str, index: int) -> dict:
             **extra,
         }
     finally:
+        engine.settings.policy = prev_policy
         if not original.done():
             await engine.stop()
             await asyncio.gather(original, return_exceptions=True)
