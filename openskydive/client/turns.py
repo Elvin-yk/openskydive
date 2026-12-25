@@ -28,13 +28,28 @@ from .gateway_client import GatewayClient
 logger = logging.getLogger(__name__)
 
 
-def changed_tiles(before: Image.Image, after: Image.Image) -> int | None:
+def changed_tiles(
+    before: Image.Image,
+    after: Image.Image,
+    *,
+    ignore_boxes: list[tuple[int, int, int, int]] | tuple[tuple[int, int, int, int], ...] | None = None,
+) -> int | None:
     """Count small high-contrast changes. This is not a text or task verifier."""
     if before.size != after.size:
         return None
     # Average 2x2 pixels to suppress compression noise. Count 48px tiles with
     # at least about 5% changed samples, without retaining content or locations.
     delta = ImageChops.difference(before.convert("L").reduce(2), after.convert("L").reduce(2))
+    if ignore_boxes:
+        dw, dh = delta.size
+        for box in ignore_boxes:
+            x0, y0, x1, y1 = box
+            bx0 = max(0, min(dw, int(x0) // 2))
+            by0 = max(0, min(dh, int(y0) // 2))
+            bx1 = max(bx0, min(dw, int(x1) // 2))
+            by1 = max(by0, min(dh, int(y1) // 2))
+            if bx1 > bx0 and by1 > by0:
+                delta.paste(0, (bx0, by0, bx1, by1))
     mask = delta.point([0] * 36 + [255] * 220)
     return sum(mask.reduce(24).histogram()[13:])
 

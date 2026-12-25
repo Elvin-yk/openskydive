@@ -30,6 +30,26 @@ export function isVoiceStopCommand(raw: string): boolean {
   });
 }
 
+export interface SpokenDraftContext {
+  disposition: "send" | "draft" | "discard";
+  autoSendEnabled: boolean;
+  hasDraft: boolean;
+  originState?: string | null;
+  currentState?: string | null;
+  daemonReviewRequired: boolean;
+}
+
+export function shouldAutoSendSpokenDraft(ctx: SpokenDraftContext): boolean {
+  if (ctx.disposition === "discard" || !ctx.autoSendEnabled) return false;
+  if (ctx.disposition === "send") return true;
+  // Never auto-send when a draft already exists, a confirmation modal was/is active,
+  // the task is paused/still running, or the daemon explicitly requested review.
+  if (ctx.hasDraft || ctx.daemonReviewRequired) return false;
+  if (ctx.currentState !== "idle") return false;
+  if (ctx.originState === "waiting_confirmation" || ctx.originState === "paused") return false;
+  return ctx.originState === "idle" || ctx.originState === "running";
+}
+
 export function isLikelyVoiceNoiseWhenIdle(raw: string): boolean {
   const text = raw.trim().replace(/^[，,。.！!？?、\s]+|[，,。.！!？?、\s]+$/g, "");
   if (/^[上下左右]{1,12}$/.test(text)) return false;
@@ -37,6 +57,8 @@ export function isLikelyVoiceNoiseWhenIdle(raw: string): boolean {
   if (/^(?:嗯+|呃+|啊+|哦+|哎+|唉+|哈+|uh+|um+|hmm+|er+|ah+)$/i.test(text)) return true;
   // Short mixed CJK + Hangul/Kana hallucinations from idle ambient noise.
   if (text.length <= 6 && /[\u4e00-\u9fff]/.test(text) && /[\uac00-\ud7af\u3040-\u30ff]/.test(text)) return true;
+  // Short glued English function-word + CJK noise from idle ambient audio.
+  if (/^(?:that|this|the|it|is|so|oh|well|and|but|yes|no|you)[\u4e00-\u9fff]{1,4}$/i.test(text)) return true;
   return false;
 }
 

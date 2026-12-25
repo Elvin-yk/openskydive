@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
-  cancelNarration, FILE_TRANSCRIPTION_SILENCE_MS, isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand, speakNarration,
+  cancelNarration, FILE_TRANSCRIPTION_SILENCE_MS, isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand,
+  shouldAutoSendSpokenDraft, speakNarration,
   VoiceAudioPipeline,
 } from "../shared/audio";
 import { localAsrError, resolveRecordedInput, voiceInput } from "../shared/connection";
@@ -90,6 +91,7 @@ export function HudApp() {
   const selectOnEdit = useRef<{ text: string; range: [number, number] } | null>(null);
   const selectionReview = useRef<string | null>(null);
   const speech = useRef(new SpeechCapture());
+  const daemonReviewSessionRef = useRef<string | null>(null);
   const pendingTypedTask = useRef("");
   const rejectRef = useRef<HTMLButtonElement | null>(null);
   const approveRef = useRef<HTMLButtonElement | null>(null);
@@ -208,6 +210,7 @@ export function HudApp() {
     inputController.current.abort();
     inputController.current = new AbortController();
     speech.current.clear(true);
+    daemonReviewSessionRef.current = null;
     sttQueueRef.current.length = 0;
     const stream = streamAsrRef.current;
     streamAsrRef.current = null;
@@ -345,6 +348,7 @@ export function HudApp() {
           voiceDraft.current = false;
           draftQuestion.current = null;
           speech.current.releaseReview();
+          daemonReviewSessionRef.current = null;
           setInput("");
         }
       });
@@ -372,8 +376,20 @@ export function HudApp() {
         return;
       }
       const curSettings = settingsRef.current;
-      const autoSend = disposition === "send" && curSettings?.voice_auto_send !== false;
+      const daemonReviewRequired = Boolean(
+        daemonReviewSessionRef.current && daemonReviewSessionRef.current === statusRef.current?.session_id
+      );
+      const autoSend = shouldAutoSendSpokenDraft({
+        disposition,
+        autoSendEnabled: curSettings?.voice_auto_send !== false,
+        hasDraft,
+        originState: origin?.state,
+        currentState: statusRef.current?.state,
+        daemonReviewRequired,
+      });
       if (autoSend) {
+        speech.current.releaseReview();
+        daemonReviewSessionRef.current = null;
         if (statusRef.current?.active) {
           showBriefToast(t("🎙 Interrupted: {text}", { text: text.slice(0, 30) }), 2600);
         } else {
@@ -609,7 +625,10 @@ export function HudApp() {
         },
         onSpeechResume: transcribeFile ? () => {
           const pending = speech.current.origin;
-          if (pending && !capture.aborted) pending.review = true;
+          const busy = Boolean(statusRef.current?.active) || voiceDraft.current || Boolean(draftValue.current.trim());
+          if (pending && !capture.aborted && (pending.state !== "idle" || busy)) {
+            pending.review = true;
+          }
         } : undefined,
         onSpeechEnd: continuous && native ? () => {
           if (!capture.aborted) {
@@ -948,6 +967,7 @@ export function HudApp() {
                 current.revision === 0 && current.task) {
               if (micOnRef.current && settingsRef.current?.connection?.mode === "step") {
                 speech.current.requireReview(item.retrySession);
+                daemonReviewSessionRef.current = item.retrySession;
               }
               setRetry({ notice: item.id, session: item.retrySession, task: current.task });
               setShowHistory(false);
@@ -962,6 +982,7 @@ export function HudApp() {
                   micOnRef.current && current?.session_id &&
                   settingsRef.current?.connection?.mode === "step") {
                 speech.current.requireReview(current.session_id);
+                daemonReviewSessionRef.current = current.session_id;
               }
               setRetry(null);
               setShowHistory(false);
@@ -1533,6 +1554,7 @@ export function HudApp() {
                     voiceDraft.current = false;
                     draftQuestion.current = null;
                     speech.current.releaseReview();
+                    daemonReviewSessionRef.current = null;
                   }
                   setDispatchError("");
                 }

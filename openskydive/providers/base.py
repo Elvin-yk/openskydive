@@ -57,7 +57,7 @@ class NormalizedEnvelopeError(ProviderError):
 
     diagnostics = {
         reason: f"Invalid normalized action envelope ({reason})."
-        for reason in ("batch", "non_object", "duplicate_field", "syntax", "missing_action", "extra_fields", "premature_done")
+        for reason in ("batch", "non_object", "duplicate_field", "syntax", "missing_action", "extra_fields", "invalid_step", "premature_done")
     }
     diagnostics["mixed_tool_output"] = "Ambiguous desktop tool response. Return only one desktop call."
     diagnostics["truncated"] = "Flash desktop response reached its generation limit."
@@ -248,6 +248,8 @@ _SAFETY_INSTRUCTIONS = """\
 - A safety layer reviews sensitive actions (send, delete, pay, system changes). If the user denies an action, do not repeat it; ask or stop.
 - Transparent assistant overlays/annotations are excluded from screenshots; do not redraw them.
 - Before replacing existing text in a focused field, select all first (Ctrl+A); skip typing if the target text is already present.
+- To answer a visual question without changing the desktop, return {"action":{"type":"done","text":"<answer>"}} directly (never invent action types like "answer", "reply", or "noop").
+- If a page, tab, or video player just opened and looks blank or still loading, use wait (1000-2000 ms) once instead of repeatedly clicking or re-entering the query.
 - Use "ask" only when you cannot proceed without the user; use "done" as soon as the task is complete.
 - Do not claim an action succeeded until the resulting screenshot shows it."""
 
@@ -373,10 +375,16 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bo
         schema += '\nUse exactly one top-level "action" object. No arrays, "actions", "steps" or extra fields.'
         if ctx.metadata.get("retry_envelope") is True:
             schema += ('\nThe previous response was rejected. Nothing was dispatched from it. '
-                       'Inspect the fresh screenshot. Omit thought and message. Return only {"action":{...}}.')
+                       'Inspect the fresh screenshot. Omit thought and message. Return only {"action":{...}}.'
+                       ' Use only allowed action types and fields; to answer a question directly, use {"action":{"type":"done","text":"..."}}.')
+    target_desc = (
+        f"Target desktop: {target}, normalized coordinates [0, 1000] on both axes. Action speed preset: {ctx.action_speed}."
+        if normalized and ctx.metadata.get("requires_annotation") is not True
+        else f"Target desktop: {target}, resolution {w}x{h}. Action speed preset: {ctx.action_speed}."
+    )
     parts = [
         "You are OpenSkydive, a real-time computer-use agent controlling a desktop.",
-        f"Target desktop: {target}, resolution {w}x{h}. Action speed preset: {ctx.action_speed}.",
+        target_desc,
         "",
         schema,
     ]
@@ -403,12 +411,13 @@ def history_feedback(
     *,
     normalized: bool,
     screen_size: tuple[int, int] | None = None,
+    frame_size: tuple[int, int] | None = None,
 ) -> tuple[str, str]:
-    """Keep native pointer coordinates out of normalized model turns."""
+    """Keep native pointer coordinates out of normalized or scaled-frame model turns."""
     action = item.get("action") or {}
     kind = action.get("type", "?")
     detail = item.get("detail", "")
-    if normalized and kind in {"click", "double_click", "right_click", "move", "drag"}:
+    if (normalized or frame_size is not None) and kind in {"click", "double_click", "right_click", "move", "drag"}:
         label = str(action.get("label") or "").strip()
         coord_part = ""
         if (
@@ -418,20 +427,35 @@ def history_feedback(
             and action.get("x") is not None
             and action.get("y") is not None
         ):
-            from ..protocol import ProtocolError
-            from ..protocol.actions_v2 import pixel_to_norm1000
+            if frame_size is not None and frame_size[0] > 0 and frame_size[1] > 0:
+                try:
+                    sw, sh = int(screen_size[0]), int(screen_size[1])
+                    fw, fh = int(frame_size[0]), int(frame_size[1])
+                    fx = max(0, min(fw - 1, round(int(action["x"]) * fw / sw)))
+                    fy = max(0, min(fh - 1, round(int(action["y"]) * fh / sh)))
+                    if kind == "drag" and action.get("to_x") is not None and action.get("to_y") is not None:
+                        ftx = max(0, min(fw - 1, round(int(action["to_x"]) * fw / sw)))
+                        fty = max(0, min(fh - 1, round(int(action["to_y"]) * fh / sh)))
+                        coord_part = f"({fx}, {fy}) -> ({ftx}, {fty})"
+                    else:
+                        coord_part = f"({fx}, {fy})"
+                except (ValueError, TypeError):
+                    coord_part = ""
+            elif normalized:
+                from ..protocol import ProtocolError
+                from ..protocol.actions_v2 import pixel_to_norm1000
 
-            try:
-                nx = pixel_to_norm1000(int(action["x"]), screen_size[0])
-                ny = pixel_to_norm1000(int(action["y"]), screen_size[1])
-                if kind == "drag" and action.get("to_x") is not None and action.get("to_y") is not None:
-                    ntx = pixel_to_norm1000(int(action["to_x"]), screen_size[0])
-                    nty = pixel_to_norm1000(int(action["to_y"]), screen_size[1])
-                    coord_part = f"({nx}, {ny}) -> ({ntx}, {nty})"
-                else:
-                    coord_part = f"({nx}, {ny})"
-            except (ValueError, TypeError, ProtocolError):
-                coord_part = ""
+                try:
+                    nx = pixel_to_norm1000(int(action["x"]), screen_size[0])
+                    ny = pixel_to_norm1000(int(action["y"]), screen_size[1])
+                    if kind == "drag" and action.get("to_x") is not None and action.get("to_y") is not None:
+                        ntx = pixel_to_norm1000(int(action["to_x"]), screen_size[0])
+                        nty = pixel_to_norm1000(int(action["to_y"]), screen_size[1])
+                        coord_part = f"({nx}, {ny}) -> ({ntx}, {nty})"
+                    else:
+                        coord_part = f"({nx}, {ny})"
+                except (ValueError, TypeError, ProtocolError):
+                    coord_part = ""
         desc = " ".join(part for part in (kind, coord_part, label) if part)
         detail = "" if item.get("ok") else detail
     else:
@@ -547,8 +571,10 @@ def prepare_screen_jpeg(
     return buf.getvalue()
 
 
-def image_data_url(image: Image.Image, *, max_width: int = MODEL_SCREEN_MAX_WIDTH, quality: int = 72) -> str:
-    data = prepare_screen_jpeg(image, max_width=max_width, quality=quality)
+def image_data_url(
+    image: Image.Image, *, max_width: int = MODEL_SCREEN_MAX_WIDTH, quality: int = 72, subsampling: int = 0,
+) -> str:
+    data = prepare_screen_jpeg(image, max_width=max_width, quality=quality, subsampling=subsampling)
     return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
 
 

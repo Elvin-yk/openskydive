@@ -94,6 +94,37 @@ def test_context_window_prune_and_hysteresis_compaction():
     assert compacted[-1] == msgs[-1]
 
 
+def test_compact_hysteresis_true_low_watermark_and_coord_scrubbing():
+    msgs = [{"role": "system", "content": "SYS"}]
+    for i in range(18):
+        msgs.append({
+            "role": "user",
+            "content": [{"type": "text", "text": f"Previous action: click ({100 + i}, {200 + i}) -> OK\nstep {i}"}],
+        })
+        msgs.append({"role": "assistant", "content": f"click {100 + i} {200 + i} Button{i}"})
+    assert len(msgs) == 37
+    # Triggers above 35 and folds down to <= 19 in one shot (no per-turn thrashing).
+    compacted = compact_hysteresis(
+        msgs, max_tokens=100000, high_ratio=0.90, low_ratio=0.50,
+        keep_recent_frames=3, max_messages=35, target_messages=19,
+    )
+    assert len(compacted) <= 19
+    summary = str(compacted[1]["content"])
+    assert "[Compacted earlier turns]" in summary
+    assert "click <coord> Button0" in summary
+    assert "100 200" not in summary
+    # Next 7 turns (+14 messages -> <= 33 <= 35) stay strictly append-only.
+    grown = list(compacted)
+    for j in range(7):
+        grown.append({"role": "user", "content": [{"type": "text", "text": f"new {j}"}]})
+        grown.append({"role": "assistant", "content": f"key down"})
+    assert len(grown) <= 35
+    assert compact_hysteresis(
+        grown, max_tokens=100000, high_ratio=0.90, low_ratio=0.50,
+        keep_recent_frames=3, max_messages=35, target_messages=19,
+    ) == grown
+
+
 def test_system2_verify_completion_auto_trigger_rejection_and_fail_safe():
     async def scenario():
         fake_provider = SimpleNamespace(

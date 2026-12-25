@@ -1199,9 +1199,14 @@ function setupIpc() {
     const targetX = orbAnchor.right - width;
     const targetY = orbAnchor.bottom - height;
     const clamped = clampBoundsToDisplay(targetX, targetY, width, height);
+    const wasFocused = hudWin.isFocused();
     hudWin.setResizable(true);
     hudWin.setBounds(clamped, false);
     hudWin.setResizable(false);
+    if (!wasFocused && process.platform === "win32" && hudWin.isFocused()) {
+      hudWin.hide();
+      hudWin.showInactive();
+    }
   });
 
   ipcMain.on("hud:move-by", (_event, delta) => {
@@ -1416,7 +1421,14 @@ function setupIpc() {
   ipcMain.on("hud:release-focus", (event) => {
     if (!hudWin || hudWin.isDestroyed() || event.sender !== hudWin.webContents || focusPending) return;
     keyboardTarget = null;
-    if (hudWin.isFocused()) hudWin.blur();
+    if (hudWin.isFocused()) {
+      if (process.platform === "win32") {
+        hudWin.hide();
+        hudWin.showInactive();
+      } else {
+        hudWin.blur();
+      }
+    }
   });
 
   ipcMain.on("hud:toggle-pin", () => {

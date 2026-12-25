@@ -341,11 +341,38 @@ class TieredProvider(Provider):
         if u is None:
             self.last_usage = Usage()
         else:
-            self.last_usage = Usage(input_tokens=u.input_tokens, output_tokens=u.output_tokens, total_tokens=u.total_tokens)
+            self.last_usage = Usage(
+                input_tokens=u.input_tokens,
+                output_tokens=u.output_tokens,
+                total_tokens=u.total_tokens,
+                cached_input_tokens=u.cached_input_tokens,
+            )
 
     async def complete_text(self, system: str, user: str, max_tokens: int = 256) -> str:
         # Safety/reasoning monitor benefits from the strongest (L3) model.
         return await self.l3.complete_text(system, user, max_tokens=max_tokens)
+
+    async def verify_completion(
+        self, ctx: PlanContext, claimed_summary: str, *, trigger: str = "done", loop_note: str = "",
+    ) -> tuple[bool, str, str]:
+        fn = getattr(self.l3, "verify_completion", None)
+        if not callable(fn):
+            return True, "verifier_skipped", ""
+        try:
+            res = await fn(ctx, claimed_summary, trigger=trigger, loop_note=loop_note)
+        except TypeError:
+            res = await fn(ctx, claimed_summary)
+        self._copy_usage(self.l3)
+        return res
+
+    def on_task_complete(self, *, status: str = "done") -> None:
+        for provider in (self.l2, self.l3):
+            fn = getattr(provider, "on_task_complete", None)
+            if callable(fn):
+                try:
+                    fn(status=status)
+                except TypeError:
+                    fn()
 
     async def aclose(self) -> None:
         for provider in (self.l2, self.l3):

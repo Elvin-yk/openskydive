@@ -61,6 +61,12 @@ from .safety import GUIDE_BLOCKED_INPUTS, SafetyPolicy, Verdict, held_input_conf
 from .store import Store
 from .ui_elements import WindowId
 
+_TRANSIENT_TITLE_RE = re.compile(
+    r"(?:^|\b)(?:untitled|about:blank|loading|new tab)(?:\b|$)|正在加载|新标签页",
+    re.I,
+)
+
+
 logger = logging.getLogger("openskydive.agent")
 
 Broadcaster = Callable[[dict[str, Any]], Awaitable[None]]
@@ -215,6 +221,9 @@ class AgentEngine:
         self._max_pending_audio_bytes = 16000 * 2 * 6
         self._pending_frame: Any = None
         self._cleanup_tasks: set[asyncio.Task] = set()
+        # Reuse one direct HTTP provider (and its rolling cross-task context) across tasks.
+        self._cached_provider: Provider | None = None
+        self._cached_provider_key: tuple[Any, ...] | None = None
         # Reuse one GatewayClient/WebSocket across tasks on this engine.
         self._gateway_client: GatewayClient | None = None
         self._gateway_client_key: tuple[str, str, str, int] | None = None
@@ -489,11 +498,37 @@ class AgentEngine:
         except ProviderError as exc:
             logger.warning("Codex CLI unavailable: %s", exc)
 
+    def _provider_cache_key(self) -> tuple[Any, ...]:
+        s = self.settings
+        return (
+            s.provider, s.effective_model, s.effective_base_url, s.effective_api_key,
+            s.openai_tool_calling, s.openai_json_format, s.flash_thinking, s.openai_hd_points,
+            s.tier_mode, s.tier_latency_budget_ms, s.l2_base_url, s.l2_model,
+            s.effective_l2_api_key, s.l2_format, s.l2_compact_thought, s.l2_kv_mode,
+            s.vision_only, s.custom_instructions, s.memory_enabled,
+        )
+
     def _make_provider(self) -> Provider:
         if self._provider_override is not None:
             return self._provider_override
         if self.settings.direct_codex:
             return create_provider(self.settings, codex_server=self._codex_process())
+        if self.settings.provider in {"openai", "deepseek", "anthropic", "gemini"}:
+            key = self._provider_cache_key()
+            if self._cached_provider is not None and self._cached_provider_key == key:
+                return self._cached_provider
+            old = self._cached_provider
+            if old is not None:
+                try:
+                    task = asyncio.get_running_loop().create_task(old.aclose())
+                    self._cleanup_tasks.add(task)
+                    task.add_done_callback(self._cleanup_tasks.discard)
+                except RuntimeError:
+                    pass
+            prov = create_provider(self.settings)
+            self._cached_provider = prov
+            self._cached_provider_key = key
+            return prov
         return create_provider(self.settings)
 
     def _interrupt_turn(self) -> None:
@@ -916,11 +951,18 @@ class AgentEngine:
         if self.active:
             await self.stop("shutdown")
         await self.close_media()
-        if self._provider is not None:
+        if self._provider is not None and self._provider is not self._cached_provider:
             try:
                 await self._provider.aclose()
             except Exception:  # noqa: BLE001
                 pass
+        if self._cached_provider is not None:
+            try:
+                await self._cached_provider.aclose()
+            except Exception:  # noqa: BLE001
+                pass
+            self._cached_provider = None
+            self._cached_provider_key = None
         await self._close_codex()
         if self.holo_worker is not None:
             await self.holo_worker.close()
@@ -1240,10 +1282,18 @@ class AgentEngine:
                 except Exception:  # noqa: BLE001
                     logger.debug("failed to finalize trajectory recording", exc_info=True)
             if self._provider is not None and self._provider_override is None:
-                try:
-                    await self._provider.aclose()
-                except Exception:  # noqa: BLE001
-                    pass
+                if self._provider is self._cached_provider:
+                    done_hook = getattr(self._provider, "on_task_complete", None)
+                    if callable(done_hook):
+                        try:
+                            done_hook(status=session.status)
+                        except TypeError:
+                            done_hook()
+                else:
+                    try:
+                        await self._provider.aclose()
+                    except Exception:  # noqa: BLE001
+                        pass
             if self._continuous and self._continuous.client is self._gateway:
                 self._gateway = None
             if self._gateway is not None and self._gateway_override is None:
@@ -1411,7 +1461,10 @@ class AgentEngine:
                     return "error"
                 session.step += 1
                 format_retry = (session.step, revision)
-                truncated_retry = bool(turn.context.flash and turn.context.flash.metrics.get("rejection") == "truncated")
+                truncated_retry = (
+                    turn.context.metadata.get("rejection") == "truncated"
+                    or bool(turn.context.flash and turn.context.flash.metrics.get("rejection") == "truncated")
+                )
                 self._prev_frame = None
                 await self._emit("reobserve", {
                     "reason": outcome, "step": session.step,
@@ -1472,14 +1525,14 @@ class AgentEngine:
             read = controls.observe(window_id, ctx.screen_size)
             if flash and not anchor:
                 observed = await asyncio.wait_for(read, hint_budget)
-            elif not flash and not share:
+            elif not flash:
                 observed = await asyncio.wait_for(read, 0.25)
             else:
                 observed = await read
         except asyncio.TimeoutError:
-            if not flash and not share:
+            if not flash:
                 return None
-            if not flash or anchor:
+            if anchor:
                 raise
             flash.metrics.update(hints_timeout=True, uia_ms=elapsed(started))
             return None
@@ -1500,12 +1553,12 @@ class AgentEngine:
                 remaining = hint_budget if anchor else hint_budget - (check - started)
                 rows = await asyncio.wait_for(controls.model_hints(observed), remaining)
             else:
-                rows = await controls.model_hints(observed)
+                rows = await asyncio.wait_for(controls.model_hints(observed), hint_budget)
             if rows and permitted():
                 ctx.metadata["control_hints"] = rows
         except asyncio.TimeoutError:
             if not flash:
-                raise
+                return snapshot
             flash.metrics["hints_timeout"] = True
         finally:
             if flash:
@@ -1543,7 +1596,11 @@ class AgentEngine:
             if last.get("ok") is True and last.get("kind") != "denied" and "screen_changed" not in last:
                 last_type = (last.get("action") or {}).get("type")
                 if last_type not in {"move", "annotate", "noop", "wait", "done", "ask"}:
-                    tiles = changed_tiles(self._prev_frame, frame)
+                    ignore_boxes = None
+                    if self.runtime.mode == "real" and os.environ.get("OPENSKYDIVE_HUD_ALLOW_CAPTURE") == "1":
+                        fw, fh = frame.size
+                        ignore_boxes = ((int(fw * 0.78), int(fh * 0.78), fw, fh),)
+                    tiles = changed_tiles(self._prev_frame, frame, ignore_boxes=ignore_boxes)
                     if tiles is not None:
                         changed = tiles > 0
                         last["screen_changed"] = changed
@@ -1710,6 +1767,7 @@ class AgentEngine:
         try:
             outcome = await self._consume_model_turn(session, ctx, provider)
         except (NormalizedEnvelopeError, ReadOnlyViolation) as exc:
+            ctx.metadata["rejection"] = exc.reason
             if ctx.flash:
                 ctx.flash.metrics["rejection"] = exc.reason
             await self._emit("model_format", {"reason": exc.reason, "step": ctx.step})
@@ -2062,7 +2120,7 @@ class AgentEngine:
         return await self.runtime.capture()
 
     async def _settle_observation(self, session: SessionInfo, *, turn: Turn | None = None) -> None:
-        """Brief bounded settle delay after real desktop actions without 10ms diff polling."""
+        """Brief bounded settle delay after real desktop actions, with short stability checks for navigation."""
         if not self.settings.ui_settle or self.runtime.mode != "real":
             return
         history = getattr(session, "history", None) or []
@@ -2072,9 +2130,13 @@ class AgentEngine:
             return
         started = time.perf_counter()
         timeout_ms = max(0, int(self.settings.ui_settle_timeout_ms))
+        chord = ""
+        nav_or_launch = False
         if kind == "type":
             cap_ms = min(timeout_ms, 80)
-        elif kind in {"click", "right_click", "scroll"}:
+        elif kind in {"click", "right_click"}:
+            cap_ms = min(timeout_ms, 180)
+        elif kind == "scroll":
             cap_ms = min(timeout_ms, 120)
         elif kind == "key":
             chord = str((last_action or {}).get("keys") or "").lower()
@@ -2095,18 +2157,48 @@ class AgentEngine:
             )
             if interrupted:
                 return
-        await self._emit(
-            "ui_settle",
-            {
-                "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
-                "timed_out": False,
-                "ui_state": "ready",
-                "stable_frames": 1,
-                "changed_fraction": 0.0,
-                "screen_changed": None,
-                "settle_cap_ms": cap_ms,
-            },
+        stable_frames = 1
+        screen_changed: bool | None = None
+        transient_title = False
+        should_check_transient = self._prev_frame is not None and (
+            kind in {"click", "double_click", "open_app"}
+            or (kind == "key" and (chord in {"ctrl+t", "cmd+t"} or nav_or_launch))
         )
+        if should_check_transient:
+            max_total_ms = min(max(timeout_ms, 500), 650)
+
+            def remaining_ms() -> float:
+                return max_total_ms - (time.perf_counter() - started) * 1000.0
+
+            while remaining_ms() > 60:
+                title = self._safe_foreground_window_title()
+                if title and _TRANSIENT_TITLE_RE.search(title):
+                    transient_title = True
+                    if await self.runtime.sleep_interruptible(
+                        min(120, int(remaining_ms())), lambda: self._interrupted(session),
+                    ):
+                        return
+                    continue
+                break
+            if transient_title and remaining_ms() >= 60:
+                f1 = await self._capture_observation()
+                diff1 = changed_tiles(self._prev_frame, f1)
+                if diff1 is not None:
+                    screen_changed = diff1 > 0
+                stable_frames = 2
+        self._pending_frame = None
+        payload: dict[str, Any] = {
+            "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 1),
+            "timed_out": False,
+            "ui_state": "ready",
+            "stable_frames": stable_frames,
+            "changed_fraction": 0.0,
+            "screen_changed": screen_changed,
+            "settle_cap_ms": cap_ms,
+        }
+        if transient_title:
+            payload["transient_title"] = True
+        await self._emit("ui_settle", payload)
 
     def _speed_name(self) -> str:
         for name, px in ACTION_SPEED_PRESETS.items():
@@ -2867,6 +2959,42 @@ class AgentEngine:
                 flash.metrics["binding"] = "number"
 
         if self._blocked_repeat_after_unchanged(session, action):
+            if (
+                getattr(self.settings, "system2_verify_done", "off") in {"auto", "always"}
+                and session.system2_checks < 2
+                and ctx is not None
+                and not self.using_gateway
+                and self._provider is not None
+                and callable(getattr(self._provider, "verify_completion", None))
+            ):
+                session.system2_checks += 1
+                try:
+                    completed, reason, next_hint = await self._provider.verify_completion(
+                        ctx,
+                        "",
+                        trigger="loop",
+                        loop_note=f"Repeated identical action blocked: {action.describe()} left screen unchanged.",
+                    )
+                except TypeError:
+                    completed, reason, next_hint = await self._provider.verify_completion(ctx, "")
+                if getattr(self._provider, "last_usage", None):
+                    await self._apply_usage(session, self._provider.last_usage)
+                    self._provider.last_usage = Usage()
+                if not completed and next_hint:
+                    detail = f"{reason}. {next_hint}".strip()
+                    session.history.append({
+                        "step": step_no,
+                        "kind": "system2_review",
+                        "action": action.to_dict(),
+                        "describe": "System 2 loop recovery",
+                        "ok": False,
+                        "detail": detail,
+                    })
+                    await self._emit(
+                        "reobserve",
+                        {"reason": "system2_loop_recovery", "step": step_no, "detail": reason},
+                    )
+                    return "replan"
             detail = "Blocked repeated identical action (loop guard: 4 consecutive identical actions)."
             session.history.append(
                 {
@@ -3483,6 +3611,8 @@ class AgentEngine:
             py = action.to_y if action.type == "drag" and action.to_y is not None else action.y
             if px is not None and py is not None:
                 session.last_pointer_xy = (int(px), int(py))
+        elif result.ok and not result.cancelled and action.type in {"open_app", "key", "type", "scroll"}:
+            session.last_pointer_xy = None
         session.history.append({"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": result.ok, "detail": result.detail})
         await self._report_gateway_result(
             gateway_turn_id=gateway_turn_id,

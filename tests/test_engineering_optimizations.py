@@ -23,9 +23,11 @@ from openskydive.gateway.tlive_omni import _TLiveOmniSession, _history_feedback_
 from openskydive.grounding import RefinementResult
 from openskydive.protocol import FramePacket
 from openskydive.providers import flash
-from openskydive.providers.base import ParsedPlan, PlanContext, ProviderError, build_system_prompt, prepare_screen_jpeg
+from openskydive.providers.base import NormalizedEnvelopeError, ParsedPlan, PlanContext, Provider, ProviderError, Usage, build_system_prompt, prepare_screen_jpeg
 from openskydive.providers.desktop_stream import validate_desktop_step
-from openskydive.providers.openai_compat import DESKTOP_TOOL_DEFINITION, OpenAICompatProvider, _normalized_prompt
+from openskydive.providers.openai_compat import (
+    DESKTOP_TOOL_DEFINITION, OpenAICompatProvider, _build_tool_system_prompt, _decode_inclusive, _normalized_prompt,
+)
 from openskydive.safety import SafetyPolicy
 from openskydive.store import Store
 
@@ -254,8 +256,8 @@ def test_observe_controls_times_out_silently_when_not_flash_and_not_sharing():
 
 @pytest.mark.parametrize("action,expected_cap", [
     ({"type": "type", "text": "hello"}, 80),
-    ({"type": "click", "x": 10, "y": 20}, 120),
-    ({"type": "right_click", "x": 10, "y": 20}, 120),
+    ({"type": "click", "x": 10, "y": 20}, 180),
+    ({"type": "right_click", "x": 10, "y": 20}, 180),
     ({"type": "scroll", "x": 10, "y": 20, "amount": 3}, 120),
     ({"type": "key", "keys": "ctrl+s"}, 100),
     ({"type": "key", "keys": "enter"}, 250),
@@ -393,5 +395,635 @@ def test_tlive_history_feedback_note_appends_to_user_messages():
         assert captured["history_lines"] == _history_to_compact(history, (1280, 720))
         assert captured["user_messages"][0] == "be careful"
         assert "no visible screen change" in captured["user_messages"][1]
+
+    asyncio.run(scenario())
+
+
+# ----------------------------------------------------------------- Q&A / invalid_step recovery
+def test_decode_inclusive_converts_recoverable_step_errors_to_retryable_envelope():
+    ctx = PlanContext("What score?", 1, Image.new("RGB", (1280, 720)), (1280, 720))
+    for bad in (
+        '{"action":{"type":"answer","text":"1128"}}',
+        '{"action":{"type":"noop","text":"ok"}}',
+        '{"action":{"type":"scroll","direction":"down","amount":5}}',
+    ):
+        with pytest.raises(NormalizedEnvelopeError):
+            _decode_inclusive(bad, ctx)
+
+    # vision_only open_app refusal stays a non-retryable plain ProviderError.
+    v_ctx = PlanContext("Open app", 1, Image.new("RGB", (1280, 720)), (1280, 720), metadata={"vision_only": True})
+    with pytest.raises(ProviderError) as exc_info:
+        _decode_inclusive('{"action":{"type":"open_app","text":"notepad"}}', v_ctx)
+    assert not isinstance(exc_info.value, NormalizedEnvelopeError)
+
+    # Prompts explicitly instruct using done for Q&A and wait for blank/loading pages.
+    norm_prompt = build_system_prompt(ctx, normalized=True)
+    tool_prompt = _build_tool_system_prompt(ctx)
+    for text in (norm_prompt, tool_prompt):
+        assert '"answer"' in text and "noop" in text
+        assert "still loading" in text and "wait" in text.lower()
+    retry_prompt = build_system_prompt(
+        PlanContext("What score?", 1, Image.new("RGB", (1280, 720)), (1280, 720), metadata={"retry_envelope": True}),
+        normalized=True,
+    )
+    assert '"type":"done"' in retry_prompt
+
+
+def test_agent_recovers_from_qa_invalid_step_on_retry():
+    class ScriptedAnswerThenDone(Provider):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        async def stream_raw(self, ctx):
+            self.calls += 1
+            if self.calls == 1:
+                yield _decode_inclusive('{"action":{"type":"answer","text":"1128"}}', ctx)
+            else:
+                yield _decode_inclusive('{"action":{"type":"done","text":"1128"}}', ctx)
+
+    async def scenario():
+        prov = ScriptedAnswerThenDone()
+        eng, events = _engine(
+            settings=Settings(provider="deepseek", model="deepseek-flash", api_key="test",
+                              openai_tool_calling=False, openai_json_format="normalized",
+                              tier_mode="L3", monitor="off", step_delay_ms=0, cursor_speed=0),
+        )
+        eng._provider = prov
+        eng._provider_override = prov
+        result = await asyncio.wait_for(eng.run_task("What score is shown?"), timeout=5)
+        assert result["status"] == "done"
+        assert prov.calls == 2
+        assert any(e["type"] == "reobserve" and e["data"].get("reason") == "invalid_envelope" for e in events)
+
+    asyncio.run(scenario())
+
+
+# ----------------------------------------------------------------- Multi-turn normalized, 4K crosshair, smart settle
+def test_normalized_multiturn_frozen_prefix_hysteresis_d060_and_verify_reuse():
+    async def scenario():
+        seen: list[dict] = []
+
+        async def handler(request: web.Request):
+            body = await request.json()
+            seen.append(body)
+            idx = len(seen)
+            if "[MODE: LOW_THINK_REFLECT]" in json.dumps(body["messages"][-1]):
+                return web.json_response({
+                    "choices": [{"index": 0, "message": {"content": '{"task_completed": true, "reason": "ok", "next_hint": ""}'}}]
+                })
+            if idx == 2:
+                # Malformed turn must not be committed into _json_messages.
+                return web.json_response({
+                    "choices": [{"index": 0, "finish_reason": "stop", "message": {"content": '{"action":{"type":"answer","text":"bad"}}'}}]
+                })
+            return web.json_response({
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"content": f'{{"action":{{"type":"click","x":500,"y":500,"label":"Step{idx}"}}}}'}}]
+            })
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", handler)
+        async with TestServer(app) as srv:
+            client = OpenAICompatProvider(
+                model="deepseek-flash",
+                base_url=str(srv.make_url("/v1")),
+                api_key="test",
+                json_format="normalized",
+                hd_points=True,
+                reuse_connections=True,
+            )
+            img = Image.new("RGB", (3840, 2160), (240, 240, 240))
+            try:
+                # Turn 1: ephemeral control hints must NOT persist into Turn 2 (D060).
+                ctx1 = PlanContext(
+                    "Search 2048",
+                    1,
+                    img,
+                    (3840, 2160),
+                    metadata={"mode": "real", "control_hints": [["Button", "EphemeralHint", 500, 500]]},
+                )
+                out1 = [c async for c in client.stream_raw(ctx1)]
+                assert len(out1) == 1
+                assert "EphemeralHint" in json.dumps(seen[0]["messages"][1])
+                assert "resolution 1920x1080" not in seen[0]["messages"][0]["content"]
+                assert "resolution 1440x810" not in seen[0]["messages"][0]["content"]
+                assert "normalized coordinates [0, 1000]" in seen[0]["messages"][0]["content"]
+                with Image.open(BytesIO(base64.b64decode(seen[0]["messages"][1]["content"][-1]["image_url"]["url"].split(",")[1]))) as jpeg1:
+                    assert jpeg1.size == (1440, 810)
+
+                # Turn 2: rejected envelope must NOT be committed; recovery turn escalates to 1920 without changing Message 0.
+                ctx2 = PlanContext(
+                    "Search 2048",
+                    2,
+                    img,
+                    (3840, 2160),
+                    history=[{"action": {"type": "click", "x": 1920, "y": 1080}, "ok": True, "screen_changed": False}],
+                    metadata={"mode": "real"},
+                )
+                with pytest.raises(NormalizedEnvelopeError):
+                    _ = [c async for c in client.stream_raw(ctx2)]
+                assert len(client._json_messages) == 3  # [sys, user1, asst1]
+                assert seen[1]["messages"][0]["content"] == seen[0]["messages"][0]["content"]
+                assert "EphemeralHint" not in json.dumps(seen[1]["messages"])
+                with Image.open(BytesIO(base64.b64decode(seen[1]["messages"][-1]["content"][-1]["image_url"]["url"].split(",")[1]))) as jpeg2:
+                    assert jpeg2.size == (1920, 1080)
+
+                # Turns 3..5 valid: turns 1..4 stay strictly append-only; turn 6 (after 4 hist images) prunes back to 2 hist + current.
+                hist = [{"action": {"type": "click", "x": 1920, "y": 1080}, "ok": True, "detail": "clicked"}]
+                for step in (2, 3, 4, 5):
+                    ctx = PlanContext("Search 2048", step, img, (3840, 2160), history=list(hist), metadata={"mode": "real"})
+                    _ = [c async for c in client.stream_raw(ctx)]
+                    hist.append({"action": {"type": "click", "x": 1920, "y": 1080}, "ok": True, "detail": f"s{step}"})
+
+                # Request index 4 (step 4) has 3 historical images + 1 current = 4 images (append-only before watermark).
+                step4_imgs = sum(
+                    1
+                    for m in seen[4]["messages"]
+                    if m.get("role") == "user"
+                    and isinstance(m.get("content"), list)
+                    and any(p.get("type") == "image_url" for p in m["content"])
+                )
+                assert step4_imgs == 4
+                assert seen[4]["messages"][0]["content"] == seen[0]["messages"][0]["content"]
+
+                # Request index 5 (step 5) hits hist_imgs >= 4 -> prunes history to 2 recent + 1 current = 3 images.
+                step5_imgs = sum(
+                    1
+                    for m in seen[5]["messages"]
+                    if m.get("role") == "user"
+                    and isinstance(m.get("content"), list)
+                    and any(p.get("type") == "image_url" for p in m["content"])
+                )
+                assert step5_imgs == 3
+
+                # verify_completion reuses the committed _json_messages prefix.
+                verify_ctx = PlanContext("Search 2048", 6, img, (3840, 2160), history=list(hist), metadata={"mode": "real"})
+                completed, reason, _ = await client.verify_completion(verify_ctx, "done")
+                assert completed is True and reason == "ok"
+                assert seen[6]["messages"][:-1] == client._json_messages
+            finally:
+                await client.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_hd_points_normal_vs_single_marker_and_4k_crosshair():
+    size = (3840, 2160)
+    src = Image.new("RGB", size, (255, 255, 255))
+    client = OpenAICompatProvider(
+        model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="normalized", hd_points=True,
+    )
+    normal_ctx = PlanContext("Click button", 1, src, size, metadata={"mode": "real"})
+    marker_ctx = PlanContext("Mark button", 1, src, size, metadata={"mode": "real", "requires_annotation": True})
+    recovery_ctx = PlanContext("Click button", 2, src, size, history=[{"ok": False, "action": {"type": "click"}}], metadata={"mode": "real"})
+    for ctx, expected in ((normal_ctx, (1440, 810)), (marker_ctx, (1920, 1080)), (recovery_ctx, (1920, 1080))):
+        blocks = client._images(ctx)
+        with Image.open(BytesIO(base64.b64decode(blocks[-1]["image_url"]["url"].split(",")[1]))) as jpeg:
+            assert jpeg.size == ctx.request_frame_size == expected
+
+    # 4K hollow-center crosshair remains visible after downscaling to 1440x810 and does not mutate source.
+    cross_ctx = PlanContext(
+        "Click button", 2, src, size,
+        metadata={"mode": "real", "show_last_pointer_marker": True, "last_pointer_xy": (1920, 1080)},
+    )
+    blocks = client._images(cross_ctx)
+    with Image.open(BytesIO(base64.b64decode(blocks[-1]["image_url"]["url"].split(",")[1]))) as downscaled:
+        assert downscaled.size == (1440, 810)
+        # Arm at (1920 + 30, 1080) scales to (731, 405).
+        r, g, b = downscaled.getpixel((731, 405))
+        assert r > 180 and g < 100 and b < 100
+        # Hollow center stays white.
+        cr, cg, cb = downscaled.getpixel((720, 405))
+        assert cr > 230 and cg > 230 and cb > 230
+    assert src.getpixel((1950, 1080)) == (255, 255, 255)
+
+
+def test_last_pointer_xy_clears_after_non_pointer_action():
+    async def scenario():
+        eng, _ = _engine(settings=Settings(provider="mock", step_delay_ms=0, cursor_speed=0, vision_only=True))
+        eng._safety = SafetyPolicy(eng.settings.policy, vision_only=eng.settings.vision_only)
+        session = SessionInfo(id="s-ptr", task="Click then type", started_at=0.0)
+        img = Image.new("RGB", (1280, 720))
+        ctx1 = PlanContext("Click then type", 1, img, (1280, 720))
+        ctx2 = PlanContext("Click then type", 2, img, (1280, 720))
+
+        await eng._handle_plan(session, ctx1, ParsedPlan(action=Action(type="click", x=400, y=300)))
+        assert session.last_pointer_xy == (400, 300)
+        await eng._handle_plan(session, ctx2, ParsedPlan(action=Action(type="key", keys="ctrl+l")))
+        assert session.last_pointer_xy is None
+
+    asyncio.run(scenario())
+
+
+def test_settle_observation_waits_only_for_transient_title_and_fast_settles_normal_clicks():
+    async def scenario():
+        prev = Image.new("RGB", (480, 360), (10, 10, 10))
+        final = Image.new("RGB", (480, 360), (20, 120, 220))
+        titles = iter(["Untitled - Google Chrome", "Bilibili - Google Chrome"])
+        sleeps: list[int] = []
+
+        rt = VirtualRuntime()
+        rt.mode = "real"
+
+        async def fake_sleep(ms, interrupted):
+            sleeps.append(ms)
+            return False
+
+        async def fake_capture():
+            return final
+
+        rt.sleep_interruptible = fake_sleep
+        eng, events = _engine(settings=Settings(provider="mock", ui_settle=True, ui_settle_timeout_ms=400), runtime=rt)
+        eng._prev_frame = prev
+        eng._safe_foreground_window_title = lambda: next(titles, "Bilibili - Google Chrome")
+        eng._capture_observation = fake_capture
+
+        await eng._settle_observation(SimpleNamespace(history=[{"action": {"type": "click", "x": 50, "y": 50}}], revision=0))
+        assert eng._pending_frame is None
+        assert len(sleeps) == 2 and sleeps[0] == 180
+        ev = events[0]["data"]
+        assert ev["transient_title"] is True
+        assert ev["screen_changed"] is True
+        assert ev["stable_frames"] == 2
+
+        # Ordinary non-transient click finishes in one fast 180ms sleep without extra capture.
+        sleeps.clear()
+        events.clear()
+        eng._capture_observation = AsyncMock(side_effect=AssertionError("unexpected extra capture"))
+        eng._safe_foreground_window_title = lambda: "2048 - Google Chrome"
+        await eng._settle_observation(SimpleNamespace(history=[{"action": {"type": "click", "x": 50, "y": 50}}], revision=0))
+        assert sleeps == [180]
+        assert events[0]["data"].get("transient_title") is None
+
+    asyncio.run(scenario())
+
+
+# ----------------------------------------------------------------- Direct compact Fast-Action, TieredProvider, HUD mask, cache
+def test_direct_compact_protocol_cross_task_memory_d060_and_system2_commit():
+    from openskydive.providers.openai_compat import _decode_direct_compact
+
+    async def scenario():
+        seen: list[dict] = []
+        replies = iter([
+            "click 1495 172 New Game",
+            "click 500 500\nclick 500 600",
+            "not_a_command",
+            "click 2500 100 OutOfRange",
+            "open_url https://example.com",
+            "key right",
+            "key down",
+            "key left",
+            "key up",
+            "done finished",
+        ])
+
+        async def handler(request: web.Request):
+            body = await request.json()
+            seen.append(body)
+            if "[MODE: LOW_THINK_REFLECT]" in json.dumps(body["messages"][-1]):
+                return web.json_response({
+                    "usage": {"prompt_tokens": 500, "completion_tokens": 20, "total_tokens": 520, "prompt_cache_hit_tokens": 420},
+                    "choices": [{"index": 0, "message": {"content": '{"task_completed": false, "should_continue": true, "next_action_plan": "click 500 565 Start New Game"}', "reasoning_content": "Check board."}}],
+                })
+            txt = next(replies)
+            return web.json_response({
+                "usage": {"prompt_tokens": 670, "completion_tokens": 8, "total_tokens": 678, "prompt_cache_hit_tokens": 512},
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"content": txt}}],
+            })
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", handler)
+        async with TestServer(app) as srv:
+            client = OpenAICompatProvider(
+                model="deepseek-flash",
+                base_url=str(srv.make_url("/v1")),
+                api_key="test",
+                json_format="compact",
+                hd_points=True,
+                reuse_connections=True,
+            )
+            client._official_flash = True
+            img = Image.new("RGB", (3840, 2160), (240, 240, 240))
+            try:
+                # Turn 1: fixed 1920x1080 q72 pixel, temp=0.1, thinking disabled, ephemeral control hint stripped (D060).
+                ctx1 = PlanContext(
+                    "Restart 2048", 1, img, (3840, 2160),
+                    metadata={
+                        "mode": "real",
+                        "active_window": "2048 - Chrome",
+                        "control_hints": [["Button", "CompactEphemeralHint", 500, 500]],
+                        "show_last_pointer_marker": True,
+                        "last_pointer_xy": (1920, 1080),
+                    },
+                )
+                out1 = json.loads("".join([c async for c in client.stream_raw(ctx1)]))
+                assert out1["action"]["type"] == "click"
+                assert out1["action"]["x"] == round(1495 * 3840 / 1920)
+                assert out1["action"]["y"] == round(172 * 2160 / 1080)
+                assert out1["action"]["label"] == "New Game"
+                assert seen[0]["temperature"] == 0.1
+                assert seen[0]["thinking"] == {"type": "disabled"}
+                assert seen[0]["max_tokens"] == 512
+                assert "CompactEphemeralHint" in json.dumps(seen[0]["messages"][-1])
+                assert "CompactEphemeralHint" not in json.dumps(client._compact_messages)
+                assert "Active window: 2048 - Chrome" in json.dumps(seen[0]["messages"][1])
+                assert "Screenshot resolution: 1920x1080 pixels" in json.dumps(seen[0]["messages"][1])
+                assert "pixel (960, 540) in 1920x1080" in json.dumps(seen[0]["messages"][1])
+                with Image.open(BytesIO(base64.b64decode(seen[0]["messages"][1]["content"][1]["image_url"]["url"].split(",")[1]))) as jpeg:
+                    assert jpeg.size == (1920, 1080)
+                assert client.last_usage.cached_input_tokens == 512
+
+                # Multi-line batch, invalid command, and out-of-range pixel coordinate reject without committing.
+                committed_len = len(client._compact_messages)
+                ctx_bad = PlanContext("Restart 2048", 2, img, (3840, 2160), metadata={"mode": "real"})
+                with pytest.raises(NormalizedEnvelopeError) as batch_exc:
+                    _ = [c async for c in client.stream_raw(ctx_bad)]
+                assert batch_exc.value.reason == "batch"
+                with pytest.raises(NormalizedEnvelopeError) as inv_exc:
+                    _ = [c async for c in client.stream_raw(ctx_bad)]
+                assert inv_exc.value.reason == "invalid_step"
+                with pytest.raises(NormalizedEnvelopeError) as oor_exc:
+                    _ = [c async for c in client.stream_raw(ctx_bad)]
+                assert oor_exc.value.reason == "invalid_step"
+                assert len(client._compact_messages) == committed_len
+
+                # Cross-task continuity: new task at step=1 appends onto SAME _compact_messages!
+                ctx_next_task = PlanContext(
+                    "Open example site", 1, img, (3840, 2160),
+                    metadata={"mode": "real", "active_window": "Chrome"},
+                )
+                out_url = json.loads("".join([c async for c in client.stream_raw(ctx_next_task)]))
+                assert out_url["action"] == {"type": "open_app", "text": "https://example.com"}
+                assert len(seen[-1]["messages"]) == committed_len + 1
+                assert seen[-1]["messages"][0]["content"] == seen[0]["messages"][0]["content"]
+
+                # Mid-task stays strictly append-only even beyond 4 images!
+                for step in range(2, 7):
+                    ctx_m = PlanContext("Open example site", step, img, (3840, 2160), metadata={"mode": "real"})
+                    _ = [c async for c in client.stream_raw(ctx_m)]
+                mid_imgs = sum(
+                    1
+                    for m in client._compact_messages
+                    if m.get("role") == "user"
+                    and isinstance(m.get("content"), list)
+                    and any(p.get("type") == "image_url" for p in m["content"])
+                )
+                assert mid_imgs == 7
+
+                # System 2 shares & commits into _compact_messages!
+                pre_s2 = len(client._compact_messages)
+                done, reason, hint = await client.verify_completion(
+                    PlanContext("Open example site", 7, img, (3840, 2160)), "done", trigger="done",
+                )
+                assert done is False and hint == "click 500 565 Start New Game" and reason == "Incomplete"
+                assert len(client._compact_messages) == pre_s2 + 2
+                assert client._compact_messages[-1]["reasoning_content"] == "Check board."
+
+                # Post-task pruning reduces >6 images down to keep_recent_frames=3 and scrubs unimaged click coords.
+                client.on_task_complete()
+                post_imgs = sum(
+                    1
+                    for m in client._compact_messages
+                    if m.get("role") == "user"
+                    and isinstance(m.get("content"), list)
+                    and any(p.get("type") == "image_url" for p in m["content"])
+                )
+                assert post_imgs == 3
+                assert client._compact_messages[2]["content"] == "click <coord> New Game"
+                assert "1495 172" not in json.dumps(client._compact_messages[:3])
+
+                # accept_norm1000=True converts pixel (960, 540) in 1920x1080 to canonical norm1000 (500, 500).
+                ctx_norm = PlanContext("t", 1, img, (3840, 2160), accept_norm1000=True)
+                ctx_norm.request_frame_size = (1920, 1080)
+                decoded_norm = json.loads(_decode_direct_compact("click 960 540 Center", ctx_norm))
+                assert decoded_norm["action"] == {"type": "click", "x": 500, "y": 500, "label": "Center"}
+                assert ctx_norm.response_is_norm1000 is True
+
+                # Label-less click omits fabricated "ui element".
+                decoded = json.loads(_decode_direct_compact("click 250 400", PlanContext("t", 1, img, (1000, 1000))))
+                assert "label" not in decoded["action"]
+            finally:
+                await client.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_direct_compact_error_rollback_and_length_truncation_retry():
+    async def scenario():
+        replies = iter([
+            ("stop", "click 960 540 Center"),
+            ("stop", "click 100 100 BadClick"),
+            ("length", "click 500 500"),
+            ("stop", "done recovered"),
+        ])
+
+        async def handler(request: web.Request):
+            reason, txt = next(replies)
+            return web.json_response({
+                "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
+                "choices": [{"index": 0, "finish_reason": reason, "message": {"content": txt}}],
+            })
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", handler)
+        async with TestServer(app) as srv:
+            client = OpenAICompatProvider(
+                model="deepseek-flash",
+                base_url=str(srv.make_url("/v1")),
+                api_key="test",
+                json_format="compact",
+                reuse_connections=True,
+            )
+            img = Image.new("RGB", (1920, 1080), (240, 240, 240))
+            try:
+                # Task 1 succeeds -> kept in memory.
+                ctx_ok = PlanContext("Task OK", 1, img, (1920, 1080), metadata={"mode": "real"})
+                _ = [c async for c in client.stream_raw(ctx_ok)]
+                client.on_task_complete(status="done")
+                good_len = len(client._compact_messages)
+
+                # Task 2 errors -> rolled back cleanly so BadClick cannot poison Task 3.
+                ctx_err = PlanContext("Task Fail", 1, img, (1920, 1080), metadata={"mode": "real"})
+                _ = [c async for c in client.stream_raw(ctx_err)]
+                assert len(client._compact_messages) == good_len + 2
+                client.on_task_complete(status="error")
+                assert len(client._compact_messages) == good_len
+                assert "BadClick" not in json.dumps(client._compact_messages)
+
+                # finish_reason="length" raises retryable NormalizedEnvelopeError("truncated").
+                with pytest.raises(NormalizedEnvelopeError) as trunc_exc:
+                    _ = [c async for c in client.stream_raw(PlanContext("Task Retry", 1, img, (1920, 1080)))]
+                assert trunc_exc.value.reason == "truncated"
+                assert trunc_exc.value.outcome == "invalid_envelope"
+
+                # AgentEngine retries once cleanly with retry_truncated=True.
+                seen_meta: list[dict] = []
+
+                class TruncThenDone(Provider):
+                    def __init__(self):
+                        super().__init__()
+                        self.calls = 0
+
+                    async def stream_raw(self, ctx):
+                        self.calls += 1
+                        seen_meta.append(dict(ctx.metadata))
+                        if self.calls == 1:
+                            raise NormalizedEnvelopeError("truncated")
+                        yield '{"action":{"type":"done","text":"recovered"}}'
+
+                prov = TruncThenDone()
+                eng, events = _engine(
+                    settings=Settings(
+                        provider="deepseek", model="deepseek-flash", api_key="test",
+                        openai_tool_calling=False, openai_json_format="compact",
+                        tier_mode="L3", monitor="off", step_delay_ms=0, cursor_speed=0,
+                        local_fast_commands=False,
+                    ),
+                )
+                eng._provider = prov
+                eng._provider_override = prov
+                result = await asyncio.wait_for(eng.run_task("Recover truncated turn"), timeout=5)
+                assert result["status"] == "done"
+                assert prov.calls == 2
+                assert seen_meta[1].get("retry_envelope") is True
+                assert seen_meta[1].get("retry_truncated") is True
+                assert any(e["type"] == "model_format" and e["data"].get("reason") == "truncated" for e in events)
+            finally:
+                await client.aclose()
+
+    asyncio.run(scenario())
+
+
+def test_tiered_provider_forwards_cache_tokens_verify_and_task_complete():
+    from openskydive.tiers import TierPolicy, TieredProvider
+
+    async def scenario():
+        l3 = SimpleNamespace(
+            name="deepseek",
+            last_usage=Usage(input_tokens=100, output_tokens=10, total_tokens=110, cached_input_tokens=80),
+            verify_completion=AsyncMock(return_value=(False, "still loading", "wait 1000")),
+            on_task_complete=SimpleNamespace(called=0),
+        )
+        calls = []
+        l3.on_task_complete = lambda: calls.append("done")
+        tiered = TieredProvider(l2=None, l3=l3, policy=TierPolicy(mode="L3"))
+        tiered._copy_usage(l3)
+        assert tiered.last_usage.cached_input_tokens == 80
+        res = await tiered.verify_completion(
+            PlanContext("t", 1, Image.new("RGB", (64, 64)), (64, 64)), "ok", trigger="loop", loop_note="repeat",
+        )
+        assert res == (False, "still loading", "wait 1000")
+        assert tiered.last_usage.cached_input_tokens == 80
+        tiered.on_task_complete()
+        assert calls == ["done"]
+
+    asyncio.run(scenario())
+
+
+def test_changed_tiles_ignore_boxes_masks_hud_region():
+    from openskydive.client.turns import changed_tiles
+
+    before = Image.new("RGB", (1000, 600), (20, 20, 20))
+    after = before.copy()
+    # Change only inside bottom-right HUD region (780..1000, 468..600).
+    after.paste((240, 240, 240), (800, 480, 990, 590))
+    assert (changed_tiles(before, after) or 0) > 0
+    assert changed_tiles(before, after, ignore_boxes=((780, 468, 1000, 600),)) == 0
+    # Change outside masked region is still detected.
+    after.paste((240, 240, 240), (100, 100, 260, 260))
+    assert (changed_tiles(before, after, ignore_boxes=((780, 468, 1000, 600),)) or 0) > 0
+
+
+def test_engine_reuses_cached_provider_and_recovers_loop_via_system2():
+    class FakeReusableProvider(Provider):
+        def __init__(self):
+            super().__init__()
+            self.closed = 0
+            self.completed = 0
+            self.verify_completion = AsyncMock(return_value=(False, "Button moved", "Click 500 600"))
+
+        async def stream_raw(self, ctx):
+            yield '{"action":{"type":"done","text":"ok"}}'
+
+        def on_task_complete(self):
+            self.completed += 1
+
+        async def aclose(self):
+            self.closed += 1
+
+    async def scenario():
+        created = []
+
+        def fake_create(settings, **_kwargs):
+            p = FakeReusableProvider()
+            created.append(p)
+            return p
+
+        eng, events = _engine(
+            settings=Settings(
+                provider="deepseek", model="deepseek-flash", api_key="test",
+                openai_tool_calling=False, openai_json_format="compact",
+                system2_verify_done="auto", monitor="off", step_delay_ms=0, cursor_speed=0,
+                local_fast_commands=False,
+            ),
+        )
+        with patch("openskydive.agent.create_provider", side_effect=fake_create):
+            r1 = await eng.run_task("Task 1")
+            r2 = await eng.run_task("Task 2")
+            assert r1["status"] == "done" and r2["status"] == "done"
+            assert len(created) == 1
+            assert created[0].completed == 2 and created[0].closed == 0
+
+            # System 2 loop recovery intercepts 4th repeated unchanged action before loop_guard error.
+            session = SessionInfo(id="s-loop", task="Click Save", started_at=0.0)
+            click = Action(type="click", x=100, y=100)
+            for i in range(1, 4):
+                session.history.append({
+                    "step": i, "action": click.to_dict(), "ok": True, "screen_changed": False,
+                })
+            eng._provider = created[0]
+            eng._safety = SafetyPolicy("permissive", vision_only=False)
+            ctx = PlanContext("Click Save", 4, Image.new("RGB", (1280, 720)), (1280, 720))
+            outcome = await eng._handle_plan(session, ctx, ParsedPlan(action=click))
+            assert outcome == "replan"
+            assert any(e["type"] == "reobserve" and e["data"]["reason"] == "system2_loop_recovery" for e in events)
+            assert created[0].verify_completion.await_args.kwargs["trigger"] == "loop"
+
+            await eng.close()
+            assert created[0].closed == 1
+
+    asyncio.run(scenario())
+
+
+def test_observe_controls_non_flash_bounds_observe_and_model_hints_when_sharing():
+    async def scenario():
+        rt = VirtualRuntime()
+        rt.mode = "real"
+
+        async def slow_observe(window_id, size):
+            await asyncio.sleep(1.0)
+
+        rt.controls = SimpleNamespace(observe=slow_observe, model_hints=AsyncMock())
+        eng, _ = _engine(
+            settings=Settings(provider="deepseek", model="deepseek-flash", api_key="test",
+                              grounding_anchor=False, share_controls=True),
+            runtime=rt,
+        )
+        eng._can_share_controls = lambda: True
+        ctx = PlanContext("Click", 1, Image.new("RGB", (1280, 720)), (1280, 720))
+        assert await eng._observe_controls(SimpleNamespace(revision=0), ctx, 1, 0) is None
+
+        ready_snap = SimpleNamespace(window=1, size=(1280, 720), status="ready")
+
+        async def fast_observe(window_id, size):
+            return ready_snap
+
+        async def slow_hints(snap):
+            await asyncio.sleep(1.0)
+
+        rt.controls = SimpleNamespace(observe=fast_observe, model_hints=slow_hints)
+        eng._capture_block = lambda preview=True: None
+        assert await eng._observe_controls(SimpleNamespace(revision=0), ctx, 1, 0) is None
+        assert "control_hints" not in ctx.metadata
 
     asyncio.run(scenario())

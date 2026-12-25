@@ -61,6 +61,7 @@ _COMMAND_ALIASES = {
     "finish": "done",
     "noop": "noop",
     "open_app": "open_app",
+    "open_url": "open_app",
 }
 _CLICK_TYPES = {"click", "double_click", "right_click"}
 
