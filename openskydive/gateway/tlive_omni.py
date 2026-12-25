@@ -90,6 +90,28 @@ def _history_to_compact(
     return out
 
 
+def _history_feedback_note(history: list[dict[str, Any]] | None) -> str | None:
+    """Return a concise objective feedback hint for the latest failed/unchanged turn."""
+    if not history:
+        return None
+    last = history[-1]
+    if not isinstance(last, dict):
+        return None
+    if last.get("ok") is False:
+        reason = str(last.get("detail") or "rejected").strip()[:120]
+        return f"Previous action failed ({reason}). Try a different action."
+    if last.get("ok") is True and last.get("screen_changed") is False:
+        action_type = (last.get("action") or {}).get("type") if isinstance(last.get("action"), dict) else None
+        if action_type not in {"wait", "move", "annotate"}:
+            if last.get("repeat_warning") is True:
+                return (
+                    "Previous repeated action produced no visible screen change. "
+                    "Try a different target, double-click, scroll, or shortcut."
+                )
+            return "Previous action produced no visible screen change. Verify coordinates or try a different control."
+    return None
+
+
 class _TLiveRuntime:
     """Lazy-loaded TLive-Omni-9B + OpenSkydive v2 checkpoint bundle."""
 
@@ -279,6 +301,8 @@ class _TLiveOmniSession(AdapterSession):
                     user_messages.append(
                         "Previous output was invalid. Reply with one valid compact action only."
                     )
+                if note := _history_feedback_note(req.history):
+                    user_messages.append(note)
                 res = self.runtime.generate(
                     task=self.cfg.task,
                     instructions=self.cfg.instructions,

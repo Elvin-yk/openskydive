@@ -229,7 +229,7 @@ Action objects (screen pixel coordinates, origin top-left):
 - {"type":"right_click","x":int,"y":int}
 - {"type":"move","x":int,"y":int}
 - {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
-- {"type":"scroll","x":int,"y":int,"amount":int,"axis":"vertical|horizontal","fingers":1..5}   (vertical positive=down/negative=up; horizontal positive=right/negative=left; fingers default 2)
+- {"type":"scroll","x":int,"y":int,"amount":int,"axis":"vertical|horizontal","fingers":1..5}   (amount is non-zero wheel notches in [-50, 50], e.g. 3 or -3, NOT pixels; vertical positive=down/negative=up; horizontal positive=right/negative=left; fingers default 2)
 - {"type":"type","text":"..."}
 - {"type":"key","keys":"ctrl+s"}   (+ separated chord, e.g. "enter", "ctrl+shift+t")
 - {"type":"wait","duration_ms":int}
@@ -247,6 +247,9 @@ _SAFETY_INSTRUCTIONS = """\
 - Use "ask" only when you cannot proceed without the user; use "done" as soon as the task is complete.
 - Do not claim an action succeeded until the resulting screenshot shows it."""
 
+
+_OPEN_APP_ACTION = '- {"type":"open_app","text":"..."}   (launch an app, folder, or URL directly by name, e.g. "notepad", "chrome", "edge", "https://...")\n'
+_OPEN_APP_RULE = '- Prefer "open_app" to launch an app, folder, or URL directly instead of hunting Start menu or desktop icons.\n'
 
 ACTION_SCHEMA_DOC = (
     _ONE_ACTION + _BATCH_HINT + "\n\n" + _ACTIONS
@@ -318,6 +321,18 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bo
     schema = VISION_SCHEMA_DOC if ctx.vision_only else ACTION_SCHEMA_DOC
     if (ctx.action_frame_size or normalized) and not ctx.vision_only:
         schema = _ONE_ACTION + "\n" + _ACTIONS + _SAFETY_INSTRUCTIONS
+    if (not ctx.vision_only
+            and not ctx.metadata.get("read_only")
+            and not ctx.metadata.get("review_only")
+            and not ctx.metadata.get("requires_annotation")
+            and not ctx.entry_instruction
+            and not ctx.response_types):
+        schema = schema.replace(
+            '- {"type":"done","text":"short completion summary"}\n',
+            _OPEN_APP_ACTION + '- {"type":"done","text":"short completion summary"}\n',
+            1,
+        )
+        schema = schema.replace("Rules:\n", "Rules:\n" + _OPEN_APP_RULE, 1)
     if normalized:
         if ctx.metadata.get("read_only") is True:
             schema += '\nThis task is read-only. The only action types allowed are "annotate", "ask" and "done".'
@@ -513,13 +528,19 @@ def build_history_text(
     return "\n".join(lines)
 
 
-def prepare_screen_jpeg(image: Image.Image, *, max_width: int = MODEL_SCREEN_MAX_WIDTH, quality: int = 72) -> bytes:
+def prepare_screen_jpeg(
+    image: Image.Image,
+    *,
+    max_width: int = MODEL_SCREEN_MAX_WIDTH,
+    quality: int = 72,
+    subsampling: int = 0,
+) -> bytes:
     img = image.convert("RGB")
     if img.width > max_width:
         ratio = max_width / float(img.width)
         img = img.resize((max_width, max(1, int(img.height * ratio))), Image.LANCZOS)
     buf = BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=False)
+    img.save(buf, format="JPEG", quality=quality, subsampling=subsampling, optimize=False)
     return buf.getvalue()
 
 

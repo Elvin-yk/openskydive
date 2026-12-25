@@ -119,7 +119,9 @@ DESKTOP_TOOL_DEFINITION: dict[str, Any] = {
                             },
                             "amount": {
                                 "type": "integer",
-                                "description": "Scroll wheel steps (vertical: positive down; horizontal: positive right).",
+                                "minimum": -50,
+                                "maximum": 50,
+                                "description": "Non-zero scroll wheel notches in [-50, 50] (NOT pixels; vertical: positive down; horizontal: positive right).",
                             },
                             "axis": {
                                 "type": "string",
@@ -224,6 +226,10 @@ def _normalized_prompt(ctx: PlanContext) -> str:
             'Check the goal FIRST. For a completed task immediately return {"action":{"type":"done","text":"summary"}}.',
             "Opening an app only requires it to be visible. Do not interact with its contents unless requested.",
         ])
+        if not ctx.vision_only and not ctx.response_types:
+            lines.append(
+                'Prefer {"action":{"type":"open_app","text":"..."}} to launch an app, folder, or URL instead of hunting icons.'
+            )
     if ctx.vision_only:
         lines.append(VISION_RULE)
     if ctx.instructions:
@@ -508,6 +514,7 @@ class OpenAICompatProvider(Provider):
         self._conv_context: tuple[str, bool] | None = None
         self._last_tool_call_id: str | None = None
         self._last_history_len: int = 0
+        self._last_reasoning_content: str = ""
         # Append-only APC prefix state for local vLLM / SGLang compact multi-turn caching.
         self._apc_messages: list[dict[str, Any]] = []
         self._apc_task: str = ""
@@ -521,6 +528,7 @@ class OpenAICompatProvider(Provider):
         self._conv_context = None
         self._last_tool_call_id = None
         self._last_history_len = 0
+        self._last_reasoning_content = ""
         self._apc_messages.clear()
         self._apc_task = ""
         self._apc_turns = 0
@@ -536,15 +544,33 @@ class OpenAICompatProvider(Provider):
     def _use_stateful_apc(self) -> bool:
         return self.kv_mode == "stateful"
 
+    def _needs_recovery_boost(self, ctx: PlanContext) -> bool:
+        if ctx.metadata.get("retry_envelope") is True:
+            return True
+        last = ctx.history[-1] if ctx.history else {}
+        if last.get("ok") is False or last.get("repeat_warning") is True:
+            return True
+        last_type = (last.get("action") or {}).get("type")
+        if last.get("screen_changed") is False and last_type not in {"wait", "move", "annotate"}:
+            return True
+        return False
+
+    def _should_escalate_thinking(self, ctx: PlanContext) -> bool:
+        if not self._official_flash:
+            return False
+        if ctx.next_arrow or ctx.metadata.get("review_only") or ctx.metadata.get("retry_truncated"):
+            return False
+        return self._needs_recovery_boost(ctx) or bool(ctx.corrections)
+
     def _images(self, ctx: PlanContext, *, tools: bool = False) -> list[dict[str, Any]]:
-        width, quality = (1440, 82) if tools else (MODEL_SCREEN_MAX_WIDTH, 72)
+        enhanced = tools or self._normalized_json or self._inclusive_json
+        width, quality = (1440, 82) if enhanced else (MODEL_SCREEN_MAX_WIDTH, 72)
         blocks = []
         if ctx.prev_screen is not None:
             previous = image_data_url(ctx.prev_screen, max_width=width, quality=quality)
             blocks.append({"type": "image_url", "image_url": {"url": previous, "detail": "high"}})
-        if (self.hd_points and ctx.mode == "real" and ctx.metadata.get("requires_annotation") is True
-                and (tools or self._normalized_json or self._inclusive_json)):
-            width, quality = 1920, 82
+        if enhanced and ctx.mode == "real" and (self.hd_points or self._needs_recovery_boost(ctx)):
+            width, quality = 1920, 85
         ctx.request_frame_size = model_screen_size(ctx.screen.size, max_width=width)
         current = image_data_url(ctx.screen, max_width=width, quality=quality)
         blocks.append({"type": "image_url", "image_url": {"url": current, "detail": "high"}})
@@ -627,7 +653,11 @@ class OpenAICompatProvider(Provider):
         if self._inclusive_json:
             payload["response_format"] = {"type": "json_object"}
             if self._official_flash:
-                payload["thinking"] = {"type": "disabled"}
+                if self._should_escalate_thinking(ctx):
+                    payload["thinking"] = {"type": "enabled"}
+                    payload["reasoning_effort"] = "low"
+                else:
+                    payload["thinking"] = {"type": "disabled"}
         if aligned:
             # Greedy decoding and stop before the model hallucinates a follow-up
             # dialogue turn.
@@ -707,6 +737,7 @@ class OpenAICompatProvider(Provider):
     def _tool_payload(
         self, messages: list[dict[str, Any]], *, stream: bool = True, stream_options: bool = True,
         vision_only: bool = False, response_types: tuple[str, ...] | None = None,
+        thinking_enabled: bool = False,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model,
@@ -715,9 +746,13 @@ class OpenAICompatProvider(Provider):
             "stream": stream,
         }
         if self._official_flash:
-            # Tool history contains calls and results only. DeepSeek requires
-            # prior reasoning_content when thinking is enabled.
-            payload["thinking"] = {"type": "disabled"}
+            # Keep thinking off on normal turns for latency; when escalated,
+            # prior assistant reasoning_content is preserved in _conv_messages.
+            if thinking_enabled:
+                payload["thinking"] = {"type": "enabled"}
+                payload["reasoning_effort"] = "low"
+            else:
+                payload["thinking"] = {"type": "disabled"}
         if self.temperature is not None:
             payload["temperature"] = self.temperature
         if self.max_tokens is not None:
@@ -732,11 +767,14 @@ class OpenAICompatProvider(Provider):
         """Buffer a single structured response until the stream completes successfully."""
         text_parts: list[str] = []
         text_size = 0
+        reasoning_parts: list[str] = []
+        reasoning_size = 0
+        self._last_reasoning_content = ""
         call: DesktopCall | None = None
         finish_reason = None
 
         def ingest(event: dict[str, Any], *, streaming: bool) -> None:
-            nonlocal call, finish_reason, text_size
+            nonlocal call, finish_reason, text_size, reasoning_size
             if event.get("error"):
                 raise ProviderError("The provider reported a desktop response error.")
             if self._flash and ctx.flash and event.get("model"):
@@ -774,6 +812,11 @@ class OpenAICompatProvider(Provider):
             if not isinstance(message, dict) or message.get("refusal") or message.get("function_call"):
                 raise ProviderError("Invalid desktop response.")
             content = message.get("content")
+            reasoning_chunk = message.get("reasoning_content")
+            if isinstance(reasoning_chunk, str) and reasoning_chunk and reasoning_size < MAX_ARGUMENT_CHARS:
+                keep = reasoning_chunk[: MAX_ARGUMENT_CHARS - reasoning_size]
+                reasoning_parts.append(keep)
+                reasoning_size += len(keep)
             if self._flash and ctx.flash and ctx.flash.request_start:
                 if content or message.get("reasoning_content"):
                     ctx.flash.metrics.setdefault("first_token_ms", flash.elapsed(ctx.flash.request_start))
@@ -830,6 +873,7 @@ class OpenAICompatProvider(Provider):
             # Flash sometimes narrates a valid call. Its prose is neither an
             # action nor an execution receipt. Do not retain it in history.
             text = ""
+        self._last_reasoning_content = "".join(reasoning_parts)
         return text, call
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
@@ -861,8 +905,9 @@ class OpenAICompatProvider(Provider):
                 response_types=ctx.response_types,
                 stream=True,
                 stream_options=self._without_stream_options != endpoint,
+                thinking_enabled=self._should_escalate_thinking(ctx),
             )
-            if self._without_reasoning == endpoint:
+            if self._without_reasoning == endpoint and payload.get("thinking") != {"type": "enabled"}:
                 payload["reasoning_effort"] = "none"
             fallback_to_json = False
             retry_no_stream_opts = False
@@ -875,6 +920,10 @@ class OpenAICompatProvider(Provider):
                             if "stream_options" in payload and ("stream_options" in low or "include_usage" in low):
                                 del payload["stream_options"]
                                 retry_no_stream_opts = True
+                                continue
+                            if (payload.get("thinking") == {"type": "enabled"}
+                                    and "reasoning_effort" in payload and "reasoning_effort" in low):
+                                del payload["reasoning_effort"]
                                 continue
                             tools_refused = "tool" in low or "function" in low or "reasoning_effort" in low
                             # OpenAI documents tools here only with reasoning off. Others say so in the error.
@@ -907,7 +956,14 @@ class OpenAICompatProvider(Provider):
                             thought = str(parsed_args.get("thought") or "").strip()
                             message = str(parsed_args.get("message") or reply_text or "").strip()
                             # Commit this turn into multi-turn conversation history.
-                            self._conv_messages = [*tool_messages, {"role": "assistant", "content": reply_text or None, "tool_calls": [call]}]
+                            asst_msg: dict[str, Any] = {
+                                "role": "assistant",
+                                "content": reply_text or None,
+                                "tool_calls": [call],
+                            }
+                            if self._last_reasoning_content:
+                                asst_msg["reasoning_content"] = self._last_reasoning_content
+                            self._conv_messages = [*tool_messages, asst_msg]
                             self._last_tool_call_id = call_id
                             self._last_history_len = len(ctx.history)
                             yield json.dumps(
@@ -926,7 +982,10 @@ class OpenAICompatProvider(Provider):
                                     {"thought": "", "message": reply_text, "action": {"type": "done", "text": reply_text}},
                                     ensure_ascii=False,
                                 )
-                            self._conv_messages = [*tool_messages, {"role": "assistant", "content": reply_text}]
+                            asst_msg = {"role": "assistant", "content": reply_text}
+                            if self._last_reasoning_content:
+                                asst_msg["reasoning_content"] = self._last_reasoning_content
+                            self._conv_messages = [*tool_messages, asst_msg]
                             self._last_tool_call_id = None
                             self._last_history_len = len(ctx.history)
                             yield response
@@ -956,11 +1015,15 @@ class OpenAICompatProvider(Provider):
                 if self._flash and ctx.flash:
                     ctx.flash.metrics["requests"] = ctx.flash.metrics.get("requests", 0) + 1
                 async with session.post(url, allow_redirects=False, headers=self._headers(), json=payload) as resp:
-                    if resp.status in (400, 422) and "stream_options" in payload:
+                    if resp.status in (400, 422) and ("stream_options" in payload or "reasoning_effort" in payload):
                         body = await resp.text(errors="replace")
-                        if "stream_options" in body or "include_usage" in body:
+                        low = body.lower()
+                        if "stream_options" in payload and ("stream_options" in low or "include_usage" in low):
                             del payload["stream_options"]
                             retry = True
+                            continue
+                        if "reasoning_effort" in payload and "reasoning_effort" in low:
+                            del payload["reasoning_effort"]
                             continue
                     await raise_for_status(resp, "OpenAI-compatible")
                     if self._normalized_json or self._inclusive_json or self._flash:

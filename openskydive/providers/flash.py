@@ -89,7 +89,9 @@ def choose_view(ctx: PlanContext, bounds: Box | None) -> View:
     last = ctx.history[-1] if ctx.history else {}
     if (not bounds or ctx.vision_only or ctx.mode != "real" or ctx.corrections or _WIDE.search(ctx.task)
             or ctx.metadata.get("entry_stage") == "taskbar" or ctx.metadata.get("control_feedback")
-            or last.get("effect") == "unchanged" or last.get("ok") is False
+            or ("active_window" in ctx.metadata and not str(ctx.metadata.get("active_window") or "").strip())
+            or last.get("effect") == "unchanged" or last.get("screen_changed") is False
+            or last.get("repeat_warning") is True or last.get("ok") is False
             or (last.get("action") or {}).get("type") in {"right_click", "drag"}):
         return full
     x0, y0, x1, y1 = bounds
@@ -190,7 +192,7 @@ def _json(data: Any) -> str:
 
 _ACTIONS = {
     "click": "click(x,y)", "double_click": "double_click(x,y)", "right_click": "right_click(x,y)",
-    "move": "move(x,y)", "scroll": "scroll(x,y,amount,axis=vertical|horizontal,fingers=1..5)", "drag": "drag(x,y,to_x,to_y)",
+    "move": "move(x,y)", "scroll": "scroll(x,y,amount=-50..50 non-zero notches,axis=vertical|horizontal,fingers=1..5)", "drag": "drag(x,y,to_x,to_y)",
     "type": "type(text)", "key": "key(keys as one chord)", "wait": "wait(duration_ms)",
     "annotate": "annotate(shape=circle,x,y,text)", "ask": "ask(text)", "done": "done(text)",
 }

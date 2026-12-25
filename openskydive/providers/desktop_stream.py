@@ -54,6 +54,13 @@ def validate_desktop_step(step: Any, *, vision_only: bool) -> dict[str, Any]:
             if not isinstance(step.get("keys"), str):
                 raise ProviderError("Missing desktop key chord.")
             check["keys"] = canonicalize_key_chord(step["keys"])
+        if step.get("type") == "scroll":
+            raw_amount = step.get("amount")
+            if type(raw_amount) is int and 50 < abs(raw_amount) <= 5000:
+                sign = 1 if raw_amount > 0 else -1
+                clamped = sign * max(3, min(50, round(abs(raw_amount) / 40)))
+                step = {**step, "amount": clamped}
+                check["amount"] = clamped
         valid = validate_norm1000_action(check)
         if step["type"] == "open_app" and valid["text"] != step["text"].strip():
             raise ProviderError("Desktop launch target exceeds the size limit.")

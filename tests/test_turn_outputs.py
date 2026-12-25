@@ -157,13 +157,15 @@ def test_inclusive_coordinates_are_mapped_to_native_edges_without_intermediate_r
 
 @pytest.mark.parametrize("mode,output,enabled,single,width", [
     ("real", "normalized", True, True, 1920),
-    ("real", "normalized", False, True, 1280),
-    ("real", "normalized", True, False, 1280),
+    ("real", "normalized", False, True, 1440),
+    ("real", "normalized", True, False, 1920),
+    ("real", "normalized", False, False, 1440),
     ("real", "norm1000", True, True, 1920),
     ("real", "tools", True, True, 1920),
-    ("real", "tools", True, False, 1440),
+    ("real", "tools", True, False, 1920),
+    ("real", "tools", False, False, 1440),
     ("real", "pixel", True, True, 1280),
-    ("virtual", "normalized", True, True, 1280),
+    ("virtual", "normalized", True, True, 1440),
 ])
 def test_hd_only_changes_a_requested_real_normalized_marker(mode, output, enabled, single, width):
     from openskydive.providers.factory import create_provider

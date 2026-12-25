@@ -1466,8 +1466,15 @@ class AgentEngine:
         hint_budget = 0.16
         try:
             read = controls.observe(window_id, ctx.screen_size)
-            observed = await asyncio.wait_for(read, hint_budget) if flash and not anchor else await read
+            if flash and not anchor:
+                observed = await asyncio.wait_for(read, hint_budget)
+            elif not flash and not share:
+                observed = await asyncio.wait_for(read, 0.25)
+            else:
+                observed = await read
         except asyncio.TimeoutError:
+            if not flash and not share:
+                return None
             if not flash or anchor:
                 raise
             flash.metrics.update(hints_timeout=True, uia_ms=elapsed(started))
@@ -2042,10 +2049,24 @@ class AgentEngine:
         if kind in {"move", "annotate", "noop"}:
             return
         started = time.perf_counter()
-        delay_s = min(max(0, int(self.settings.ui_settle_timeout_ms)), 250) / 1000.0
-        if delay_s > 0:
+        timeout_ms = max(0, int(self.settings.ui_settle_timeout_ms))
+        if kind == "type":
+            cap_ms = min(timeout_ms, 80)
+        elif kind in {"click", "right_click", "scroll"}:
+            cap_ms = min(timeout_ms, 120)
+        elif kind == "key":
+            chord = str((last_action or {}).get("keys") or "").lower()
+            parts = {p.strip() for p in chord.split("+") if p.strip()}
+            nav_or_launch = (
+                bool(parts & {"enter", "return", "win", "meta", "super", "escape", "esc"})
+                or chord in {"alt+tab", "alt+f4", "ctrl+l", "ctrl+t", "ctrl+w"}
+            )
+            cap_ms = min(timeout_ms, 250 if nav_or_launch else 100)
+        else:
+            cap_ms = min(timeout_ms, 250)
+        if cap_ms > 0:
             interrupted = await self.runtime.sleep_interruptible(
-                int(delay_s * 1000), lambda: self._interrupted(session),
+                cap_ms, lambda: self._interrupted(session),
             )
             if interrupted:
                 return
@@ -2058,6 +2079,7 @@ class AgentEngine:
                 "stable_frames": 1,
                 "changed_fraction": 0.0,
                 "screen_changed": None,
+                "settle_cap_ms": cap_ms,
             },
         )
 
@@ -2657,6 +2679,8 @@ class AgentEngine:
         meta: dict[str, Any] = {}
         if plan.confidence is not None:
             meta["confidence"] = plan.confidence
+            if plan.confidence < 55.0:
+                meta["low_confidence"] = True
         if plan.response_action_count is not None:
             meta["response_action_count"] = plan.response_action_count
         return meta
@@ -2921,7 +2945,12 @@ class AgentEngine:
         # ---- Precision grounding refinement (anchor + optional zoom grounder)
         grounder = self._get_grounder()
         local_holo = grounder.base_url == "local://holo"
-        skip_locator = local_holo and bool(flash and not flash.refine)
+        low_confidence = (
+            plan.confidence is not None
+            and plan.confidence < 55.0
+            and action.type in {"click", "double_click", "right_click", "annotate"}
+        )
+        skip_locator = local_holo and bool(flash and not flash.refine) and not low_confidence
         if target is None and not skip_locator and ((grounder.anchor_enabled and not controls) or grounder.has_visual_grounder):
             try:
                 rt_meta = None if self.settings.vision_only or controls else self.runtime.metadata()
@@ -2965,6 +2994,7 @@ class AgentEngine:
                         "original": list(ref.original_xy) if ref.original_xy else None,
                         "refined": list(ref.refined_xy) if ref.refined_xy else None,
                         "crop_box": list(ref.crop_box) if ref.crop_box else None,
+                        **({"low_confidence": True} if low_confidence else {}),
                     },
                 )
 
