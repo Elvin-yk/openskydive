@@ -92,6 +92,8 @@ class Turn:
     obs_seq: int = 0
     turn_id: str = ""
     sent_input: bool = False
+    nav_burst_sent: int = 0
+    annotate_burst_sent: int = 0
     control_effect: str = ""
     window_id: WindowId | int | None = None
     controls: ControlSnapshot | None = None

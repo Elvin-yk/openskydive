@@ -244,6 +244,16 @@ def _normalized_prompt(ctx: PlanContext) -> str:
     return "\n".join(lines)
 
 
+_SAFE_BURST_ARROW_KEYS = frozenset({"up", "down", "left", "right"})
+
+
+def _is_safe_nav_burst_dict(step: dict[str, Any]) -> bool:
+    kind = step.get("type")
+    if kind == "scroll":
+        return True
+    return kind == "key" and str(step.get("keys") or "").strip().lower() in _SAFE_BURST_ARROW_KEYS
+
+
 def _build_direct_compact_system_prompt(ctx: PlanContext) -> str:
     """Frozen Message 0 system prompt for direct compact Fast-Action + System 2 reflection."""
     os_name = _os_label()
@@ -274,9 +284,20 @@ def _build_direct_compact_system_prompt(ctx: PlanContext) -> str:
         "   - ask TEXT",
         "   - done TEXT",
         "   Rules:",
-        "   - Emit EXACTLY ONE command per turn, then wait for the updated screenshot.",
+        "   - Emit EXACTLY ONE command per turn for click, type, key enter/shortcuts, drag, or open_app, then wait for the updated screenshot.",
         "   - Check Active window before typing or pressing shortcuts.",
     ])
+    if (
+        not ctx.vision_only
+        and not ctx.response_types
+        and not ctx.metadata.get("review_only")
+        and not ctx.metadata.get("requires_annotation")
+        and not ctx.next_arrow
+    ):
+        lines.extend([
+            "   - Fast burst exception: for continuous arrow-key play (up/down/left/right) or repeated scroll when speed is requested, you may emit 2-4 pure arrow-key or scroll lines in one turn (never mix with click/type/enter/done).",
+            "   - Read-only marking exception: when guiding or circling multiple areas (not a single-target pinpoint), you may emit up to 6 pure annotate lines in one turn (never mix with inputs).",
+        ])
     if not ctx.vision_only and not ctx.response_types:
         lines.append("   - Prefer open_app for apps/folders/https:// URLs instead of hunting desktop icons; use ctrl+l in a browser for web search.")
     lines.extend([
@@ -339,55 +360,92 @@ def _decode_direct_compact(raw: str, ctx: PlanContext) -> str:
         plans = parse_compact_plans("\n".join(cmd_lines), width=None, height=None, strict_coordinates=True)
     except (ActionError, ValueError) as exc:
         raise NormalizedEnvelopeError("invalid_step") from exc
-    if len(plans) != 1:
-        raise NormalizedEnvelopeError("batch")
-    step_dict = plans[0].action.to_dict()
-    cmd_line = cmd_lines[0]
-    if (
-        step_dict.get("type") in {"click", "double_click", "right_click"}
-        and step_dict.get("label") == "ui element"
-        and len(cmd_line.split(None, 3)) < 4
-    ):
-        step_dict.pop("label", None)
+    if not plans:
+        raise NormalizedEnvelopeError("syntax")
+
     fw, fh = ctx.request_frame_size or model_screen_size(ctx.screen_size, max_width=1920)
     fw_pos, fh_pos = max(1, int(fw)), max(1, int(fh))
-    norm_step = dict(step_dict)
-    for key, bound in (("x", fw_pos), ("to_x", fw_pos), ("y", fh_pos), ("to_y", fh_pos)):
-        if key not in step_dict or step_dict[key] is None:
-            continue
-        val = step_dict[key]
-        if not isinstance(val, int) or isinstance(val, bool) or val < 0 or val > bound:
-            raise NormalizedEnvelopeError("invalid_step")
-        norm_step[key] = max(0, min(1000, round(val * 1000 / bound)))
-    try:
-        validated = validate_desktop_step(norm_step, vision_only=ctx.vision_only)
-    except UnexpectedDesktopFields as exc:
-        raise NormalizedEnvelopeError("extra_fields") from exc
-    except ProviderError as exc:
-        if ctx.vision_only and "Screen-only mode" in str(exc):
-            raise
-        raise NormalizedEnvelopeError("invalid_step") from exc
-    if ctx.accept_norm1000:
-        item = validated
+    sw, sh = max(1, int(ctx.screen_size[0])), max(1, int(ctx.screen_size[1]))
+
+    step_dicts: list[dict[str, Any]] = []
+    for idx, plan in enumerate(plans):
+        step_dict = plan.action.to_dict()
+        cmd_line = cmd_lines[idx] if idx < len(cmd_lines) else ""
+        if (
+            step_dict.get("type") in {"click", "double_click", "right_click"}
+            and step_dict.get("label") == "ui element"
+            and len(cmd_line.split(None, 3)) < 4
+        ):
+            step_dict.pop("label", None)
+        step_dicts.append(step_dict)
+
+    if len(step_dicts) > 1:
+        unrestricted_nav = (
+            not ctx.vision_only
+            and not ctx.response_types
+            and not ctx.next_arrow
+            and not ctx.metadata.get("read_only")
+            and not ctx.metadata.get("review_only")
+            and not ctx.metadata.get("requires_annotation")
+        )
+        is_nav_burst = (
+            2 <= len(step_dicts) <= 4
+            and unrestricted_nav
+            and all(_is_safe_nav_burst_dict(s) for s in step_dicts)
+        )
+        is_annotate_burst = (
+            2 <= len(step_dicts) <= 6
+            and not ctx.metadata.get("requires_annotation")
+            and not ctx.metadata.get("review_only")
+            and all(s.get("type") == "annotate" for s in step_dicts)
+        )
+        if not (is_nav_burst or is_annotate_burst):
+            raise NormalizedEnvelopeError("batch")
+    else:
+        is_nav_burst = False
+
+    def _convert_one(step_dict: dict[str, Any]) -> dict[str, Any]:
+        norm_step = dict(step_dict)
+        for key, bound in (("x", fw_pos), ("to_x", fw_pos), ("y", fh_pos), ("to_y", fh_pos)):
+            if key not in step_dict or step_dict[key] is None:
+                continue
+            val = step_dict[key]
+            if not isinstance(val, int) or isinstance(val, bool) or val < 0 or val > bound:
+                raise NormalizedEnvelopeError("invalid_step")
+            norm_step[key] = max(0, min(1000, round(val * 1000 / bound)))
+        try:
+            validated = validate_desktop_step(norm_step, vision_only=ctx.vision_only)
+        except UnexpectedDesktopFields as exc:
+            raise NormalizedEnvelopeError("extra_fields") from exc
+        except ProviderError as exc:
+            if ctx.vision_only and "Screen-only mode" in str(exc):
+                raise
+            raise NormalizedEnvelopeError("invalid_step") from exc
+        if ctx.accept_norm1000:
+            item = validated
+        else:
+            item = dict(validated)
+            for key, frame_dim, screen_dim in (("x", fw_pos, sw), ("to_x", fw_pos, sw), ("y", fh_pos, sh), ("to_y", fh_pos, sh)):
+                if key in step_dict and step_dict[key] is not None:
+                    item[key] = max(0, min(screen_dim - 1, round(step_dict[key] * screen_dim / frame_dim)))
         if ctx.response_types and item.get("type") not in ctx.response_types:
             if item.get("type") == "done" and ctx.next_arrow and not ctx.metadata.get("read_only"):
                 raise NormalizedEnvelopeError("premature_done")
             raise restricted_action(ctx, item.get("type"), "Unexpected action for a restricted turn.")
+        return item
+
+    items = [_convert_one(s) for s in step_dicts]
+    if ctx.accept_norm1000:
         _record_normalized_response(ctx, "compact_pixel_to_norm1000")
     else:
-        sw, sh = max(1, int(ctx.screen_size[0])), max(1, int(ctx.screen_size[1]))
-        item = dict(validated)
-        for key, frame_dim, screen_dim in (("x", fw_pos, sw), ("to_x", fw_pos, sw), ("y", fh_pos, sh), ("to_y", fh_pos, sh)):
-            if key in step_dict and step_dict[key] is not None:
-                item[key] = max(0, min(screen_dim - 1, round(step_dict[key] * screen_dim / frame_dim)))
-        if ctx.response_types and item.get("type") not in ctx.response_types:
-            if item.get("type") == "done" and ctx.next_arrow and not ctx.metadata.get("read_only"):
-                raise NormalizedEnvelopeError("premature_done")
-            raise restricted_action(ctx, item.get("type"), "Unexpected action for a restricted turn.")
         ctx.coordinate_source = "compact_pixel"
         ctx.response_is_norm1000 = False
         ctx.response_frame_size = ctx.screen_size
-    return json.dumps({"thought": "", "message": "", "action": item}, ensure_ascii=False)
+    if len(items) == 1:
+        return json.dumps({"thought": "", "message": "", "action": items[0]}, ensure_ascii=False)
+    if is_nav_burst:
+        ctx.metadata["safe_nav_burst"] = len(items)
+    return json.dumps({"thought": "", "message": "", "actions": items}, ensure_ascii=False)
 
 
 def _pointer_marker_note(meta: dict[str, Any], screen_size: tuple[int, int]) -> str:

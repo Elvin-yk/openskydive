@@ -260,7 +260,7 @@ def test_observe_controls_times_out_silently_when_not_flash_and_not_sharing():
     ({"type": "type", "text": "hello"}, 80),
     ({"type": "click", "x": 10, "y": 20}, 180),
     ({"type": "right_click", "x": 10, "y": 20}, 180),
-    ({"type": "scroll", "x": 10, "y": 20, "amount": 3}, 120),
+    ({"type": "scroll", "x": 10, "y": 20, "amount": 3}, 85),
     ({"type": "key", "keys": "ctrl+s"}, 100),
     ({"type": "key", "keys": "enter"}, 250),
     ({"type": "key", "keys": "win"}, 250),
@@ -1246,5 +1246,123 @@ def test_server_ws_voice_stop_keeps_listening_while_user_stop_closes(tmp_path):
                             break
                     assert seen_stopped is True
                     assert stop_calls[-1] == ("user", False)
+
+    asyncio.run(scenario())
+
+
+def test_direct_compact_safe_bursts_and_strict_batch_rejections():
+    from openskydive.providers.openai_compat import _decode_direct_compact
+
+    img = Image.new("RGB", (1920, 1080))
+    # Allowed: 3 pure arrow keys and 2 scroll lines.
+    ctx_nav = PlanContext("Play faster", 1, img, (1920, 1080))
+    out_nav = json.loads(_decode_direct_compact("key left\nkey down\nkey left", ctx_nav))
+    assert [a["keys"] for a in out_nav["actions"]] == ["left", "down", "left"]
+    assert ctx_nav.metadata["safe_nav_burst"] == 3
+
+    ctx_scroll = PlanContext("Scroll faster", 1, img, (1920, 1080))
+    out_scroll = json.loads(_decode_direct_compact("scroll 3\nscroll 3", ctx_scroll))
+    assert len(out_scroll["actions"]) == 2
+    assert ctx_scroll.metadata["safe_nav_burst"] == 2
+
+    # Allowed: up to 6 pure annotate lines when requires_annotation is unset.
+    ctx_ann = PlanContext("Highlight areas", 1, img, (1920, 1080))
+    ann_lines = "\n".join(f"annotate circle {100 + i * 50} 200 -1 -1 A{i}" for i in range(6))
+    out_ann = json.loads(_decode_direct_compact(ann_lines, ctx_ann))
+    assert len(out_ann["actions"]) == 6
+
+    # Strictly rejected batches.
+    bad_cases = [
+        ("click 100 100\nclick 200 200", {}),
+        ("key left\nkey enter", {}),
+        ("key left\ndone ok", {}),
+        ("annotate circle 100 100 -1 -1 A\nclick 100 100", {}),
+        ("key left\nkey down\nkey left\nkey down\nkey right", {}),
+        ("\n".join(f"annotate circle {100 + i * 50} 200 -1 -1 A{i}" for i in range(7)), {}),
+        ("key left\nkey down", {"vision_only": True}),
+        ("key left\nkey down", {"next_arrow": "left"}),
+        ("annotate circle 100 100 -1 -1 A\nannotate circle 200 200 -1 -1 B", {"requires_annotation": True}),
+    ]
+    for raw, meta in bad_cases:
+        ctx_bad = PlanContext("Test", 1, img, (1920, 1080), metadata=dict(meta))
+        with pytest.raises(NormalizedEnvelopeError) as exc:
+            _decode_direct_compact(raw, ctx_bad)
+        assert exc.value.reason == "batch", f"{raw!r} {meta!r}"
+
+
+def test_agent_safe_nav_burst_execution_cap_interrupt_and_fast_settle():
+    from openskydive.client.turns import Turn
+
+    async def scenario():
+        img = Image.new("RGB", (1280, 800))
+
+        def _ready_eng(**kw):
+            e, ev = _engine(settings=Settings(provider="mock", step_delay_ms=0, cursor_speed=0, monitor="off", **kw))
+            e._safety = SafetyPolicy("permissive", vision_only=e.settings.vision_only)
+            return e, ev
+
+        # 3-arrow burst runs on a single observation.
+        eng, _ = _ready_eng()
+        session = SessionInfo(id="s-burst", task="Play 2048 faster", started_at=0.0)
+        ctx = PlanContext("Play 2048 faster", 1, img, (1280, 800), metadata={"safe_nav_burst": 3})
+        turn = Turn(ctx, 0, 1.0, "2048")
+        eng._turn = turn
+        for k in ("left", "down", "left"):
+            assert await eng._handle_plan(session, ctx, ParsedPlan(action=Action(type="key", keys=k), response_action_count=3)) == "continue"
+        assert session.step == 3 and turn.nav_burst_sent == 3
+
+        # 4-action cap enforced even if metadata asks for more.
+        eng_cap, ev_cap = _ready_eng()
+        s_cap = SessionInfo(id="s-cap", task="Play", started_at=0.0)
+        c_cap = PlanContext("Play", 1, img, (1280, 800), metadata={"safe_nav_burst": 9})
+        t_cap = Turn(c_cap, 0, 1.0, "2048")
+        eng_cap._turn = t_cap
+        for _ in range(4):
+            assert await eng_cap._handle_plan(s_cap, c_cap, ParsedPlan(action=Action(type="key", keys="left"), response_action_count=5)) == "continue"
+        assert await eng_cap._handle_plan(s_cap, c_cap, ParsedPlan(action=Action(type="key", keys="left"), response_action_count=5)) == "replan"
+        assert t_cap.nav_burst_sent == 4
+        assert any(e["type"] == "reobserve" and e["data"].get("reason") == "input_already_sent" for e in ev_cap)
+
+        # Mid-burst speech interrupt stops immediately on next action.
+        eng_int, _ = _ready_eng()
+        s_int = SessionInfo(id="s-int", task="Play", started_at=0.0)
+        c_int = PlanContext("Play", 1, img, (1280, 800), metadata={"safe_nav_burst": 3})
+        eng_int._turn = Turn(c_int, 0, 1.0, "2048")
+        assert await eng_int._handle_plan(s_int, c_int, ParsedPlan(action=Action(type="key", keys="left"), response_action_count=3)) == "continue"
+        eng_int._speech_waiting.clear()
+        assert await eng_int._handle_plan(s_int, c_int, ParsedPlan(action=Action(type="key", keys="down"), response_action_count=3)) == "replan"
+        assert s_int.step == 1
+
+        # D105 still blocks click + click and key left + done.
+        eng_d105, ev_d105 = _ready_eng()
+        s_d = SessionInfo(id="s-d105", task="Click", started_at=0.0)
+        c_d = PlanContext("Click", 1, img, (1280, 800), metadata={"safe_nav_burst": 3})
+        eng_d105._turn = Turn(c_d, 0, 1.0, "App")
+        assert await eng_d105._handle_plan(s_d, c_d, ParsedPlan(action=Action(type="click", x=100, y=100))) == "continue"
+        assert await eng_d105._handle_plan(s_d, c_d, ParsedPlan(action=Action(type="click", x=200, y=200))) == "replan"
+        assert any(e["type"] == "reobserve" and e["data"].get("reason") == "input_already_sent" for e in ev_d105)
+
+        eng_done, ev_done = _ready_eng()
+        s_dn = SessionInfo(id="s-done", task="Play", started_at=0.0)
+        c_dn = PlanContext("Play", 1, img, (1280, 800), metadata={"safe_nav_burst": 3})
+        eng_done._turn = Turn(c_dn, 0, 1.0, "2048")
+        assert await eng_done._handle_plan(s_dn, c_dn, ParsedPlan(action=Action(type="key", keys="left"))) == "continue"
+        assert await eng_done._handle_plan(s_dn, c_dn, ParsedPlan(action=Action(type="done", text="ok"))) == "replan"
+        assert any(e["type"] == "reobserve" and e["data"].get("reason") == "input_already_sent" for e in ev_done)
+
+        # Faster settle caps: 55ms for pure arrow keys, 85ms for scroll.
+        sleeps: list[int] = []
+        rt = VirtualRuntime()
+        rt.mode = "real"
+
+        async def fake_sleep(ms, interrupted):
+            sleeps.append(ms)
+            return False
+
+        rt.sleep_interruptible = fake_sleep
+        eng_s, _ = _engine(settings=Settings(provider="mock", ui_settle=True, ui_settle_timeout_ms=400), runtime=rt)
+        await eng_s._settle_observation(SimpleNamespace(history=[{"action": {"type": "key", "keys": "left"}}], revision=0))
+        await eng_s._settle_observation(SimpleNamespace(history=[{"action": {"type": "scroll", "amount": 3}}], revision=0))
+        assert sleeps == [55, 85]
 
     asyncio.run(scenario())

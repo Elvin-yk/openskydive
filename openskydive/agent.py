@@ -72,6 +72,13 @@ logger = logging.getLogger("openskydive.agent")
 Broadcaster = Callable[[dict[str, Any]], Awaitable[None]]
 
 ACTION_SPEED_PRESETS = {"deliberate": 600, "balanced": 1800, "fast": 5000}
+_SAFE_BURST_ARROW_KEYS = frozenset({"up", "down", "left", "right"})
+
+
+def _is_safe_nav_burst_action(action: Action) -> bool:
+    if action.type == "scroll":
+        return True
+    return action.type == "key" and (action.keys or "").strip().lower() in _SAFE_BURST_ARROW_KEYS
 
 _MEMORY_RE = re.compile(r"^(?:remember(?:\s+that)?|请?记住|记一下)\s*[:：,，]?\s*(.+)$", re.I)
 # Legacy HUD command for a clip already sent on the same connection.
@@ -2204,7 +2211,7 @@ class AgentEngine:
         elif kind in {"click", "right_click"}:
             cap_ms = min(timeout_ms, 180)
         elif kind == "scroll":
-            cap_ms = min(timeout_ms, 120)
+            cap_ms = min(timeout_ms, 85)
         elif kind == "key":
             chord = str((last_action or {}).get("keys") or "").lower()
             parts = {p.strip() for p in chord.split("+") if p.strip()}
@@ -2215,7 +2222,7 @@ class AgentEngine:
                     bool(parts & {"enter", "return", "win", "meta", "super", "escape", "esc"})
                     or chord in {"alt+tab", "alt+f4", "ctrl+l", "ctrl+w"}
                 )
-                cap_ms = min(timeout_ms, 250 if nav_or_launch else 100)
+                cap_ms = min(timeout_ms, 250 if nav_or_launch else (55 if chord in _SAFE_BURST_ARROW_KEYS else 100))
         else:
             cap_ms = min(timeout_ms, 250)
         if cap_ms > 0:
@@ -2919,10 +2926,25 @@ class AgentEngine:
         if self._interrupted(session) or session.step >= self.settings.max_steps:
             return "replan"
         if self._turn is not None and self._turn.sent_input:
-            # Even a trailing completion or marker was proposed before the
-            # input took effect. Never apply it to the resulting desktop.
-            await self._emit("reobserve", {"reason": "input_already_sent", "obs_seq": self._turn.obs_seq})
-            return "replan"
+            burst_limit = 0
+            if not self.settings.vision_only and ctx is not None:
+                try:
+                    burst_limit = min(4, int(ctx.metadata.get("safe_nav_burst") or 0))
+                except (TypeError, ValueError):
+                    burst_limit = 0
+            if (
+                burst_limit > 1
+                and self._turn.nav_burst_sent < burst_limit
+                and _is_safe_nav_burst_action(plan.action)
+            ):
+                if self.runtime.mode == "real":
+                    if await self.runtime.sleep_interruptible(40, lambda: self._interrupted(session)):
+                        return "replan"
+            else:
+                # Even a trailing completion or marker was proposed before the
+                # input took effect. Never apply it to the resulting desktop.
+                await self._emit("reobserve", {"reason": "input_already_sent", "obs_seq": self._turn.obs_seq})
+                return "replan"
         if self.settings.vision_only and ctx is not None and session.step >= ctx.step:
             return "replan"
         if self._recorder is not None:
@@ -3585,6 +3607,10 @@ class AgentEngine:
             try:
                 if action.type in GUIDE_BLOCKED_INPUTS and turn is not None:
                     turn.sent_input = True
+                    if _is_safe_nav_burst_action(action):
+                        turn.nav_burst_sent += 1
+                if action.type == "annotate" and turn is not None:
+                    turn.annotate_burst_sent += 1
                 use_takeover_abort = (
                     self.settings.active_takeover_guard
                     and self.runtime.mode == "real"
@@ -3781,9 +3807,23 @@ class AgentEngine:
             return "error"
         if result.cancelled:
             return "stopped"
-        if ((preview_only and (self.settings.policy != "guide" or live))
-                or (session.spoken and session.scope.read_only and action.type == "annotate")
-                or ((session.scope.single_location or session.scope.location_question) and action.type == "annotate")):
+        annotate_burst_pending = (
+            action.type == "annotate"
+            and not preview_only
+            and not session.scope.single_location
+            and not session.scope.location_question
+            and turn is not None
+            and (plan.response_action_count or 1) > 1
+            and turn.annotate_burst_sent < (plan.response_action_count or 1)
+        )
+        if annotate_burst_pending and not result.ok:
+            await self._emit("error", {"code": "preview_failed", "message": "Could not display the preview."})
+            return "error"
+        if not annotate_burst_pending and (
+            (preview_only and (self.settings.policy != "guide" or live))
+            or (session.spoken and session.scope.read_only and action.type == "annotate")
+            or ((session.scope.single_location or session.scope.location_question) and action.type == "annotate")
+        ):
             # A requested single preview is a deliverable. Its accuracy has
             # not been verified. Do not let the model redraw it indefinitely.
             if not result.ok:
