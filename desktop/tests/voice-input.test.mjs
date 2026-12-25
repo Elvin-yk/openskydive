@@ -241,14 +241,15 @@ test("partial and final speech distinguish a button from a stop request", () => 
   assert.equal(hudSrc.includes('stopAll("voice_stop")'), false);
   for (const text of ["上。", "下下下", "右右右右！", "点击暂停", "打开浏览器", "打开Chrome", "点击Save", "搜索2048"]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), false);
   for (const text of ["", "嗯", "啊啊啊", "呃呃", "um", "不춰요.", "That是已经."]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), true);
-  // Spoken draft auto-send policy preserves safety boundaries while removing sticky idle locks.
+  // Spoken draft auto-send policy strictly respects SpeechCapture's draft/review safety boundaries.
   assert.equal(shouldAutoSendSpokenDraft({ disposition: "send", autoSendEnabled: true, hasDraft: false, originState: "idle", currentState: "idle", daemonReviewRequired: false }), true);
-  assert.equal(shouldAutoSendSpokenDraft({ disposition: "draft", autoSendEnabled: true, hasDraft: false, originState: "idle", currentState: "idle", daemonReviewRequired: false }), true);
-  assert.equal(shouldAutoSendSpokenDraft({ disposition: "draft", autoSendEnabled: true, hasDraft: false, originState: "running", currentState: "idle", daemonReviewRequired: false }), true);
+  assert.equal(shouldAutoSendSpokenDraft({ disposition: "send", autoSendEnabled: true, hasDraft: false, originState: "waiting_user", currentState: "waiting_user", daemonReviewRequired: false }), true);
+  assert.equal(shouldAutoSendSpokenDraft({ disposition: "draft", autoSendEnabled: true, hasDraft: false, originState: "idle", currentState: "idle", daemonReviewRequired: false }), false);
+  assert.equal(shouldAutoSendSpokenDraft({ disposition: "draft", autoSendEnabled: true, hasDraft: false, originState: "running", currentState: "idle", daemonReviewRequired: false }), false);
   assert.equal(shouldAutoSendSpokenDraft({ disposition: "draft", autoSendEnabled: true, hasDraft: false, originState: "waiting_confirmation", currentState: "idle", daemonReviewRequired: false }), false);
   assert.equal(shouldAutoSendSpokenDraft({ disposition: "draft", autoSendEnabled: true, hasDraft: false, originState: "paused", currentState: "idle", daemonReviewRequired: false }), false);
-  assert.equal(shouldAutoSendSpokenDraft({ disposition: "draft", autoSendEnabled: true, hasDraft: false, originState: "idle", currentState: "idle", daemonReviewRequired: true }), false);
-  assert.equal(shouldAutoSendSpokenDraft({ disposition: "draft", autoSendEnabled: true, hasDraft: true, originState: "idle", currentState: "idle", daemonReviewRequired: false }), false);
+  assert.equal(shouldAutoSendSpokenDraft({ disposition: "send", autoSendEnabled: true, hasDraft: false, originState: "idle", currentState: "idle", daemonReviewRequired: true }), false);
+  assert.equal(shouldAutoSendSpokenDraft({ disposition: "send", autoSendEnabled: true, hasDraft: true, originState: "idle", currentState: "idle", daemonReviewRequired: false }), false);
   assert.equal(shouldAutoSendSpokenDraft({ disposition: "send", autoSendEnabled: false, hasDraft: false, originState: "idle", currentState: "idle", daemonReviewRequired: false }), false);
   assert.equal(shouldAutoSendSpokenDraft({ disposition: "draft", autoSendEnabled: true, hasDraft: false, originState: "running", currentState: "running", daemonReviewRequired: false }), false);
   assert.equal(shouldAutoSendSpokenDraft({ disposition: "discard", autoSendEnabled: true, hasDraft: false, originState: "idle", currentState: "idle", daemonReviewRequired: false }), false);

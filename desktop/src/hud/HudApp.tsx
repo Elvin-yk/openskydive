@@ -608,10 +608,7 @@ export function HudApp() {
         },
         onSpeechResume: transcribeFile ? () => {
           const pending = speech.current.origin;
-          const busy = Boolean(statusRef.current?.active) || voiceDraft.current || Boolean(draftValue.current.trim());
-          if (pending && !capture.aborted && (pending.state !== "idle" || busy)) {
-            pending.review = true;
-          }
+          if (pending && !capture.aborted) pending.review = true;
         } : undefined,
         onSpeechEnd: continuous && native ? () => {
           if (!capture.aborted) {

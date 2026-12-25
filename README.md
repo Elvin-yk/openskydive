@@ -9,10 +9,10 @@
 | System | Get it | First launch |
 | --- | --- | --- |
 | Windows x64 | `OpenSkydive-<version>-windows-x64.zip` from [Releases](https://github.com/wr-web/openskydive/releases/latest) | Extract the whole archive and open `OpenSkydive.exe`. `Start Demo.cmd` opens the scripted demo. |
-| macOS 13+, Apple silicon | `OpenSkydive-<version>-macos-arm64.dmg`, in releases after v0.1.0 | Drag the app to Applications and open it. It is signed without a paid Apple account, so approve it once under **System Settings → Privacy & Security → Open Anyway**. |
+| macOS 13+, Apple silicon | `OpenSkydive-<version>-macos-arm64.dmg` from [Releases](https://github.com/wr-web/openskydive/releases/latest) | Drag the app to Applications and open it. It is signed without a paid Apple account, so approve it once under **System Settings → Privacy & Security → Open Anyway**. |
 | Linux, Intel Mac | [Run from source](QUICKSTART.md) | Requires Python 3.10+ and Node.js 22.12+. |
 
-The downloads include Python and need no terminal. They do not include a model. On first launch a short guide asks for system permissions where macOS requires them, connects your API or gateway, and lets you choose how much the assistant may do. **Watch a demo** runs a scripted demo on a simulated desktop without a model. The interface follows the system language, in English or Simplified Chinese, and Settings can override it. [Check a download](docs/RELEASE.md#try-a-build)
+The downloads include Python and need no terminal. They do not include a model. On first launch a short guide asks for system permissions where macOS requires them, connects your API or local model, and lets you choose how much the assistant may do. **Watch a demo** runs a scripted demo on a simulated desktop without a model. The interface follows the system language, in English or Simplified Chinese, and Settings can override it. [Check a download](docs/RELEASE.md#try-a-build)
 
 ## Demo
 
@@ -53,7 +53,7 @@ On ten [virtual desktop tasks](docs/EVALUATION.md#holo-31-4b-on-vllm), [Holo 3.1
 
 OpenSkydive needs a model that can see images. The setup guide asks for it on first launch. To change it later, open **Settings** or choose **Setup guide** in the tray menu.
 
-1. Choose your service: OpenAI, Claude, Gemini, OpenRouter, DeepSeek, Qwen or Ollama. The address and a suggested model are filled in.
+1. Choose your service: DeepSeek, OpenAI, Claude, Gemini, OpenRouter, Qwen or Ollama. The address, suggested model, and recommended action format are filled in (DeepSeek Flash defaults to the low-latency 1920×1080 `compact` action format).
 2. Choose **Get a key**, create a key on the provider's website, and paste it.
 3. Choose **Connect and continue**. The client sends one built-in picture, never your screen, and checks that the model clicks the right button. If something is wrong, it says whether the key, the credit or the model is the problem.
 
@@ -61,25 +61,26 @@ Ollama runs on your computer and needs no key. For any other service that accept
 
 ## Configure a task
 
-Open desktop settings, choose an inference architecture, and configure its preset on the same page.
+Desktop Settings organizes everyday options into four cards (**AI model**, **Voice**, **Permissions**, and **Keyboard shortcuts**) with **Advanced settings** collapsed below.
 
-| Preset | What you need | When to use it |
+| Mode | What you need | When to use it |
 | --- | --- | --- |
-| A · Direct API | An endpoint that accepts screenshots, a model, credentials if required, and an action format | Use an existing vision API, Ollama, or an OpenAI-compatible service. Optionally transcribe on the same endpoint or a separate Whisper-compatible service. |
+| A · Cloud API | A vision endpoint (DeepSeek, OpenAI, Claude, Gemini, OpenRouter, Qwen, or OpenAI-compatible) and an API key | Lowest setup effort. Supports `compact` pixel fast-actions, tool calls, or normalized 0–1000 JSON, plus L0 local shortcuts for simple navigation/app launches and bounded arrow/scroll/annotation bursts. |
+| A · Local model / Step gateway | Ollama, a local OpenAI-compatible server, or an OpenSkydive step gateway (`vLLM`, `SGLang`, `Qwen4-35B-A3B`) | Run on a personal GPU or a shared server without sending screenshots to a cloud API. |
 | A · Direct API with [Codex CLI](QUICKSTART.md#try-codex-cli) | Existing CLI login and an optional model override | Experimental. Screenshots and instructions go to OpenAI. Choose an independent speech service or leave the microphone off. |
-| A · Step gateway | An OpenSkydive gateway URL and optional token | Run on a consumer GPU or a shared server. Choose gateway ASR, independent transcription, or experimental whole-clip Omni input. |
-| B · Continuous stream | A gateway advertising `continuous.v1` | Stream changing frames during speech. Use native audio on local Omni, a separate streaming recognizer, streaming ASR at the gateway or keyboard only. See the [local setup](QUICKSTART.md#b-local-audiovisual-streaming-on-one-gpu). |
-| B · Realtime compatibility | A task-bound Realtime adapter | Keep an existing provider connection. Initial audio may be buffered. |
+| B · Continuous stream | A gateway advertising `continuous.v1` | Experimental full-duplex mode that streams changing frames during speech. Use native audio on local Omni, streaming ASR, or keyboard only. See the [local setup](QUICKSTART.md#b-local-audiovisual-streaming-on-one-gpu). |
+
+For voice input in A, you can enable the built-in local streaming recognizer (SenseVoice + Silero VAD, downloaded on demand in Settings), connect a separate Whisper-compatible or streaming ASR service, use gateway ASR, or stay keyboard-only. Saying a stop phrase (such as "stop" or "暂停") halts the active task while keeping the microphone ready for the next instruction.
 
 In B, enabling the HUD microphone also starts sending screen updates to the policy gateway, even between tasks. Stop the microphone to end this session. With independent ASR the recognizer receives the audio and the policy receives only the final text and screen observations.
 
 Review the data destinations and execution policy before saving. Choose keyboard-only input to keep the microphone off. The [configuration matrix](docs/ROUTES.md) explains speech recognition, inference, action formats, and permissions.
 
-The reference deployment uses A's step gateway with SGLang and Qwen3-VL-4B. The gateway translates constrained Compact commands to `actions.v2`. Direct and gateway requests share one client execution loop for read-only annotations, corrections, confirmation, and user takeover. A `done` event reports termination. General outcome verification, automatic planning, and cross-platform control readback are on the [roadmap](docs/ROADMAP.md).
+Direct API and gateway routes share one desktop controller (`actions.v3` / `openskydive.model_output.v2`, a superset of `actions.v2`) for read-only annotations, corrections, confirmation, UIPI/focus checks, and user takeover. A `done` event reports termination. General outcome verification, automatic planning, and cross-platform control readback are on the [roadmap](docs/ROADMAP.md).
 
 ## Models and training
 
-The desktop client and inference gateway share an action protocol. The [v4 export guide](docs/V4_LOCAL.md) explains how to serve an Omni policy for screenshot-based actions and refine click targets with a local Holo model. The [training notes](docs/V4_1080P_RL.md) cover supervised fine-tuning, reinforcement learning experiments, and the differences between checkpoints. See the [recording notes](assets/README.md) for the limits of the upstream demonstrations.
+The desktop client and inference gateway share the canonical action protocol. The [v4 export guide](docs/V4_LOCAL.md) and [vLLM guide](docs/VLLM.md) cover serving local Omni, Qwen4, and Holo models behind the gateway. The [training notes](docs/V4_1080P_RL.md) cover supervised fine-tuning, reinforcement learning experiments, and the differences between checkpoints. See the [recording notes](assets/README.md) for the limits of the upstream demonstrations.
 
 ## Before using a real desktop
 

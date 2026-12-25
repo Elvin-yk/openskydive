@@ -43,14 +43,10 @@ export interface SpokenDraftContext {
 }
 
 export function shouldAutoSendSpokenDraft(ctx: SpokenDraftContext): boolean {
-  if (ctx.disposition === "discard" || !ctx.autoSendEnabled) return false;
-  if (ctx.disposition === "send") return true;
-  // Never auto-send when a draft already exists, a confirmation modal was/is active,
-  // the task is paused/still running, or the daemon explicitly requested review.
+  if (ctx.disposition !== "send" || !ctx.autoSendEnabled) return false;
+  // Never auto-send when a draft already exists or the daemon explicitly requested review.
   if (ctx.hasDraft || ctx.daemonReviewRequired) return false;
-  if (ctx.currentState !== "idle") return false;
-  if (ctx.originState === "waiting_confirmation" || ctx.originState === "paused") return false;
-  return ctx.originState === "idle" || ctx.originState === "running";
+  return true;
 }
 
 export function isLikelyVoiceNoiseWhenIdle(raw: string): boolean {

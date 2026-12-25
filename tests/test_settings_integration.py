@@ -38,9 +38,10 @@ def test_catalog_changes_with_draft_without_sending_media_or_saving():
             await page.get_by_label("Vision model", exact=True).select_option("second")
             await page.get_by_text("The catalog says it accepts images", exact=False).wait_for()
             assert "This model hasn't been tried yet" in await page.locator(".test").first.inner_text()
-            assert not await page.get_by_text("High-resolution single-target marking", exact=True).is_visible()
-            await page.get_by_text("Output and compatibility", exact=False).click()
-            await page.get_by_text("High-resolution single-target marking", exact=True).wait_for()
+            await page.get_by_text("Connection and output", exact=True).wait_for()
+            await page.get_by_text("Action output", exact=False).wait_for()
+            await page.get_by_text("Advanced settings", exact=True).click()
+            assert not await page.get_by_text("Connection and output", exact=True).is_visible()
             assert requests == [("GET", "/v1/models", b"")]
             assert settings.model == "first" and settings.base_url == "http://localhost:8122/v1"
             assert await page.evaluate("rig.mediaRequests") == 0
