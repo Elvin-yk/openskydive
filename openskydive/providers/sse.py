@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import codecs
+import logging
 from typing import AsyncIterator
 
 import aiohttp
 
+from ..diagnostics import redact
 from .base import ProviderError
+
+logger = logging.getLogger("openskydive.providers")
 
 
 async def iter_sse_data(resp: aiohttp.ClientResponse) -> AsyncIterator[str]:
@@ -52,12 +57,31 @@ async def iter_sse_data(resp: aiohttp.ClientResponse) -> AsyncIterator[str]:
         yield payload
 
 
+# Gemini reports a wrong key as 400, like a malformed request.
+BAD_KEY = "api_key_invalid"
+# Providers report an empty balance as 400, 402, 403 or 429.
+_NO_CREDIT = ("insufficient_quota", "insufficient balance", "insufficient credit", "credit balance is too low", "arrearage")
+
+
 async def raise_for_status(resp: aiohttp.ClientResponse, provider: str, hint: str = "") -> None:
     if 200 <= resp.status < 300:
         return
     # Redirect bodies can contain valid-looking proposals. Failure bodies and
     # status phrases are controlled by the remote endpoint and may echo requests.
     msg = f"{provider} API error {resp.status}"
+    if resp.status >= 400:
+        try:
+            body = await resp.text(errors="replace")
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            body = ""
+        # Only the local log gets the remote text, shortened and without credentials.
+        logger.warning("%s. The service said: %s", msg, redact(body) or "(nothing)")
+        body = body.lower()
+    if resp.status in (400, 402, 403, 429):
+        if resp.status == 402 or any(marker in body for marker in _NO_CREDIT):
+            raise ProviderError(msg, hint="The account has no credit left. Add credit on the provider's website.", status=402)
+        if BAD_KEY in body:
+            raise ProviderError(msg, hint="Check the API key (environment variable or Settings → API key).", status=401)
     if 300 <= resp.status < 400:
         hint = hint or "Redirect refused. Configure the final API endpoint in Settings."
     if resp.status in (401, 403):

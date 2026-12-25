@@ -1,6 +1,7 @@
+import { sentences, t } from "./i18n.ts";
 import type {
   ClientSettings, GatewayAdapterStatus, GatewayCapabilities, GatewayModelIdentity, GatewayReadiness,
-  GatewayTestResult, GatewayVisualBudget, ProviderTestResult, VoiceInput, VoiceRoute,
+  GatewayTestResult, GatewayVisualBudget, ModelCheckResult, ProviderTestResult, VoiceInput, VoiceRoute,
 } from "./types";
 
 // Recipes only. The saved connection fields remain the single source of truth.
@@ -26,13 +27,74 @@ export const CANONICAL_ACTIONS_V3 = [
 ] as const;
 
 export const CONNECTION_PRESETS = [
-  { name: "API 直连", architecture: "A", profile: null },
-  { name: "分步网关", architecture: "A", profile: "step" },
-  { name: "Qwen4 网关", architecture: "A", profile: QWEN4_PROFILE },
-  { name: "Holo4 网关", architecture: "A", profile: HOLO4_PROFILE },
-  { name: "Realtime 兼容", architecture: "B", profile: "native-realtime" },
-  { name: "持续推流", architecture: "B", profile: "continuous" },
+  { name: t("Direct API"), architecture: "A", profile: null },
+  { name: t("Step gateway"), architecture: "A", profile: "step" },
+  { name: t("Qwen4 gateway"), architecture: "A", profile: QWEN4_PROFILE },
+  { name: t("Holo4 gateway"), architecture: "A", profile: HOLO4_PROFILE },
+  { name: t("Realtime compatible"), architecture: "B", profile: "native-realtime" },
+  { name: t("Continuous streaming"), architecture: "B", profile: "continuous" },
 ] as const;
+
+export interface ApiService {
+  id: string;
+  name: string;
+  provider: string;
+  url: string;
+  /** The same service for accounts opened in another region. */
+  intl?: string;
+  /** Tried in this order. The account's own model list decides which one is used. */
+  models: string[];
+  output?: string;
+  /** Only prefixes that no other service uses. A bare "sk-" says nothing. */
+  key?: RegExp;
+  local?: boolean;
+}
+
+// Fills in the saved connection fields. The choice itself is never stored.
+export const API_SERVICES: ApiService[] = [
+  { id: "openai", name: "OpenAI", provider: "openai", url: "https://api.openai.com/v1",
+    models: ["gpt-6-luna", "gpt-6.1-terra"], key: /^sk-(?:proj|svcacct)-/ },
+  { id: "anthropic", name: "Claude", provider: "anthropic", url: "https://api.anthropic.com",
+    models: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"], key: /^sk-ant-/ },
+  { id: "gemini", name: "Gemini", provider: "gemini", url: "https://generativelanguage.googleapis.com",
+    models: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"], key: /^AIza/ },
+  { id: "openrouter", name: "OpenRouter", provider: "openai", url: "https://openrouter.ai/api/v1",
+    models: ["anthropic/claude-sonnet-5.6", "openai/gpt-6.1-terra", "google/gemini-3.8-flash"], key: /^sk-or-/,
+    // Tool calls would have to return each model's own reasoning records on the next step.
+    output: "normalized" },
+  { id: "deepseek", name: "DeepSeek", provider: "deepseek", url: "https://api.deepseek.com/v1",
+    models: ["deepseek-flash"], output: "normalized" },
+  { id: "qwen", name: t("Qwen · Alibaba Cloud"), provider: "openai", url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    intl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", models: ["qwen3.7-plus"] },
+  { id: "ollama", name: "Ollama", provider: "openai", url: "http://127.0.0.1:11434/v1",
+    models: ["qwen3-vl:8b"], local: true },
+];
+
+const trimUrl = (url: string) => url.trim().replace(/\/+$/, "");
+
+export function serviceOf(d: { provider: string; baseUrl: string }): ApiService | undefined {
+  const url = trimUrl(d.baseUrl);
+  return API_SERVICES.find(s => s.provider === d.provider && (url === s.url || url === s.intl));
+}
+
+/** What "Other" starts from: the user's own saved address, never the one of the service shown before. */
+export function ownApi(saved: ClientSettings): Partial<ConnectionDraft> & { baseUrl: string; model: string } {
+  const { provider, baseUrl, model, output, tier } = connectionDraft(saved);
+  const own = baseUrl && !["", "codex", "mock"].includes(provider) && !serviceOf({ provider, baseUrl });
+  return own ? { provider, baseUrl, model, output, tier } : { baseUrl: "", model: "" };
+}
+
+/** Name the service a pasted key belongs to. Only the draft changes and nothing is sent. */
+export function serviceForKey(key: string): ApiService | undefined {
+  return API_SERVICES.find(s => s.key?.test(key.trim()));
+}
+
+/** Keep the chosen model if the account has it, otherwise use the first suggestion it does have. */
+export function pickModel(service: ApiService | undefined, model: string, available: string[]): string {
+  if (!service || !available.length || available.includes(model)) return model;
+  return service.models.find(name => available.includes(name))
+    ?? (service.local ? available.find(name => /vl|vision|llava|gemma/i.test(name)) : undefined) ?? model;
+}
 
 export const LOCAL_GATEWAY = "ws://127.0.0.1:8780/gateway/v1/ws";
 export const LOCAL_CONTINUOUS = "ws://127.0.0.1:17880/gateway/v1/ws";
@@ -234,21 +296,73 @@ export type ConnectionDraft = ReturnType<typeof connectionDraft>;
 export function catalogNotice(draft: ConnectionDraft, catalog: ProviderTestResult) {
   const raw = draft.model.trim();
   const name = draft.provider === "gemini" ? raw.replace(/^models\//, "") : raw;
-  const prefix = `已读取 ${catalog.models.length} 个模型 · ${catalog.latency_ms} ms。`;
-  if (!name) return { ok: true, text: prefix + "请选择接受截图的模型。" };
-  if (!catalog.models.includes(name)) return { ok: false, text: prefix + "这页列表中没有所选模型，请核对模型 ID。" };
+  const prefix = t("Found {models} models · {latency_ms} ms.", { models: catalog.models.length, latency_ms: catalog.latency_ms });
+  if (!name) return { ok: true, text: sentences(prefix, t("Choose a model that accepts screenshots.")) };
+  if (!catalog.models.includes(name)) return { ok: false, text: sentences(prefix, t("The selected model isn't on this page of the list. Check the model ID.")) };
   const flags = catalog.advertised?.[name];
   const api = draft.provider === "openai" || draft.provider === "deepseek";
   let issue = "";
-  if (flags?.generation === false) issue = "未列出 generateContent，无法确认能否生成动作。";
-  else if (flags?.vision === false) issue = "所选模型未列出图片输入，请选择视觉模型。";
-  else if (api && draft.output === "tools" && flags?.tools === false) issue = "所选模型未列出工具调用。";
+  if (flags?.generation === false) issue = t("generateContent isn't listed, so it's unclear whether the model can produce actions.");
+  else if (flags?.vision === false) issue = t("The selected model doesn't list image input. Choose a vision model.");
+  else if (api && draft.output === "tools" && flags?.tools === false) issue = t("The selected model doesn't list tool calls.");
   else if (api && ["normalized", "norm1000", "flash"].includes(draft.output) && flags?.response_format === false)
-    issue = "所选模型未列出结构化输出。";
+    issue = t("The selected model doesn't list structured output.");
   return {
     ok: !issue,
-    text: prefix + (issue || (flags?.vision ? "目录声明支持图片。" : "目录未说明图片能力。")) + "未发送截图或测试推理。",
+    text: sentences(prefix, issue || (flags?.vision ? t("The catalog says it accepts images.") : t("The catalog doesn't say whether it accepts images.")), t("This model hasn't been tried yet.")),
   };
+}
+
+/** Say what to do next. The local service reports a category, never the provider's own text. */
+export function modelCheckNotice(result: ModelCheckResult, d: ConnectionDraft) {
+  const model = d.model.trim();
+  const service = serviceOf(d)?.name || trimUrl(d.baseUrl).replace(/^\w+:\/\//, "").split("/")[0];
+  if (result.ok) return { ok: true, text: t("{model} works. It found the button in the test picture in {seconds} s.", { model, seconds: (result.latency_ms / 1000).toFixed(1) }) };
+  const problems: Record<string, string> = {
+    no_key: t("Paste your API key first."),
+    key: t("{service} rejected the key. Copy it again and check that it belongs to this service.", { service }),
+    credit: t("The key is valid, but the account has no credit left. Add credit on the provider's website, then check again."),
+    limit: t("{service} is limiting requests right now. Wait a minute and check again.", { service }),
+    model: t("This account can't use {model}. Choose another model.", { model }),
+    rejected: t("{model} didn't accept the test picture. Choose a model that can see images.", { model }),
+    missed: t("{model} answered but didn't click the right button, so it may click the wrong things on your screen. Choose another model.", { model }),
+    reply: t("{model} answered in a form OpenSkydive can't use. Choose another model.", { model }),
+    certificate: t("Couldn't verify the certificate of {service}, so nothing was sent. A proxy or security app may be intercepting the connection.", { service }),
+    network: t("Couldn't reach {url}. Check the address and your network.", { url: d.baseUrl.trim() }),
+    timeout: t("{model} took too long to answer. Check again or choose a faster model.", { model }),
+    service: t("{service} has a problem right now. Try again later.", { service }),
+  };
+  return { ok: false, text: problems[result.reason ?? ""] || t("The check failed. Try again.") };
+}
+
+/**
+ * Check a direct API on demand. The model list is free. Then one built-in picture goes to the
+ * selected model, because only a real answer proves that the key, credit and model all work.
+ */
+export async function checkApi(d: ConnectionDraft, saved: ClientSettings, post: (path: string, body: unknown) => Promise<unknown>) {
+  const service = serviceOf(d);
+  const connection = { provider: d.provider, base_url: d.baseUrl.trim(), api_key: d.apiKey.trim() || undefined };
+  const list = await post("provider/test", connection) as ProviderTestResult;
+  const catalog = list.ok ? list : null;
+  const next = { ...d, model: pickModel(service, d.model.trim(), catalog?.models ?? []) };
+  const stop = (text: string) => ({ catalog, model: next.model, notice: { ok: false, text } });
+  const fail = (reason: string) => stop(modelCheckNotice({ ok: false, reason, latency_ms: 0 }, next).text);
+  // The daemon may hold a key from an environment variable, so only the reply shows that none was sent.
+  if (!list.ok && (list.status === 401 || list.status === 403)) return fail(d.apiKey.trim() || savedApiKey(d, saved) ? "key" : "no_key");
+  if (!list.ok && !list.status) {
+    return service?.local ? stop(t("Ollama isn't running on this computer. Open it, then check again.")) : fail(list.reason ?? "network");
+  }
+  if (!next.model) return stop(t("Choose a model that accepts screenshots."));
+  // A service that says the model can't see needs no paid request to confirm it.
+  if (catalog?.advertised?.[next.model]?.vision === false) return stop(catalogNotice(next, catalog).text);
+  if (service?.local && catalog && !catalog.models.includes(next.model)) {
+    return stop(t("{model} isn't installed. Run “ollama pull {model}”, then check again.", { model: next.model }));
+  }
+  const result = await post("provider/try", {
+    ...connection, model: next.model, openai_tool_calling: d.output === "tools",
+    openai_json_format: d.output === "tools" ? "pixel" : d.output, flash_thinking: d.flashThinking,
+  }) as ModelCheckResult;
+  return { catalog, model: next.model, notice: modelCheckNotice(result, next) };
 }
 
 export interface Holo4CapabilityReport {
@@ -307,19 +421,19 @@ function gatewayCapabilityReport(
   const canonical = CANONICAL_ACTIONS_V3 as readonly string[];
   const actions = rawActions.filter((name): name is string => typeof name === "string" && canonical.includes(name));
   const ignoredActions = rawActions.filter(name => typeof name !== "string" || !canonical.includes(name)).map(String);
-  if (!capabilities || typeof capabilities !== "object") problems.push("网关未返回能力声明。");
-  if (actions.length === 0) problems.push("网关未声明可执行的规范动作集合（actions）。");
-  if (ignoredActions.length > 0) notes.push(`忽略 ${ignoredActions.length} 个未协商或未知动作，不向客户端广告。`);
+  if (!capabilities || typeof capabilities !== "object") problems.push(t("The gateway returned no capability declaration."));
+  if (actions.length === 0) problems.push(t("The gateway doesn't declare any canonical actions it can run (actions)."));
+  if (ignoredActions.length > 0) notes.push(t("Ignored {ignoredActions} unnegotiated or unknown actions. They are not offered to the client.", { ignoredActions: ignoredActions.length }));
 
   const rawMax = caps.max_actions;
   const maxActions = typeof rawMax === "number" && Number.isInteger(rawMax) && rawMax >= 1 && rawMax <= 8 ? rawMax : null;
-  if (maxActions === null) problems.push("网关未声明有效动作块上限（max_actions 应为 1–8）。");
-  else if (maxActions < 3) notes.push(`协商动作块上限为 ${maxActions}，低于 3 动作窗口。`);
+  if (maxActions === null) problems.push(t("The gateway doesn't declare a valid action chunk limit (max_actions should be 1–8)."));
+  else if (maxActions < 3) notes.push(t("The negotiated chunk limit is {maxActions}, below the 3-action window.", { maxActions }));
 
   const confidence = caps.confidence === true;
-  if (!confidence) notes.push("网关未声明响应级置信度（0–100 单一标量），界面不会显示置信度。");
+  if (!confidence) notes.push(t("The gateway doesn't declare response confidence (one value, 0–100), so none is shown."));
   const confidenceHead = model?.features?.confidence_head === true || model?.output?.confidence_head === true;
-  if (confidence && !confidenceHead) notes.push("响应级 confidence 元数据已声明；校准置信度头未声明。");
+  if (confidence && !confidenceHead) notes.push(t("Response confidence metadata is declared, but the calibrated confidence head is not."));
 
   const mtp = caps.mtp === true;
   const rawMtpLayers = typeof caps.mtp_layers === "number" && Number.isInteger(caps.mtp_layers) && caps.mtp_layers >= 0
@@ -327,7 +441,7 @@ function gatewayCapabilityReport(
     : typeof model?.features?.mtp_layers === "number" && Number.isInteger(model.features.mtp_layers) && model.features.mtp_layers >= 0
       ? model.features.mtp_layers : 0;
   const mtpLayers = mtp ? rawMtpLayers : 0;
-  if (!mtp) notes.push("MTP 投机解码未声明；最多 3 个动作来自协议解析，不宣称 MTP 加速。");
+  if (!mtp) notes.push(t("MTP speculative decoding isn't declared. Up to 3 actions come from protocol parsing, not MTP acceleration."));
 
   const format = typeof caps.format === "string" && caps.format.trim()
     ? caps.format.trim()
@@ -349,21 +463,21 @@ function gatewayCapabilityReport(
   if (wantWidth === 1920 && (maxFrameWidth === null || maxFrameWidth < 1920)) {
     problems.push(
       maxFrameWidth === null
-        ? "网关未声明 max_frame_width，无法确认 1080p 能力。"
-        : `网关声明最大画面宽度 ${maxFrameWidth}px，无法保证 1080p（1920px）。请选择 720p/自动或调整网关上限。`,
+        ? t("The gateway doesn't declare max_frame_width, so 1080p can't be confirmed.")
+        : t("The gateway declares a maximum screen width of {maxFrameWidth}px, which can't guarantee 1080p (1920px). Choose 720p or Auto, or change the gateway limit.", { maxFrameWidth }),
     );
   } else if (wantWidth === 1280 && maxFrameWidth !== null && maxFrameWidth < 1280) {
-    notes.push(`网关声明最大宽度 ${maxFrameWidth}px，低于 720p 请求，将按协商上限发送。`);
+    notes.push(t("The gateway declares a maximum width of {maxFrameWidth}px, below the 720p request. The negotiated limit will be used.", { maxFrameWidth }));
   }
 
   const crosslink = holo4Crosslink(caps, model);
-  if (!crosslink) notes.push("网关未声明 CrossLink/原生音频；语音使用外部 STT（网关 ASR、独立流式 ASR 或 Whisper）。");
+  if (!crosslink) notes.push(t("The gateway doesn't declare CrossLink or native audio. Voice uses external STT (gateway ASR, separate streaming ASR or Whisper)."));
   if (options.voice === "native") {
-    if (crosslink) notes.push("网关已声明 CrossLink 原生音频；保存后会话仍需协商 audio/incremental_audio。");
-    else problems.push("网关未声明 CrossLink 原生音频能力，无法启用原生音频；请选择外部 STT 或关闭麦克风。");
+    if (crosslink) notes.push(t("The gateway declares CrossLink native audio. After saving, the session still has to negotiate audio/incremental_audio."));
+    else problems.push(t("The gateway doesn't declare CrossLink native audio, so it can't be turned on. Choose external STT or turn off the microphone."));
   }
   if (readiness?.state === "unavailable") {
-    problems.push(`网关报告模型不可用：${readiness.detail || "模型服务未就绪"}`);
+    problems.push(t("The gateway reports that the model is unavailable: {detail}", { detail: readiness.detail || t("the model service isn't ready") }));
   }
 
   return {
@@ -451,16 +565,16 @@ function gatewayProbeNotice(
   });
   if (!report.ok) return { ok: false, text: report.problems.join(" "), report };
   const parts = [
-    `${label} 能力已协商 · ${result.latency_ms} ms`,
-    `${report.actions.length} 个规范动作`,
-    `最多 ${report.maxActions} 动作块`,
-    report.confidence ? "置信度元数据已声明" : "置信度未声明",
-    report.format ? `输出 ${report.format}` : "输出格式未声明",
-    report.maxFrameWidth ? `画面≤${report.maxFrameWidth}px` : "宽度未声明",
-    report.crosslink ? "CrossLink 原生音频已声明" : "CrossLink 未声明，使用外部 STT",
-    readiness?.state ? `就绪 ${readiness.state}` : "",
+    t("{label} capabilities negotiated · {latency_ms} ms", { label, latency_ms: result.latency_ms }),
+    t("{actions} canonical actions", { actions: report.actions.length }),
+    t("up to {maxActions} actions per chunk", { maxActions: report.maxActions }),
+    report.confidence ? t("confidence metadata declared") : t("confidence not declared"),
+    report.format ? t("output {format}", { format: report.format }) : t("output format not declared"),
+    report.maxFrameWidth ? t("screen ≤{maxFrameWidth}px", { maxFrameWidth: report.maxFrameWidth }) : t("width not declared"),
+    report.crosslink ? t("CrossLink native audio declared") : t("CrossLink not declared, using external STT"),
+    readiness?.state ? t("readiness {state}", { state: readiness.state }) : "",
   ].filter(Boolean);
-  return { ok: true, text: parts.join(" · ") + "。未发送画面、任务或音频。", report };
+  return { ok: true, text: t("{parts}. No screen, task or audio was sent.", { parts: parts.join(" · ") }), report };
 }
 
 export function holo4ProbeNotice(
@@ -510,6 +624,11 @@ export function editConnection(d: ConnectionDraft, fields: Partial<ConnectionDra
   return next.shareControls && !canShareControls(next, saved) ? { ...next, shareControls: false } : next;
 }
 
+/** A saved key belongs to one address. The daemon drops it when the address changes. */
+export function savedApiKey(d: ConnectionDraft, saved: ClientSettings) {
+  return !!saved.has_api_key && d.provider === saved.provider && trimUrl(d.baseUrl) === saved.effective_base_url;
+}
+
 export function savedSpeechKey(d: ConnectionDraft, saved: ClientSettings) {
   return !!saved.has_stt_api_key &&
     saved.stt_base_url?.replace(/\/+$/, "") === d.sttUrl.trim().replace(/\/+$/, "");
@@ -531,16 +650,16 @@ export function speechEndpoint(d: ConnectionDraft, saved: ClientSettings) {
 
 export function localAsrError(reason: string): string {
   const messages: Record<string, string> = {
-    starting: "本机 ASR 正在启动，请稍后重试。",
-    dependencies: '请在客户端的 Python 环境中运行 python -m pip install -e ".[asr]"，然后重新测试。',
-    models: "缺少本机语音模型。保存本机设置后可下载并启动。",
-    download: "语音模型下载失败，请检查网络或手动准备 SenseVoice 和 Silero VAD。",
-    port: "本机 17881 端口已被占用，未找到可用的免密流式 ASR。请检查服务或密钥。",
-    timeout: "本机 ASR 启动超时，请检查服务后重试。",
-    process: "本机 ASR 进程已退出。请点击「测试流式转写」重试。",
-    model: "语音模型加载失败，请检查 SenseVoice 和 Silero VAD 文件。",
+    starting: t("Local ASR is starting. Try again shortly."),
+    dependencies: t("Run python -m pip install -e \".[asr]\" in the client's Python environment, then test again."),
+    models: t("The local speech model is missing. Save the local setup, then download and start it."),
+    download: t("The speech model download failed. Check the network, or prepare SenseVoice and Silero VAD by hand."),
+    port: t("Port 17881 is in use on this computer, and no streaming ASR without a key was found there. Check the service or key."),
+    timeout: t("Local ASR took too long to start. Check the service and try again."),
+    process: t("Local ASR exited. Choose “Test streaming transcription” to try again."),
+    model: t("The speech model failed to load. Check the SenseVoice and Silero VAD files."),
   };
-  return messages[reason] || "本机 ASR 暂时不可用，请在设置中重新测试。";
+  return messages[reason] || t("Local ASR is unavailable right now. Test it again in Settings.");
 }
 
 export function draftVoice(draft: ConnectionDraft, saved: ClientSettings, capabilities?: GatewayCapabilities | null): VoiceRoute {
@@ -581,10 +700,10 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
   const gw = activeGateway(d);
   const useGateway = d.profile !== null;
   const codex = !useGateway && d.provider === "codex";
-  if (useGateway && !gw.url.trim()) throw new Error("请填写网关地址。");
+  if (useGateway && !gw.url.trim()) throw new Error(t("Enter the gateway address."));
   const frameWidth = Number(d.frameWidth);
   if (!GATEWAY_FRAME_WIDTHS.includes(frameWidth as 0 | 1280 | 1920)) {
-    throw new Error("画面宽度应为自动、720p（1280）或 1080p（1920）。");
+    throw new Error(t("Screen width must be Auto, 720p (1280) or 1080p (1920)."));
   }
   const patch: Record<string, unknown> = {
     ...connectionFields(useGateway, gw.url, d.profile || "auto", saved),
@@ -604,10 +723,10 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
   if (saved.holo_supported && !codex) {
     if (d.holoEnabled) {
       if (!d.holoPath.trim() || /:\/\/|^(?:\\\\|\/\/)/.test(d.holoPath.trim())) {
-        throw new Error("请填写本机 Holo 模型目录。");
+        throw new Error(t("Enter the local Holo model folder."));
       }
       if (!/^\d+$/.test(d.holoIdle) || Number(d.holoIdle) > 1440) {
-        throw new Error("Holo 空闲时间应为 0 到 1440 之间的整分钟数。");
+        throw new Error(t("Holo idle time must be a whole number of minutes from 0 to 1440."));
       }
       Object.assign(patch, {
         grounder_base_url: "local://holo", grounder_model: d.holoPath.trim(), grounder_zoom_crop: d.holoZoom,
@@ -635,7 +754,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
     patch.grounding_anchor = d.anchor;
   }
   if (!/^\d+$/.test(d.maxSteps) || Number(d.maxSteps) < 1 || Number(d.maxSteps) > 200) {
-    throw new Error("任务步数应为 1 到 200 之间的整数。");
+    throw new Error(t("Maximum steps must be a whole number from 1 to 200."));
   }
   patch.max_steps = Number(d.maxSteps);
   patch.stream_actions = d.stream;
@@ -648,7 +767,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
       patch.codex_fast = d.codexFast;
       patch.model = d.model.trim();
     } else if (d.provider !== "mock") {
-      if (!d.baseUrl.trim() || !d.model.trim()) throw new Error("请填写视觉 API 的地址和模型。");
+      if (!d.baseUrl.trim() || !d.model.trim()) throw new Error(t("Enter the vision API address and model."));
       patch.base_url = d.baseUrl.trim();
       patch.model = d.model.trim();
       if (d.apiKey.trim()) patch.api_key = d.apiKey.trim();
@@ -658,7 +777,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
         patch.openai_hd_points = d.output !== "pixel" && d.output !== "flash" && d.hdPoints;
         if (d.output === "flash") {
           if (!isFlashEndpoint(d) || d.model.trim() !== "deepseek-flash") {
-            throw new Error("Flash 电脑操作需要 DeepSeek 官方 HTTPS 地址和 deepseek-flash 模型。");
+            throw new Error(t("Flash computer use needs the official DeepSeek HTTPS address and the deepseek-flash model."));
           }
           patch.tier_mode = "L3";
           patch.flash_thinking = d.flashThinking;
@@ -673,17 +792,17 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
   // choice stays readable; the gateway still fails closed at session creation.
   const unverifiedNative = isVisualGatewayProfile(d.profile) && input === "native" && capabilities === undefined;
   if (input === "unavailable" || (!choices.includes(input) && !unverifiedNative)) {
-    throw new Error("请为当前连接选择可用的语音输入。");
+    throw new Error(t("Choose a voice input that works with this connection."));
   }
   // Make a standard choice explicit when switching away from a gateway
   // with a masked direct provider. The daemon might restore a different API.
   patch.voice_input = !useGateway && !d.provider ? input : d.voice;
   if (input === "whisper" || input === "stream") {
-    if (!d.sttUrl.trim()) throw new Error("请填写独立转写服务的地址。");
+    if (!d.sttUrl.trim()) throw new Error(t("Enter the address of the separate transcription service."));
     Object.assign(patch, speechEndpoint(d, saved));
   }
   if (input === "whisper" || input === "shared") {
-    if (!d.sttModel.trim()) throw new Error("请填写转写模型。");
+    if (!d.sttModel.trim()) throw new Error(t("Enter the transcription model."));
     patch.stt_model = d.sttModel.trim();
   }
   if (["gateway", "whisper", "shared", "stream"].includes(input)) {

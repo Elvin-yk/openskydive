@@ -239,9 +239,9 @@ def test_gemini_json_array_response_and_error_shape_and_url_quoting():
         assert dict(request.query) == {"alt": "sse"}
         return web.json_response(
             [
-                {"candidates": [{"content": {"parts": [{"text": "a"}]}}]},
+                {"candidates": [{"content": {"parts": [{"text": '{"action": {"type": "click", '}]}}]},
                 {
-                    "candidates": [{"content": {"parts": [{"text": "b"}]}}],
+                    "candidates": [{"content": {"parts": [{"text": '"x": 500, "y": 250}}'}]}}],
                     "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 2, "totalTokenCount": 5},
                 },
             ]
@@ -252,7 +252,7 @@ def test_gemini_json_array_response_and_error_shape_and_url_quoting():
             provider = GeminiProvider(model="models/gemini-test", base_url=f"http://127.0.0.1:{port}", api_key="a b&c")
             async with aclosing(provider):
                 text = await collect(provider, make_ctx())
-                assert text == "ab"
+                assert json.loads(text)["action"] == {"type": "click", "x": 32, "y": 12}
                 assert provider.last_usage.input_tokens == 3
                 assert provider.last_usage.output_tokens == 2
                 assert provider.last_usage.total_tokens == 5
@@ -270,7 +270,7 @@ def test_gemini_json_array_response_and_error_shape_and_url_quoting():
 def test_anthropic_complete_text():
     async def handler(request: web.Request) -> web.Response:
         body = await request.json()
-        assert body["max_tokens"] == 64
+        assert body["max_tokens"] >= 8192  # Reasoning counts towards the limit, so 64 could leave no answer.
         assert request.headers["x-api-key"] == "ak"
         return web.json_response({"content": [{"type": "text", "text": "hel"}, {"type": "text", "text": "lo"}]})
 

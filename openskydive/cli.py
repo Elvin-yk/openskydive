@@ -14,7 +14,9 @@ from typing import Any
 from . import __version__
 from .backends import create_runtime, runtime_capabilities
 from .backends.base import close_runtime
-from .config import DIRECT_PROVIDERS, POLICIES, PROVIDER_DEFAULTS, Settings, db_path, load_settings, save_settings
+from .certificates import use_system_roots
+from .config import DIRECT_PROVIDERS, POLICIES, PROVIDER_DEFAULTS, Settings, db_path, default_home, load_settings, save_settings
+from .diagnostics import start_log
 from .routing import resolve_connection
 from .store import Store
 
@@ -904,6 +906,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    use_system_roots()  # aiohttp reads the roots when a command first imports it.
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="replace")  # avoid crashes on legacy code pages (e.g. cp1252)
@@ -935,6 +938,8 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_run_gateway(args))
         except KeyboardInterrupt:
             return 130
+    if cmd in {"daemon", "serve", "demo"}:
+        start_log(default_home())
     if cmd == "daemon":
         try:
             return asyncio.run(_run_daemon(args))

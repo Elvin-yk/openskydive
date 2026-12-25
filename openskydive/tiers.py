@@ -24,7 +24,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
-from .providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream
+from .providers.base import (
+    NormalizedEnvelopeError, PlanContext, Provider, ProviderError, ReadOnlyViolation, Usage, open_provider_stream,
+)
 
 TIER_MODES = ("auto", "L1", "L2", "L3")
 
@@ -277,7 +279,8 @@ class TieredProvider(Provider):
             async with open_provider_stream(self.l2, ctx) as gen:
                 try:
                     first_chunk = await _first_content(gen, budget_ms)
-                except NormalizedEnvelopeError:
+                except (NormalizedEnvelopeError, ReadOnlyViolation):
+                    # The service answered. The controller decides whether to ask again.
                     self._copy_usage(self.l2)
                     raise
                 except Exception as exc:  # noqa: BLE001

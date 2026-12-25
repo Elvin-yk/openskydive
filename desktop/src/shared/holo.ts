@@ -1,3 +1,4 @@
+import { t } from "./i18n.ts";
 import { useEffect, useState } from "react";
 
 type Worker = {
@@ -22,31 +23,31 @@ type Worker = {
 };
 
 export const holoLabels = {
-  disabled: "未配置", unloaded: "未加载", loading: "正在加载", ready: "已就绪",
-  busy: "定位中", unloading: "正在释放显存", failed: "不可用",
+  disabled: t("Not set up"), unloaded: t("Not loaded"), loading: t("Loading"), ready: t("Ready"),
+  busy: t("Targeting"), unloading: t("Freeing GPU memory"), failed: t("Unavailable"),
 };
 export const holoStages: Record<string, string> = {
-  restarting: "进程意外退出，正在自动重启一次", ready: "已加载待命", inference: "定位推理",
-  starting: "启动独立进程", libraries: "准备推理环境", torch: "导入 PyTorch",
-  transformers: "导入 Transformers 和图像处理器", qwen: "导入 Qwen3.5 模型",
-  cuda: "检查 CUDA 和 BF16 支持", processor: "读取图像处理器", quantization: "配置 NF4 量化",
-  weights: "加载模型权重", finalizing: "检查 GPU 并初始化",
+  restarting: t("The process quit unexpectedly and is restarting once"), ready: t("Loaded and waiting"), inference: t("Targeting inference"),
+  starting: t("Starting a separate process"), libraries: t("Preparing the inference environment"), torch: t("Importing PyTorch"),
+  transformers: t("Importing Transformers and the image processor"), qwen: t("Importing the Qwen3.5 model"),
+  cuda: t("Checking CUDA and BF16 support"), processor: t("Reading the image processor"), quantization: t("Setting up NF4 quantization"),
+  weights: t("Loading model weights"), finalizing: t("Checking the GPU and initializing"),
 };
 export const holoReasons: Record<string, string> = {
-  idle: "空闲后已释放。下次需要定位时会在后台加载。",
-  on_demand: "首次需要定位时在后台加载，也可以提前加载。",
-  manual: "已暂停自动加载。点击加载即可继续使用。",
-  cuda: "需要支持 BF16 的 CUDA 显卡。", checkpoint: "请检查模型目录、权重和量化选项。",
-  dependencies: "依赖导入失败。请核对桌面客户端所用 Python 环境中的依赖版本。",
-  missing_dependency: "缺少依赖。请核对桌面客户端使用的 Python 解释器及其已安装的包。",
-  out_of_memory: "显存不足。请释放显存或选择 NF4，再重试。",
-  system_memory: "系统内存或虚拟内存不足。请先释放内存，再重新加载。",
-  dll: "无法加载运行库。请检查客户端 Python 环境中的 PyTorch、CUDA 和 bitsandbytes。",
-  permission: "启动进程或读取模型时被拒绝，请检查 Python 和模型目录的访问权限。",
-  nf4_options: "NF4 需要已合并权重，请关闭独立适配器、嵌入卸载和预填充图。",
-  spawn: "无法启动子进程，请检查客户端 Python 环境。",
-  protocol: "定位进程返回了无效结果，已丢弃。",
-  timeout: "定位进程超时，已停止。", process: "定位进程已退出。", model: "模型加载或推理失败。",
+  idle: t("Released after being idle. It loads in the background the next time it's needed."),
+  on_demand: t("Loads in the background the first time it's needed. You can also load it early."),
+  manual: t("Automatic loading is paused. Choose Load to use it again."),
+  cuda: t("Needs a CUDA GPU with BF16 support."), checkpoint: t("Check the model folder, weights and quantization options."),
+  dependencies: t("A dependency failed to import. Check its version in the Python environment the desktop client uses."),
+  missing_dependency: t("A dependency is missing. Check the Python interpreter the desktop client uses and its installed packages."),
+  out_of_memory: t("Not enough GPU memory. Free some or choose NF4, then try again."),
+  system_memory: t("Not enough system or virtual memory. Free some memory, then load again."),
+  dll: t("A runtime library failed to load. Check PyTorch, CUDA and bitsandbytes in the client's Python environment."),
+  permission: t("Access was denied when starting the process or reading the model. Check permissions for Python and the model folder."),
+  nf4_options: t("NF4 needs merged weights. Turn off the separate adapter, embedding offload and prefill graph."),
+  spawn: t("Couldn't start the child process. Check the client's Python environment."),
+  protocol: t("The targeting process returned an invalid result, which was discarded."),
+  timeout: t("The targeting process timed out and was stopped."), process: t("The targeting process exited."), model: t("The model failed to load or run."),
 };
 
 export function useHoloWorker(http: string | undefined, paused = false) {
@@ -78,8 +79,8 @@ export function useHoloWorker(http: string | undefined, paused = false) {
 }
 
 export function holoSummary(worker: Worker) {
-  if (worker.state === "loading") return worker.stage === "restarting" || worker.recovery_attempted ? "重启中" : "加载中";
-  if (worker.state === "ready" && worker.completed) return "定位 " + worker.completed + " 次";
+  if (worker.state === "loading") return worker.stage === "restarting" || worker.recovery_attempted ? t("Restarting") : t("Loading");
+  if (worker.state === "ready" && worker.completed) return t("Targeted {completed} times", { completed: worker.completed });
   return holoLabels[worker.state];
 }
 
@@ -90,11 +91,12 @@ export function holoFailure(worker: Worker) {
     holoStages[problem.stage],
     problem.python && "Python " + problem.python,
     problem.dependency,
-    problem.os_error != null && "系统错误 " + problem.os_error,
-    problem.exit_code != null && "退出码 " + problem.exit_code,
+    problem.os_error != null && t("system error {os_error}", { os_error: problem.os_error }),
+    problem.exit_code != null && t("exit code {exit_code}", { exit_code: problem.exit_code }),
   ].filter(Boolean);
   const advice = problem.reason === "dependencies" && problem.stage === "qwen"
-    ? "请检查 Transformers 是否支持 Qwen3_5ForConditionalGeneration，以及相关依赖是否兼容。"
+    ? t("Check that Transformers supports Qwen3_5ForConditionalGeneration and that related dependencies are compatible.")
     : holoReasons[problem.reason];
-  return [parts.join(" · "), advice].filter(Boolean).join("。");
+  const detail = parts.join(" · ");
+  return detail && advice ? t("{detail}. {advice}", { detail, advice }) : detail || advice || "";
 }

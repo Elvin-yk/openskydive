@@ -69,7 +69,7 @@ def test_hud_review_edits_only_the_literal_and_writes_it_once(transport, auto, t
         async with hud(transport, auto=auto) as test:
             if auto:
                 await test.page.evaluate("rig.toggleRecording()")
-                await test.page.get_by_text("下个任务开始录制轨迹").wait_for()
+                await test.page.get_by_text("Recording starts with the next task").wait_for()
             await start_speech(test)
             await asyncio.wait_for(test.speech.media.wait(), 3)
             transcript = "在记事本里输入南方82。"
@@ -81,7 +81,7 @@ def test_hud_review_edits_only_the_literal_and_writes_it_once(transport, auto, t
             await test.review.wait_for()
             assert test.speech.bytes > 0 and not test.model.tasks
             assert await test.review.input_value() == "南方82。"
-            await test.page.get_by_role("button", name="去句点", exact=True).click()
+            await test.page.get_by_role("button", name="Remove period", exact=True).click()
             assert await test.review.input_value() == "南方82"
             await test.review.fill('unsafe"quote')
             assert await test.approve.is_disabled()
@@ -112,7 +112,7 @@ def test_hud_recording_toggle_confirms_daemon_state_before_showing_success(tmp_p
     async def scenario():
         async with hud() as test:
             await test.page.evaluate("rig.toggleRecording()")
-            await test.page.get_by_text("下个任务开始录制轨迹").wait_for()
+            await test.page.get_by_text("Recording starts with the next task").wait_for()
             assert not test.engine.recording_active and test.engine.settings.record_trajectory
             assert not (tmp_path / "recordings").exists()
             task = asyncio.create_task(test.engine.run_task("in the team name field type rain", source="voice"))
@@ -125,7 +125,7 @@ def test_hud_recording_toggle_confirms_daemon_state_before_showing_success(tmp_p
             await test.decline.click()
             result = await asyncio.wait_for(task, 3)
             assert result["status"] == "stopped"
-            await test.page.get_by_text("已取消本次听写，未输入文字。", exact=True).first.wait_for()
+            await test.page.get_by_text("Dictation canceled. No text was entered.", exact=True).first.wait_for()
             assert not list((tmp_path / "recordings").glob("*/trajectory.jsonl"))
             assert not test.desktop.notes_text
 
@@ -142,7 +142,7 @@ def test_hud_refusal_ends_at_the_rejected_step(transport):
             result = await asyncio.wait_for(task, 4)
             assert result["status"] == "stopped" and len(test.model.tasks) == 1
             assert not test.desktop.notes_text
-            await test.page.get_by_text("已拒绝这一步，任务已停止。", exact=True).first.wait_for()
+            await test.page.get_by_text("You denied this step. The task has stopped.", exact=True).first.wait_for()
             assert not await test.decline.count()
 
     asyncio.run(scenario())
@@ -168,12 +168,12 @@ def test_rejected_selection_offers_only_the_spoken_task_for_manual_correction(mo
             monkeypatch.setattr(test.model, "stream_raw", respond)
             transcript = "Select North  Wind.txt without opening it."
             task = asyncio.create_task(engine.run_task(transcript, source="voice"))
-            await test.page.get_by_text("核对要选中的项目", exact=True).wait_for(timeout=4000)
+            await test.page.get_by_text("Check the item to select", exact=True).wait_for(timeout=4000)
             description = await test.page.locator(".confirm-desc").inner_text()
             assert "North  Wind.txt" in description and "misleading" not in description
             await test.decline.click()
             assert (await asyncio.wait_for(task, 4))["status"] == "stopped"
-            await test.page.get_by_role("button", name="修改原话", exact=False).click(timeout=4000)
+            await test.page.get_by_role("button", name="Edit what I said", exact=False).click(timeout=4000)
             assert await test.draft.input_value() == transcript
             assert await test.page.evaluate("rig.sent") == ["confirm"]
             controls.observe.assert_not_awaited()
@@ -193,7 +193,7 @@ def test_failed_clip_with_actionable_body_cannot_submit_or_fill_a_draft(transpor
                 await test.page.evaluate("rig.feed(0.4, 7); rig.feed(0, 23)")
             response = await reply.value
             assert response.status == 502 and not (await response.json())["text"]
-            await test.page.get_by_text("语音识别失败", exact=False).first.wait_for()
+            await test.page.get_by_text("Speech recognition failed", exact=False).first.wait_for()
             assert not await test.draft.input_value() and not await test.review.is_visible()
             assert not await test.page.evaluate("rig.sent.includes('task') || rig.actions.length")
             assert not test.model.tasks and not test.engine.active and not test.desktop.notes_text
@@ -260,7 +260,7 @@ def test_hud_denied_microphone_preserves_keyboard_input():
         async with hud() as test:
             await test.draft.fill('Type "Test keyboard"')
             await test.page.evaluate("rig.deny = true; rig.toggle()")
-            await test.page.get_by_text("无法启动麦克风", exact=False).first.wait_for()
+            await test.page.get_by_text("Couldn't start the microphone", exact=False).first.wait_for()
             assert await test.draft.input_value() == 'Type "Test keyboard"'
             assert not test.speech.bytes and not test.model.tasks
             await test.draft.press("Enter")
@@ -290,7 +290,7 @@ def test_hud_does_not_promote_a_fragment_or_its_continuation_to_a_second_task(tr
             await test.speech.finish(transcript)
             await test.page.wait_for_function("rig.events.includes('session_end')")
             assert test.engine.stop_reason == reason
-            await test.page.get_by_role("button", name="修改原话", exact=False).wait_for()
+            await test.page.get_by_role("button", name="Edit what I said", exact=False).wait_for()
             await test.speech.finish("North Sea.")
             await test.page.wait_for_function("document.querySelector('.pill-input').value === 'North Sea.'")
             assert await test.page.evaluate("rig.sent") == ["task"]
@@ -321,14 +321,14 @@ def test_hud_closes_capture_on_transcription_failure_or_route_change(reason):
                 })).ok""")
             else:
                 await test.speech.peer.send_json({"type": "error", "code": "ambiguous_form", "error": "unclear"})
-                await test.page.get_by_text("表单指令前后不一致", exact=False).first.wait_for()
+                await test.page.get_by_text("The form instruction contradicted itself", exact=False).first.wait_for()
             await test.page.wait_for_function("rig.stopped > 0 && !document.querySelector('.mic-btn.recording')")
             assert await test.page.evaluate("rig.mediaRequests") == 1
             assert not await test.page.evaluate("rig.sent.length")
             assert not test.engine.active and not test.model.tasks and not test.desktop.notes_text
             if reason == "connection":
                 await test.page.reload()
-                await test.page.locator(".mic-btn[title='已选择仅键盘输入']").wait_for()
+                await test.page.locator(".mic-btn[title='Input is set to keyboard only']").wait_for()
                 assert not await test.page.evaluate("rig.mediaRequests")
 
     asyncio.run(scenario())
@@ -580,11 +580,11 @@ def test_missing_assisted_control_offers_the_original_transcript_only_before_inp
             transcript = "Select report 11 dot text without opening it."
             result = await asyncio.wait_for(engine.run_task(transcript, source=source), 6)
             assert result["status"] == "error"
-            await test.page.get_by_text("没能核对目标名称或状态", exact=False).first.wait_for(timeout=4500)
-            retry = test.page.get_by_role("button", name="修改原话", exact=False)
+            await test.page.get_by_text("Couldn't verify the target's name or state", exact=False).first.wait_for(timeout=4500)
+            retry = test.page.get_by_role("button", name="Edit what I said", exact=False)
             if source == "voice":
                 notice = test.page.locator(".notice-text")
-                assert "空格、连字符和文件扩展名" in await notice.inner_text()
+                assert "spaces, hyphens and the file extension" in await notice.inner_text()
                 assert await notice.evaluate("e => e.scrollHeight <= e.clientHeight + 1")
                 await retry.click(timeout=4000)
                 assert await test.draft.input_value() == transcript
@@ -611,7 +611,7 @@ def test_hud_abstention_holds_continuations_and_selects_only_the_original_name(t
             await test.speech.finish(request)
             await test.page.wait_for_function("rig.events.includes('session_end')")
             assert test.engine.stop_reason == "step_abstained"
-            retry = test.page.get_by_role("button", name="修改原话", exact=False)
+            retry = test.page.get_by_role("button", name="Edit what I said", exact=False)
             await retry.wait_for(timeout=4000)
             if edit:
                 await retry.click()
@@ -662,12 +662,12 @@ async def _private_review(desktop, transport, operation):
             assert await surface.read() == case.initial
             await test.approve.click()
             if operation == "replace":
-                await test.page.get_by_text("确认替换记事本全文", exact=True).wait_for()
+                await test.page.get_by_text("Confirm replacing all text in Notepad", exact=True).wait_for()
                 pending = test.engine._confirm_id
                 assert pending and pending != text_id
                 assert not test.engine.resolve_confirmation(True, text_id)
                 assert "May Day" in await test.page.locator(".confirm-reason").first.inner_text()
-                assert await test.approve.inner_text() == "确认替换全文 (Y)"
+                assert await test.approve.inner_text() == "Replace all text (Y)"
                 assert await surface.read() == case.initial and await test.page.evaluate("rig.actions") == []
                 assert surface.notepad_selection(initial.window) == initial
                 if transport == "direct":
@@ -685,7 +685,7 @@ async def _private_review(desktop, transport, operation):
             await test.page.wait_for_function("rig.events.includes('session_end')")
             assert test.engine.session.status == "stopped"
             assert not test.model.tasks and not surface.clicked
-            await test.page.get_by_role("button", name="修改原话", exact=False).click()
+            await test.page.get_by_role("button", name="Edit what I said", exact=False).click()
             assert await test.draft.input_value() == damaged
             assert await surface.read() == case.initial
             await test.page.keyboard.insert_text("report 11.txt")
@@ -727,7 +727,7 @@ async def _choose_notepad_draft(desktop, transport, choice):
         choose = test.page.get_by_role("button", name="改为记事本 · 仅修改草稿")
         await choose.wait_for(timeout=3000)
         if choice == "manual":
-            await test.page.get_by_role("button", name="修改原话", exact=False).click()
+            await test.page.get_by_role("button", name="Edit what I said", exact=False).click()
             assert await test.draft.input_value() == request
             assert await test.draft.evaluate("e => e.value.slice(e.selectionStart, e.selectionEnd)") == "📔计时本"
             await test.page.keyboard.insert_text("记事本")
@@ -750,7 +750,7 @@ async def _choose_notepad_draft(desktop, transport, choice):
         await test.review.wait_for(timeout=4500)
         assert test.engine.session.source == "voice" and test.engine.session.id != prior.id
         assert await test.review.input_value() == "明天开会。"
-        await test.page.get_by_role("button", name="去句点").click()
+        await test.page.get_by_role("button", name="Remove period").click()
         assert not await test.page.evaluate("rig.actions.length")
         await test.approve.click()
         await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length === 2")
@@ -786,7 +786,7 @@ async def _decline_replacement(desktop, reason):
         await test.speech.finish("把记事本当前文档的所有文字替换成周五见。")
         await test.review.fill("周五  上午")
         await test.approve.click()
-        await test.page.get_by_text("确认替换记事本全文", exact=True).wait_for()
+        await test.page.get_by_text("Confirm replacing all text in Notepad", exact=True).wait_for()
         assert '"周五  上午"' in await test.page.locator(".confirm-reason").first.inner_text()
         pending = test.engine._confirm_id
         assert pending and not test.engine.resolve_confirmation(True, pending, voice_text="late")
@@ -877,7 +877,7 @@ def test_hud_early_speech_edit_pins_session_and_preserves_every_other_character(
             request = "把📔草稿本当前文档的所有文字替换成周五见。"
             result = await asyncio.wait_for(test.engine.run_task(request, source="voice"), 5)
             assert result["stop_reason"] == "dictation_ambiguous"
-            retry = test.page.get_by_role("button", name="修改原话", exact=False)
+            retry = test.page.get_by_role("button", name="Edit what I said", exact=False)
             await retry.wait_for(timeout=4000)
             await test.page.evaluate("""() => {
                 const event = {type: "error", session_id: "old-task",

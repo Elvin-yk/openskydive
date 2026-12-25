@@ -1,6 +1,7 @@
 "use strict";
 
 const path = require("node:path");
+const os = require("node:os");
 const fs = require("node:fs");
 const http = require("node:http");
 const zlib = require("node:zlib");
@@ -8,15 +9,18 @@ const { spawn, execFile, execFileSync } = require("node:child_process");
 const {
   app,
   BrowserWindow,
+  desktopCapturer,
   dialog,
   Menu,
   Tray,
   globalShortcut,
   ipcMain,
   nativeImage,
+  nativeTheme,
   screen,
   session,
   shell,
+  systemPreferences,
 } = require("electron");
 
 // A named launcher or an explicitly selected profile owns its environment.
@@ -56,7 +60,8 @@ const DAEMON_HOST = process.env.OPENSKYDIVE_DAEMON_HOST || "127.0.0.1";
 const DAEMON_PORT = Number(process.env.OPENSKYDIVE_DAEMON_PORT || 9998);
 const DAEMON_HTTP = `http://${DAEMON_HOST}:${DAEMON_PORT}`;
 const DAEMON_WS = `ws://${DAEMON_HOST}:${DAEMON_PORT}/ws`;
-const RUN_MODE = (process.env.OPENSKYDIVE_MODE || "real").toLowerCase();
+// Finder and Explorer launches have no environment. The flag selects the scripted virtual desktop.
+const RUN_MODE = process.argv?.includes("--demo") ? "demo" : (process.env.OPENSKYDIVE_MODE || "real").toLowerCase();
 const VISION_ONLY = RUN_MODE !== "demo" && process.env.OPENSKYDIVE_VISION_ONLY === "1";
 const GATEWAY_URL = RUN_MODE === "demo" ? "" : process.env.OPENSKYDIVE_GATEWAY_URL || "";
 const GATEWAY_TOKEN = process.env.OPENSKYDIVE_GATEWAY_TOKEN || "";
@@ -71,6 +76,19 @@ const ORB_COLLAPSED_SIZE = 92;
 
 let hudWin = null;
 let settingsWin = null;
+let welcomeWin = null;
+
+// Pages send a service name. They can never choose the address that opens.
+const KEY_PAGES = {
+  openai: "https://platform.openai.com/api-keys",
+  anthropic: "https://platform.claude.com/keys/api-keys",
+  gemini: "https://aistudio.google.com/api-keys",
+  openrouter: "https://openrouter.ai/settings/keys",
+  deepseek: "https://platform.deepseek.com/api_keys",
+  qwen: "https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key",
+  "qwen-intl": "https://modelstudio.console.alibabacloud.com/ap-southeast-1/settings/api-key",
+  ollama: "https://ollama.com/download",
+};
 let overlayWin = null;
 let overlayHideTimer = null;
 let overlayHasSnapshot = false;
@@ -83,6 +101,42 @@ let orbAnchor = null; // { right, bottom } in screen DIP coordinates
 let keyboardTarget = null;
 let reviewTarget = null;
 let focusPending = false;
+
+// ------------------------------------------------------------------ Interface language
+// English text in the code is the key. Every file in locales/ translates it.
+const LOCALES = path.join(__dirname, "..", "locales");
+let language = "en";
+let messages = {};
+
+function languageFile() {
+  return path.join(app.getPath("userData"), "language");
+}
+
+function languages() {
+  return ["en", ...fs.readdirSync(LOCALES).filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -5))];
+}
+
+function languageChoice() {
+  try {
+    const saved = fs.readFileSync(languageFile(), "utf8").trim();
+    return languages().includes(saved) ? saved : "";
+  } catch {
+    return "";
+  }
+}
+
+// The first system language with a translation wins. Regional variants share one.
+function loadLanguage() {
+  const known = languages();
+  const base = (tag) => tag.toLowerCase().split(/[-_]/)[0];
+  language = languageChoice() || app.getPreferredSystemLanguages()
+    .map((tag) => known.find((id) => base(id) === base(tag))).find(Boolean) || "en";
+  messages = language === "en" ? {} : JSON.parse(fs.readFileSync(path.join(LOCALES, `${language}.json`), "utf8"));
+}
+
+function t(text) {
+  return messages[text] ?? text;
+}
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -115,7 +169,7 @@ function pngChunk(type, data) {
   return Buffer.concat([len, typeBuf, data, crc]);
 }
 
-function createOrbIcon(size = 32) {
+function createOrbIcon(size = 32, scaleFactor = 1) {
   const raw = Buffer.alloc((size * 4 + 1) * size);
   const cx = (size - 1) / 2;
   const cy = (size - 1) / 2;
@@ -137,28 +191,19 @@ function createOrbIcon(size = 32) {
         continue;
       }
       const aa = Math.max(0, Math.min(1, radius + 0.6 - dist));
-      const t = Math.max(0, Math.min(1, (x + y) / (2 * size)));
-      // Deep sky cyan -> vivid indigo orb gradient with specular highlight.
-      let r = Math.round(14 + (99 - 14) * t);
-      let g = Math.round(165 + (102 - 165) * t);
-      let b = Math.round(233 + (241 - 233) * t);
-
-      // Soft inner specular glow (top-left).
-      const hx = x - (cx - radius * 0.34);
-      const hy = y - (cy - radius * 0.34);
-      const hDist = Math.sqrt(hx * hx + hy * hy);
-      const glow = Math.max(0, 1 - hDist / (radius * 0.68));
-      const glowSq = glow * glow;
-      r = Math.min(255, Math.round(r + (255 - r) * glowSq * 0.72));
-      g = Math.min(255, Math.round(g + (255 - g) * glowSq * 0.72));
-      b = Math.min(255, Math.round(b + (255 - b) * glowSq * 0.72));
-
+      // Sky, curved horizon and first light, matching desktop/src/shared/orb.css.
+      const down = 0.5 + dy / (2 * radius);
+      const across = dx / (2 * radius);
+      const edge = (Math.hypot(across / 0.95, (down - 1.215) / 0.575) - 1) * 0.575; // Below zero is ground.
+      const stop = (from, to, at) => from.map((c, i) => c + (to[i] - c) * Math.max(0, Math.min(1, at)));
+      let color = down < 0.34 ? stop([23, 70, 209], [61, 147, 255], down / 0.34)
+        : stop([61, 147, 255], [196, 234, 255], (down - 0.34) / 0.32);
+      color = stop(color, [255, 180, 134], 0.9 * (1 - edge / 0.13));
+      const ground = stop([61, 147, 255], [18, 52, 156], -edge / 0.3);
+      color = stop(color, ground, 0.5 - edge * 2 * radius);
       // Subtle bright ring edge.
-      if (dist > radius - 1.4 && dist <= radius + 0.2) {
-        r = Math.min(255, Math.round(r * 0.7 + 186 * 0.3));
-        g = Math.min(255, Math.round(g * 0.7 + 230 * 0.3));
-        b = Math.min(255, Math.round(b * 0.7 + 253 * 0.3));
-      }
+      if (dist > radius - 1.4 && dist <= radius + 0.2) color = stop(color, [255, 255, 255], 0.24);
+      const [r, g, b] = color.map(Math.round);
 
       raw[px] = r;
       raw[px + 1] = g;
@@ -183,7 +228,7 @@ function createOrbIcon(size = 32) {
     pngChunk("IDAT", zlib.deflateSync(raw)),
     pngChunk("IEND", Buffer.alloc(0)),
   ]);
-  return nativeImage.createFromBuffer(png);
+  return nativeImage.createFromBuffer(png, { scaleFactor });
 }
 
 // ------------------------------------------------------------------ Static UI Server
@@ -271,10 +316,14 @@ function resolvePythonExecutable() {
   if (process.env.OPENSKYDIVE_PYTHON && fs.existsSync(process.env.OPENSKYDIVE_PYTHON)) {
     return process.env.OPENSKYDIVE_PYTHON;
   }
-  if (app.isPackaged && process.platform === "win32") {
-    const bundled = path.join(process.resourcesPath, "python", "python.exe");
+  if (app.isPackaged && ["win32", "darwin"].includes(process.platform)) {
+    const bundled = process.platform === "win32"
+      ? path.join(process.resourcesPath, "python", "python.exe")
+      : path.join(process.resourcesPath, "python", "bin", "python3");
     if (!fs.existsSync(bundled)) {
-      throw new Error("Bundled Python is missing. Extract the complete OpenSkydive archive again.");
+      throw new Error(process.platform === "win32"
+        ? "Bundled Python is missing. Extract the complete OpenSkydive archive again."
+        : "Bundled Python is missing. Install OpenSkydive again from the disk image.");
     }
     return bundled;
   }
@@ -326,13 +375,13 @@ async function ensureDaemonRunning() {
     throw new Error("Unknown OPENSKYDIVE_MODE. Choose demo, virtual, browser or real.");
   }
   const health = await checkDaemonHealth();
-  if (health === "incompatible") throw new Error("客户端已在另一种模式运行。请先退出旧客户端，或改用其他 OPENSKYDIVE_DAEMON_PORT。");
+  if (health === "incompatible") throw new Error(t("OpenSkydive is already running in another mode. Quit the old client first, or set a different OPENSKYDIVE_DAEMON_PORT."));
   if (health === true) return;
   if (!AUTO_SPAWN) {
-    throw new Error("未连接到指定的本地服务。请检查运行模式和端口。");
+    throw new Error(t("Not connected to the specified local service. Check the run mode and port."));
   }
   if (RUN_MODE === "browser") {
-    throw new Error("请先启动带有 --browser 参数的客户端服务。");
+    throw new Error(t("Start the local service with the --browser option first."));
   }
   const repoRoot = path.resolve(__dirname, "..", "..");
   const py = resolvePythonExecutable();
@@ -366,6 +415,16 @@ async function ensureDaemonRunning() {
   }
 
   const childEnv = { ...process.env, PYTHONUTF8: "1", OPENSKYDIVE_SHELL_PID: String(process.pid) };
+  if (app.isPackaged && process.platform === "darwin" && !process.env.OPENSKYDIVE_PYTHON) {
+    // Keep the runtime isolated, and never write caches into the signed bundle.
+    delete childEnv.PYTHONPATH;
+    delete childEnv.PYTHONHOME;
+    childEnv.PYTHONNOUSERSITE = childEnv.PYTHONDONTWRITEBYTECODE = "1";
+  }
+  if (app.isPackaged && process.platform === "darwin") {
+    // Finder launches have a minimal PATH. The bundled pointer tool must win over other copies.
+    childEnv.PATH = [path.join(process.resourcesPath, "bin"), process.env.PATH].filter(Boolean).join(path.delimiter);
+  }
   if (RUN_MODE === "demo") {
     delete childEnv.OPENSKYDIVE_GATEWAY_URL;
     delete childEnv.OPENSKYDIVE_GATEWAY_TOKEN;
@@ -401,12 +460,13 @@ async function ensureDaemonRunning() {
     }
   });
 
-  const attempts = 75;
+  // The first launch after a download also waits for the system to scan the runtime.
+  const attempts = app.isPackaged ? 200 : 75;
   for (let i = 0; i < attempts && !exitedEarly; i += 1) {
     if ((await checkDaemonHealth()) === true) return;
     await new Promise((r) => setTimeout(r, 200));
   }
-  throw new Error("无法启动本地服务。请检查 Python 环境、端口和运行模式。");
+  throw new Error(t("Couldn't start the local service. Check the Python environment, port and run mode."));
 }
 
 function hardenWebContents(win, allowedOrigin) {
@@ -670,6 +730,127 @@ function createHudWindow(baseUrl) {
   });
 }
 
+// ------------------------------------------------------------------ First-run Window
+function windowBackground() {
+  return nativeTheme?.shouldUseDarkColors ? "#17191d" : "#ffffff";
+}
+
+const dataHome = () => process.env.OPENSKYDIVE_HOME || path.join(os.homedir(), ".openskydive");
+
+function openLog() {
+  const file = path.join(dataHome(), "logs", "openskydive.log");
+  if (fs.existsSync(file)) void shell.openPath(file);
+  else void shell.openPath(dataHome());
+}
+
+function welcomeMarker() {
+  return path.join(app.getPath("userData"), "welcome-complete");
+}
+
+// Decide before the daemon starts. Existing profiles and explicit launchers keep their setup.
+function needsWelcome() {
+  if (RUN_MODE !== "real" || GATEWAY_URL || EMBEDDED_PROVIDER) return false;
+  return !fs.existsSync(path.join(dataHome(), "config.json")) && !fs.existsSync(welcomeMarker());
+}
+
+function openWelcomeWindow(step = "") {
+  if (!uiBaseUrl) return;
+  if (welcomeWin && !welcomeWin.isDestroyed()) {
+    welcomeWin.show();
+    welcomeWin.focus();
+    return;
+  }
+  const wa = screen.getPrimaryDisplay().workArea;
+  welcomeWin = new BrowserWindow({
+    title: t("Welcome to OpenSkydive"),
+    icon: createOrbIcon(64),
+    width: Math.min(720, wa.width - 32),
+    height: Math.min(680, wa.height - 32),
+    minWidth: 520,
+    minHeight: 480,
+    center: true,
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : {}),
+    autoHideMenuBar: true,
+    fullscreenable: false,
+    show: false,
+    backgroundColor: windowBackground(),
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  welcomeWin.removeMenu();
+  hardenWebContents(welcomeWin, uiBaseUrl);
+  // This page accepts credentials, so it follows the settings window's capture rule.
+  if (RUN_MODE === "real" && !SHARE_SETTINGS) {
+    try {
+      welcomeWin.setContentProtection(true);
+    } catch (_) {
+      // ignore
+    }
+  }
+  welcomeWin.once("ready-to-show", () => {
+    if (welcomeWin && !welcomeWin.isDestroyed()) {
+      welcomeWin.show();
+      welcomeWin.focus();
+    }
+  });
+  welcomeWin.on("closed", () => { welcomeWin = null; });
+  welcomeWin.loadURL(`${uiBaseUrl}/welcome.html${step ? `#${step}` : ""}`);
+}
+
+function desktopAccess() {
+  const base = { platform: process.platform, packaged: app.isPackaged };
+  if (process.platform !== "darwin") return { ...base, permissions: null };
+  const state = (granted) => (granted ? "granted" : "missing");
+  return {
+    ...base,
+    permissions: {
+      screen: state(systemPreferences.getMediaAccessStatus("screen") === "granted"),
+      accessibility: state(systemPreferences.isTrustedAccessibilityClient(false)),
+      microphone: state(systemPreferences.getMediaAccessStatus("microphone") === "granted"),
+    },
+  };
+}
+
+// Runs only after a click in the first-run window. macOS decides and stores every grant.
+async function requestDesktopAccess(kind) {
+  if (process.platform !== "darwin") return;
+  const pane = { screen: "ScreenCapture", accessibility: "Accessibility", microphone: "Microphone" }[kind];
+  if (!pane) return;
+  if (kind === "microphone" && systemPreferences.getMediaAccessStatus("microphone") === "not-determined") {
+    await systemPreferences.askForMediaAccess("microphone");
+    return;
+  }
+  if (kind === "accessibility") {
+    systemPreferences.isTrustedAccessibilityClient(true);
+  } else if (kind === "screen") {
+    // Lists the app in System Settings. A zero thumbnail size returns no pixels.
+    await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 0, height: 0 } }).catch(() => []);
+  }
+  await shell.openExternal(`x-apple.systempreferences:com.apple.preference.security?Privacy_${pane}`);
+}
+
+async function restartApp(demo) {
+  const args = (process.argv || []).slice(1).filter((arg) => arg !== "--demo");
+  if (demo) args.push("--demo");
+  else if (RUN_MODE === "demo") delete process.env.OPENSKYDIVE_MODE;
+  // The next instance must not find this daemon in another mode on the same port.
+  const child = daemonProc;
+  if (child) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 5000);
+      child.once("exit", () => { clearTimeout(timer); resolve(); });
+      child.kill();
+    });
+  }
+  isQuitting = true;
+  app.relaunch({ args });
+  app.quit();
+}
+
 // ------------------------------------------------------------------ Standalone Settings Window
 function openSettingsWindow() {
   if (!uiBaseUrl) return;
@@ -688,7 +869,7 @@ function openSettingsWindow() {
   const y = Math.round(wa.y + Math.max(24, (wa.height - height) / 2));
 
   settingsWin = new BrowserWindow({
-    title: "OpenSkydive 设置",
+    title: t("OpenSkydive Settings"),
     icon: createOrbIcon(64),
     x,
     y,
@@ -696,12 +877,12 @@ function openSettingsWindow() {
     height,
     minWidth: 540,
     minHeight: 500,
-    frame: false,
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" } : { frame: false }),
     autoHideMenuBar: true,
     transparent: false,
     resizable: true,
     show: false,
-    backgroundColor: "#0b0f19",
+    backgroundColor: windowBackground(),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -815,15 +996,15 @@ function buildTrayMenu() {
   const pinned = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isAlwaysOnTop());
   return Menu.buildFromTemplate([
     {
-      label: "展开文字输入  (Ctrl+Shift+Space)",
+      label: t("Type an instruction  (Ctrl/Cmd+Shift+Space)"),
       click: () => showAndFocusInput(),
     },
     {
-      label: "语音输入  (Ctrl+Shift+V)",
+      label: t("Voice input  (Ctrl/Cmd+Shift+V)"),
       click: () => triggerVoiceInput(),
     },
     {
-      label: "紧急停止任务  (Ctrl+Shift+X)",
+      label: t("Stop the task now  (Ctrl/Cmd+Shift+X)"),
       click: () => {
         if (hudWin && !hudWin.isDestroyed()) {
           hudWin.webContents.send("hud:emergency-stop", { reason: "tray" });
@@ -832,14 +1013,14 @@ function buildTrayMenu() {
     },
     { type: "separator" },
     {
-      label: "将悬浮球移回主屏右下角",
+      label: t("Move the orb back to the bottom right"),
       click: () => {
         resetHudPosition();
         showAndFocusInput();
       },
     },
     {
-      label: visible ? "隐藏悬浮球" : "显示悬浮球",
+      label: visible ? t("Hide the orb") : t("Show the orb"),
       click: () => {
         if (!hudWin || hudWin.isDestroyed()) {
           if (uiBaseUrl) createHudWindow(uiBaseUrl);
@@ -853,7 +1034,7 @@ function buildTrayMenu() {
       },
     },
     {
-      label: "置顶悬浮球",
+      label: t("Keep the orb on top"),
       type: "checkbox",
       checked: pinned,
       click: () => {
@@ -865,16 +1046,23 @@ function buildTrayMenu() {
     },
     { type: "separator" },
     {
-      label: "设置...",
+      label: t("Settings…"),
       click: () => openSettingsWindow(),
     },
+    ...(RUN_MODE === "demo"
+      ? [{ label: t("Leave the demo and use the real desktop"), click: () => restartApp(false) }]
+      : [{ label: t("Setup guide…"), click: () => openWelcomeWindow() }]),
     {
-      label: "Web 调试台",
+      label: t("Web console"),
       click: () => shell.openExternal(DAEMON_HTTP),
+    },
+    {
+      label: t("Open the log"),
+      click: openLog,
     },
     { type: "separator" },
     {
-      label: "退出 OpenSkydive",
+      label: t("Quit OpenSkydive"),
       click: () => {
         isQuitting = true;
         app.quit();
@@ -885,8 +1073,9 @@ function buildTrayMenu() {
 
 function createSystemTray() {
   if (tray) return;
-  tray = new Tray(createOrbIcon(32));
-  tray.setToolTip("OpenSkydive — 点击展开输入，右键打开菜单");
+  // macOS menu bar items are 18 points tall.
+  tray = new Tray(process.platform === "darwin" ? createOrbIcon(36, 2) : createOrbIcon(32));
+  tray.setToolTip(t("OpenSkydive · Click to type · Right-click for the menu"));
   tray.on("click", () => {
     showAndFocusInput();
   });
@@ -933,6 +1122,19 @@ function setupIpc() {
     alwaysOnTop: hudWin && !hudWin.isDestroyed() ? hudWin.isAlwaysOnTop() : true,
   }));
 
+  ipcMain.on("skydive:language", (event) => {
+    event.returnValue = { language, choice: languageChoice() };
+  });
+
+  const fromSettings = (event) => Boolean(settingsWin && !settingsWin.isDestroyed() && event.sender === settingsWin.webContents);
+  // Reports whether the next launch will look different. A running task keeps its windows.
+  ipcMain.handle("settings:language", (event, value) => {
+    if (!fromSettings(event) || (value !== "" && !languages().includes(value))) return false;
+    fs.writeFileSync(languageFile(), `${value}\n`);
+    return true;
+  });
+  ipcMain.on("settings:relaunch", (event) => { if (fromSettings(event)) void restartApp(RUN_MODE === "demo"); });
+
   ipcMain.on("hud:set-layout", (_event, layout) => {
     if (!hudWin || hudWin.isDestroyed()) return;
     const width = Math.max(ORB_COLLAPSED_SIZE, Math.min(540, Math.round(Number(layout?.width || ORB_COLLAPSED_SIZE))));
@@ -965,7 +1167,7 @@ function setupIpc() {
     const st = state || {};
     const template = [
       {
-        label: st.expanded ? "收起输入框" : "展开文字输入  (Ctrl+Shift+Space)",
+        label: st.expanded ? t("Close the input box") : t("Type an instruction  (Ctrl/Cmd+Shift+Space)"),
         click: () => {
           if (hudWin && !hudWin.isDestroyed()) {
             hudWin.focus();
@@ -974,7 +1176,7 @@ function setupIpc() {
         },
       },
       {
-        label: st.micOn ? "停止录音并识别  (Ctrl+Shift+V)" : "语音输入  (Ctrl+Shift+V)",
+        label: st.micOn ? t("Stop recording and transcribe  (Ctrl/Cmd+Shift+V)") : t("Voice input  (Ctrl/Cmd+Shift+V)"),
         click: () => triggerVoiceInput(),
       },
     ];
@@ -983,7 +1185,7 @@ function setupIpc() {
       template.push({ type: "separator" });
       if (st.paused) {
         template.push({
-          label: "▶ 继续执行任务",
+          label: t("▶ Resume the task"),
           click: () => {
             if (hudWin && !hudWin.isDestroyed()) {
               hudWin.webContents.send("hud:toggle-pause-resume");
@@ -992,7 +1194,7 @@ function setupIpc() {
         });
       }
       template.push({
-        label: "■ 紧急停止任务  (Ctrl+Shift+X)",
+        label: t("■ Stop the task now  (Ctrl/Cmd+Shift+X)"),
         click: () => {
           if (hudWin && !hudWin.isDestroyed()) {
             hudWin.webContents.send("hud:emergency-stop", { reason: "context_menu" });
@@ -1004,11 +1206,11 @@ function setupIpc() {
     template.push(
       { type: "separator" },
       {
-        label: "设置...",
+        label: t("Settings…"),
         click: () => openSettingsWindow(),
       },
       {
-        label: "置顶悬浮球",
+        label: t("Keep the orb on top"),
         type: "checkbox",
         checked: Boolean(hudWin.isAlwaysOnTop()),
         click: () => {
@@ -1019,7 +1221,7 @@ function setupIpc() {
         },
       },
       {
-        label: "录制轨迹数据 (IR)",
+        label: t("Record trajectory data (IR)"),
         type: "checkbox",
         checked: Boolean(st.recording),
         click: () => {
@@ -1029,14 +1231,14 @@ function setupIpc() {
         },
       },
       {
-        label: "隐藏悬浮球到托盘",
+        label: t("Hide the orb to the tray"),
         click: () => {
           if (hudWin && !hudWin.isDestroyed()) hudWin.hide();
         },
       },
       { type: "separator" },
       {
-        label: "退出 OpenSkydive",
+        label: t("Quit OpenSkydive"),
         click: () => {
           isQuitting = true;
           app.quit();
@@ -1050,6 +1252,29 @@ function setupIpc() {
 
   ipcMain.on("settings:open", () => {
     openSettingsWindow();
+  });
+
+  const fromWelcome = (event) => Boolean(welcomeWin && !welcomeWin.isDestroyed() && event.sender === welcomeWin.webContents);
+  ipcMain.on("skydive:open-key-page", (event, service) => {
+    if ((fromWelcome(event) || fromSettings(event)) && Object.hasOwn(KEY_PAGES, service)) void shell.openExternal(KEY_PAGES[service]);
+  });
+  ipcMain.on("skydive:open-log", (event) => { if (fromWelcome(event) || fromSettings(event)) openLog(); });
+  ipcMain.on("welcome:open", () => openWelcomeWindow("model"));
+  ipcMain.handle("welcome:access", () => desktopAccess());
+  ipcMain.handle("welcome:request-access", async (event, kind) => {
+    if (fromWelcome(event)) await requestDesktopAccess(kind);
+  });
+  ipcMain.on("welcome:start-demo", (event) => { if (fromWelcome(event)) void restartApp(true); });
+  ipcMain.on("welcome:relaunch", (event) => { if (fromWelcome(event)) void restartApp(false); });
+  ipcMain.on("welcome:finish", (event, openInput) => {
+    if (!fromWelcome(event)) return;
+    try {
+      fs.writeFileSync(welcomeMarker(), "1\n");
+    } catch (error) {
+      console.error(`[openskydive] could not record the first run: ${error.message}`);
+    }
+    welcomeWin.close();
+    if (openInput === true) showAndFocusInput();
   });
 
   ipcMain.on("settings:close", () => {
@@ -1079,7 +1304,9 @@ function setupIpc() {
     focusPending = true;
     try {
       // Keep the settings draft, without making it the first observation.
-      if (settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible()) settingsWin.hide();
+      for (const page of [settingsWin, welcomeWin]) {
+        if (page && !page.isDestroyed() && page.isVisible()) page.hide();
+      }
       const releaseHud = async () => {
         if (!win.isFocused()) return;
         win.blur();
@@ -1189,7 +1416,10 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
-    Menu.setApplicationMenu(null);
+    // macOS routes copy, paste and quit through the application menu.
+    Menu.setApplicationMenu(process.platform === "darwin"
+      ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }])
+      : null);
     // Allow microphone access seamlessly for voice input.
     session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
       if (permission === "media" || permission === "audioCapture") {
@@ -1199,7 +1429,9 @@ if (!gotLock) {
       callback(false);
     });
 
+    loadLanguage();
     setupIpc();
+    const firstRun = needsWelcome();
     const baseUrl = await startDistStaticServer();
     console.log(`[openskydive] UI server ready at ${baseUrl}`);
     try {
@@ -1213,6 +1445,7 @@ if (!gotLock) {
     createHudWindow(baseUrl);
     createSystemTray();
     registerShortcuts();
+    if (firstRun) openWelcomeWindow();
 
     app.on("activate", () => {
       showAndFocusInput();

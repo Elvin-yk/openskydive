@@ -217,21 +217,21 @@ test("local shortcuts, planner selection, returned proposals and client refusals
   emit("tier", { tier: "L2" });
   emit("observation", { planner: "flash", path_start: true });
   emit("observation", { planner: "flash", path_start: false });
-  assert.deepEqual(timeline, ["本轮选用 L0 本地快捷指令", "本轮选用 DeepSeek Flash"]);
+  assert.deepEqual(timeline, ["Using L0 local shortcuts for this turn", "Using DeepSeek Flash for this turn"]);
   emit("model_proposal", { planner: "flash", kind: "click", label: "private label" });
-  assert.match(timeline.at(-1), /Flash 已返回 click.*核验/);
+  assert.match(timeline.at(-1), /Flash returned click.*Checked/);
   const first = timeline.at(-1);
   emit("user_message", { confirm: "approve" });
   assert.equal(plannerSummary(status.planner, status.first_proposal), first);
-  for (const [cause, expected] of [["disabled", "禁用"], ["ambiguous", "重叠"], ["partial", "完整"],
-                                   ["mismatch", "位置不一致"], ["distance", "太远"], ["unresolved", "原目标"]]) {
+  for (const [cause, expected] of [["disabled", "disabled"], ["ambiguous", "overlap"], ["partial", "all of the window"],
+                                   ["mismatch", "match the suggested"], ["distance", "too far"], ["unresolved", "original target"]]) {
     emit("error", { code: "control_conflict", cause });
     assert.ok(timeline.at(-1).includes(expected), cause);
   }
   emit("error", { code: "control_changed", cause: "foreground_changed" });
-  assert.match(timeline.at(-1), /前台窗口已切换/);
+  assert.match(timeline.at(-1), /front window changed/);
   emit("error", { code: "control_changed", cause: "pixels_changed" });
-  assert.match(timeline.at(-1), /画面变了/);
+  assert.match(timeline.at(-1), /target area changed/);
   assert.equal(timeline.join("").includes("private label"), false);
   assert.equal(plannerSummary(status.planner, status.first_proposal), first);
   emit("user_message", {});
@@ -305,8 +305,8 @@ test("HUD explains a discarded locator suggestion and how to uncover a hidden ta
   });
   client.handleMessage({ type: "event", event: { type: "grounding_rejected", data: { reason: "distance" } } });
   client.handleMessage({ type: "event", event: { type: "error", data: { code: "client_obscured" } } });
-  assert.match(timeline[0], /Holo.*原位置/);
-  assert.match(timeline[1], /未执行.*移开悬浮球/);
+  assert.match(timeline[0], /Holo.*original position/);
+  assert.match(timeline[1], /nothing ran.*Move the orb/);
 });
 
 test("an edited transcript addresses one review without becoming guidance or a task", () => {
@@ -341,13 +341,13 @@ test("HUD confirmation alternatives address one request and never authorize an i
     assert.equal(messages.length, 0);
   }
   client.handleMessage({ type: "event", event: { type: "reobserve", data: { reason: "control_retry" } } });
-  assert.match(timeline[0], /重新查看/);
+  assert.match(timeline[0], /Looking at the current window again/);
   for (const data of [{}, { control_hint_count: 0 }, { control_hint_count: 17 }]) {
     client.handleMessage({ type: "event", event: { type: "observation", data } });
   }
   assert.equal(timeline.length, 3);
-  assert.match(timeline[1], /没有可共享/);
-  assert.match(timeline[2], /17 条控件摘要/);
+  assert.match(timeline[1], /No control summaries/);
+  assert.match(timeline[2], /17 control summaries/);
 });
 
 test("unverified results remain explicit in HUD and narration", () => {
@@ -357,10 +357,10 @@ test("unverified results remain explicit in HUD and narration", () => {
   });
   const finish = data => client.handleMessage({ type: "event", event: { type: "done", data } });
   finish({ verification: "unknown", text: "Sent" });
-  finish({ verification: "unknown", reason: "preview_only", text: "请核对标注" });
+  finish({ verification: "unknown", reason: "preview_only", text: "Check the mark" });
   finish({ verification: "unknown", reason: "entry_checked", text_verification: "matched" });
   finish({ verification: "unknown", reason: "entry_checked", text_verification: "unknown", text: "Sent" });
-  finish({ verification: "unknown", reason: "notepad_edited", text_verification: "matched", text: "已重复一次并核对正文。" });
+  finish({ verification: "unknown", reason: "notepad_edited", text_verification: "matched", text: "Repeated once and checked." });
   finish({ verification: "unknown", reason: "notepad_edited", text_verification: "unknown", text: "Sent" });
   finish({ verification: "unknown", reason: "click_dispatched" });
   for (const effect of ["changed", "unchanged", "selected", "toggled"]) finish({ reason: "click_dispatched", effect });
@@ -368,12 +368,12 @@ test("unverified results remain explicit in HUD and narration", () => {
     finish({ verification: "unknown", reason, control_verification: "matched" });
     finish({ verification: "unknown", reason, control_verification: "unknown", text: "Unverified" });
   }
-  assert.deepEqual(timeline, ["结果待核对 · Sent", "请核对标注", "已核对输入文字，请确认目标文档或表单。", "结果待核对 · Sent",
-    "已重复一次并核对正文。", "结果待核对 · Sent",
-    "已发送一次点击，实际效果待核对。", "点击后画面有变化，请核对实际效果。", "已点击一次，未检测到画面变化，请核对。",
-    "已点击一次，已核对目标处于选中状态。", "已点击一次，已核对开关状态发生变化。",
-    "已操作一次，核对后目标状态符合要求。", "结果待核对 · Unverified",
-    "目标已处于要求的状态，没有点击。", "结果待核对 · Unverified"]);
+  assert.deepEqual(timeline, ["Result needs checking · Sent", "Check the mark", "The typed text was verified. Check that it's in the right document or form.", "Result needs checking · Sent",
+    "Repeated once and checked.", "Result needs checking · Sent",
+    "Sent one click. The actual result still needs checking.", "The screen changed after the click. Check the actual result.", "Clicked once, but no screen change was detected. Please check.",
+    "Clicked once. The target is now selected.", "Clicked once. The toggle change was verified.",
+    "Done in one action, and the target is now in the requested state.", "Result needs checking · Unverified",
+    "The target was already in that state, so nothing was clicked.", "Result needs checking · Unverified"]);
   assert.deepEqual(speech, timeline);
 });
 
@@ -387,11 +387,11 @@ test("a refusal ends with a safety notice without replaying model text or announ
     client.handleMessage({ type: "event", event: { type: "stopped", data: { reason, text: "private" } } });
   }
   assert.deepEqual(timeline.map(item => item.kind), Array(4).fill("safety"));
-  assert.match(timeline[0].text, /拒绝.*停止/);
-  assert.match(timeline[1].text, /拦截.*停止/);
-  assert.match(timeline[2].text, /取消.*听写/);
-  assert.match(timeline[3].text, /取消.*编辑/);
-  assert.doesNotMatch(JSON.stringify(timeline), /private|完成|撤销/);
+  assert.match(timeline[0].text, /denied.*stopped/);
+  assert.match(timeline[1].text, /blocked.*stopped/);
+  assert.match(timeline[2].text, /Dictation canceled/);
+  assert.match(timeline[3].text, /Edit canceled/);
+  assert.doesNotMatch(JSON.stringify(timeline), /private|complete|undo/i);
   assert.deepEqual(speech, []);
 });
 
@@ -403,13 +403,13 @@ test("denied actions and edit limits never imply an input or echo a proposal", (
   client.handleMessage({ type: "event", event: { type: "action", data: {
     denied: true, action: { type: "key" }, ok: false, describe: "private proposal", detail: "private",
   } } });
-  assert.match(timeline[0].text, /拒绝.*未执行/);
+  assert.match(timeline[0].text, /denied.*nothing ran/);
   assert.equal(timeline[0].ok, false);
   assert.doesNotMatch(JSON.stringify(timeline), /private/);
   client.handleMessage({ type: "event", event: { type: "error", data: {
     code: "document_preparation", cause: "step_budget",
   } } });
-  assert.match(timeline.at(-1).text, /至少需要两步.*尚未移动光标/);
+  assert.match(timeline.at(-1).text, /at least two steps.*cursor hasn't moved/);
 });
 
 test("the Notepad draft quick-rewrite flag is removed from error notices", () => {
@@ -436,7 +436,7 @@ test("only a pre-click target handoff can offer the current spoken command for e
         ["control_state_missing", "control_state_target", "step_abstained"].includes(code);
       assert.equal(timeline.at(-1).retrySession, canEdit ? "current" : undefined);
       assert.deepEqual(timeline.at(-1).retryRange, canEdit ? [7, 15] : undefined);
-      assert.equal(timeline.at(-1).text.includes("连字符"), canEdit);
+      assert.equal(timeline.at(-1).text.includes("hyphens"), canEdit);
     }
   }
   for (const span of [undefined, null, 5, "1,3", [3], [1, 2, 3], [1, 1], [2, 1], [-1, 8], [1, 2.5], ["1", 2]]) {
@@ -477,15 +477,15 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     client.handleMessage({ type: "event", event: { type: "error", data: { code } } });
     assert.equal(timeline.at(-1).code, code);
   }
-  assert.match(timeline[0].text, /新指令/);
-  assert.match(timeline[1].text, /避免重复/);
-  assert.match(timeline[2].text, /修改原话/);
-  assert.match(timeline[3].text, /本地组合操作/);
-  assert.match(timeline[4].text, /补全/);
-  assert.match(timeline[5].text, /未读写剪贴板/);
-  assert.match(timeline[6].text, /完整名称/);
+  assert.match(timeline[0].text, /new instruction/);
+  assert.match(timeline[1].text, /before repeating/);
+  assert.match(timeline[2].text, /Edit what you said/);
+  assert.match(timeline[3].text, /local combined actions/);
+  assert.match(timeline[4].text, /Add the action/);
+  assert.match(timeline[5].text, /clipboard was not used/);
+  assert.match(timeline[6].text, /full name/);
   for (const [clarification, tip] of [
-    ["state", /目标状态/], ["scope", /一件事/], ["target", /完整名称/], ["click", /当前窗口/],
+    ["state", /What state/], ["scope", /one thing/], ["target", /full name/], ["click", /current window/],
   ]) {
     const data = { code: "step_abstained", clarification, message: "private data" };
     client.handleMessage({ type: "event", event: { type: "error", data } });
@@ -493,21 +493,22 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     assert.doesNotMatch(timeline.at(-1).text, /private data/);
   }
   for (const [code, hint] of [
-    ["input_uncertain", /避免重复操作/], ["native_input_uncertain", /避免重复操作/],
-    ["input_release_failed", /键盘和鼠标状态/],
-    ["held_input_conflict", /拦截后续操作.*完整快捷键/],
-    ["display_unavailable", /主屏幕和缩放/],
-    ["gateway_lost", /网关连接中断.*先检查/],
-    ["rate_limited", /服务繁忙.*稍后再试/],
-    ["guide_repeated", /重复标注.*未操作应用/],
-    ["loop_guard", /重复动作且画面没有变化/],
-    ["no_progress", /连续两次/], ["repeated_click", /拦截重复点击/],
-    ["control_state_target", /未点击/], ["control_state_missing", /未点击/],
-    ["control_state_unknown", /避免重复点击/], ["control_state_mismatch", /状态与要求不符/],
-    ["control_scope", /一次/],
-    ["document_preparation", /取消选中/], ["document_changed", /文档.*选区/],
-    ["entry_target_mismatch", /输入目标/], ["entry_focus_changed", /光标位置/],
-    ["entry_mismatch", /避免重复操作/],
+    ["input_uncertain", /before repeating/], ["native_input_uncertain", /before repeating/],
+    ["input_release_failed", /keyboard and mouse/],
+    ["held_input_conflict", /input was blocked.*complete shortcut/],
+    ["display_unavailable", /main display and scaling/],
+    ["gateway_lost", /gateway connection dropped.*Check/],
+    ["rate_limited", /busy.*try again later/],
+    ["guide_repeated", /repeated marking.*No application/],
+    ["guide_only", /Nothing was clicked.*Settings.*Balanced/], ["read_only_task", /only to look or point/],
+    ["loop_guard", /repeated with no screen change/],
+    ["no_progress", /Two actions in a row/], ["repeated_click", /repeated click was blocked/],
+    ["control_state_target", /nothing was clicked/], ["control_state_missing", /nothing was clicked/],
+    ["control_state_unknown", /before clicking again/], ["control_state_mismatch", /isn't in the requested state/],
+    ["control_scope", /at a time/],
+    ["document_preparation", /clear the selection/], ["document_changed", /document, selection/],
+    ["entry_target_mismatch", /typing target/], ["entry_focus_changed", /cursor position/],
+    ["entry_mismatch", /before repeating/],
   ]) {
     client.handleMessage({ type: "event", event: { type: "error", data: { code, message: "private label" } } });
     assert.match(timeline.at(-1).text, hint);
@@ -515,14 +516,14 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   }
   const changed = { code: "control_changed", cause: "navigation_changed" };
   client.handleMessage({ type: "event", event: { type: "error", data: changed } });
-  assert.match(timeline.at(-1).text, /页面已刷新或跳转.*拦截旧操作/);
-  for (const [code, hint] of [["confirmation_required", /确认或拒绝按钮/], ["confirmation_invalid", /已失效/]]) {
+  assert.match(timeline.at(-1).text, /page reloaded or changed.*old action was blocked/);
+  for (const [code, hint] of [["confirmation_required", /confirm or deny button/], ["confirmation_invalid", /expired/]]) {
     client.handleMessage({ type: "error", code, message: "private detail" });
     assert.match(timeline.at(-1).text, hint);
     assert.doesNotMatch(timeline.at(-1).text, /private detail/);
   }
-  for (const [cause, hint] of [["foreground_unavailable", /前台窗口/], ["pointer_down", /鼠标/],
-                               ["document_changed", /文档已切换/], ["caret_changed", /光标/]]) {
+  for (const [cause, hint] of [["foreground_unavailable", /front window/], ["pointer_down", /mouse/],
+                               ["document_changed", /document changed/], ["caret_changed", /cursor/]]) {
     const data = { code: "dictation_target", cause };
     client.handleMessage({ type: "event", event: { type: "error", data } });
     assert.match(timeline.at(-1).text, hint);
@@ -610,20 +611,20 @@ test("local ASR uses the same unkeyed destination for test, save and reload with
 });
 
 test("Holo status distinguishes readiness, completed lookups and a failed cold start", () => {
-  assert.equal(holoSummary({ state: "ready", completed: 0 }), "已就绪");
-  assert.equal(holoSummary({ state: "ready", completed: 2, points: 1 }), "定位 2 次");
-  assert.equal(holoSummary({ state: "loading", stage: "restarting" }), "重启中");
-  assert.equal(holoSummary({ state: "loading", stage: "processor", recovery_attempted: true }), "重启中");
+  assert.equal(holoSummary({ state: "ready", completed: 0 }), "Ready");
+  assert.equal(holoSummary({ state: "ready", completed: 2, points: 1 }), "Targeted 2 times");
+  assert.equal(holoSummary({ state: "loading", stage: "restarting" }), "Restarting");
+  assert.equal(holoSummary({ state: "loading", stage: "processor", recovery_attempted: true }), "Restarting");
   const diagnostic = holoFailure({
     state: "failed",
     last_failure: { stage: "libraries", reason: "system_memory", os_error: 1455, exit_code: 1, raw: "private" },
   });
-  assert.match(diagnostic, /准备推理环境/);
-  assert.match(diagnostic, /系统错误 1455/);
-  assert.match(diagnostic, /退出码 1/);
-  assert.match(diagnostic, /虚拟内存/);
+  assert.match(diagnostic, /Preparing the inference environment/);
+  assert.match(diagnostic, /system error 1455/);
+  assert.match(diagnostic, /exit code 1/);
+  assert.match(diagnostic, /virtual memory/);
   assert.doesNotMatch(diagnostic, /private/);
-  assert.match(holoFailure({ state: "failed", reason: "out_of_memory" }), /显存不足/);
+  assert.match(holoFailure({ state: "failed", reason: "out_of_memory" }), /Not enough GPU memory/);
 });
 
 test("Holo import failures identify the active interpreter, package and load step", () => {
@@ -631,18 +632,18 @@ test("Holo import failures identify the active interpreter, package and load ste
     state: "failed", precision: "nf4",
     last_failure: { stage: "torch", reason: "missing_dependency", dependency: "torch", python: "3.12", exit_code: 1 },
   });
-  assert.match(missing, /导入 PyTorch · Python 3\.12 · torch · 退出码 1/);
-  assert.match(missing, /缺少依赖/);
-  assert.doesNotMatch(missing, /量化依赖|bitsandbytes/);
+  assert.match(missing, /Importing PyTorch · Python 3\.12 · torch · exit code 1/);
+  assert.match(missing, /dependency is missing/);
+  assert.doesNotMatch(missing, /quantization|bitsandbytes/);
   const incompatible = holoFailure({
     state: "failed", last_failure: { stage: "qwen", reason: "dependencies", dependency: "transformers" },
   });
-  assert.match(incompatible, /导入 Qwen3\.5 模型/);
+  assert.match(incompatible, /Importing the Qwen3\.5 model/);
   assert.match(incompatible, /Qwen3_5ForConditionalGeneration/);
   const dll = holoFailure({
     state: "failed", last_failure: { stage: "transformers", reason: "dll", dependency: "torchvision", os_error: 126 },
   });
-  assert.match(dll, /torchvision · 系统错误 126/);
+  assert.match(dll, /torchvision · system error 126/);
 });
 
 test("Holo settings are local, explicit, reversible, and dormant on Codex", () => {
@@ -662,8 +663,8 @@ test("Holo settings are local, explicit, reversible, and dormant on Codex", () =
   assert.equal(reloaded.holoLoad, "manual");
   assert.equal(settingsPatch({ ...reloaded, holoEnabled: false }, restored).grounder_base_url, "");
   assert.ok(!("grounder_base_url" in settingsPatch({ ...local, provider: "codex" }, original)));
-  assert.throws(() => settingsPatch({ ...local, holoIdle: "1.5" }, original), /空闲/);
-  assert.throws(() => settingsPatch({ ...local, holoPath: "https://example.org" }, original), /目录/);
+  assert.throws(() => settingsPatch({ ...local, holoIdle: "1.5" }, original), /idle time/);
+  assert.throws(() => settingsPatch({ ...local, holoPath: "https://example.org" }, original), /model folder/);
 });
 
 test("Codex saves only a model override, priority and an explicit speech route", () => {
@@ -749,13 +750,13 @@ test("both drivers expose the same desktop controls without re-enabling shortcut
 
 test("invalid input combinations cannot be saved or silently changed to shared transcription", () => {
   const direct = connectionDraft(saved);
-  assert.throws(() => settingsPatch({ ...direct, sttUrl: " " }, saved), /转写服务/);
-  assert.throws(() => settingsPatch({ ...direct, voice: "clip" }, saved), /语音输入/);
-  assert.throws(() => settingsPatch({ ...direct, maxSteps: "0" }, saved), /步数/);
+  assert.throws(() => settingsPatch({ ...direct, sttUrl: " " }, saved), /transcription service/);
+  assert.throws(() => settingsPatch({ ...direct, voice: "clip" }, saved), /voice input/);
+  assert.throws(() => settingsPatch({ ...direct, maxSteps: "0" }, saved), /steps/);
   const clip = { ...changeProfile(direct, "step"), voice: "clip" };
   assert.equal(changeProfile(clip, null).voice, "off");
   assert.equal(settingsPatch(clip, saved).voice_input, "clip");
-  assert.throws(() => settingsPatch({ ...clip, gateway: { url: " ", token: "" } }, saved), /网关地址/);
+  assert.throws(() => settingsPatch({ ...clip, gateway: { url: " ", token: "" } }, saved), /gateway address/);
 });
 
 test("recipes resolve to existing connection fields and round trip without a preset flag", () => {
@@ -1213,12 +1214,12 @@ test("model list checks reflect the current protocol and never claim an inferenc
       third: { generation: false } },
   };
   const check = (model, output = "tools", provider = "openai") => catalogNotice({ model, output, provider }, catalog);
-  assert.match(check("first").text, /图片输入/);
+  assert.match(check("first").text, /image input/);
   assert.equal(check("second").ok, false);
-  assert.match(check("second", "norm1000", "deepseek").text, /结构化输出/);
-  assert.match(check("second", "pixel").text, /未发送截图或测试推理/);
+  assert.match(check("second", "norm1000", "deepseek").text, /structured output/);
+  assert.match(check("second", "pixel").text, /hasn't been tried yet/);
   assert.match(check("models/third", "tools", "gemini").text, /generateContent/);
-  assert.match(check("unknown", "tools", "anthropic").text, /未说明图片能力/);
+  assert.match(check("unknown", "tools", "anthropic").text, /doesn't say whether it accepts images/);
   assert.equal(check("other").ok, false);
 });
 

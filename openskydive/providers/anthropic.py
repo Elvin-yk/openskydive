@@ -9,7 +9,10 @@ from typing import AsyncIterator
 
 import aiohttp
 
-from .base import PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text, build_system_prompt, prepare_screen_jpeg
+from .base import (
+    THINKING_TOKEN_LIMIT, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text, build_system_prompt,
+    prepare_screen_jpeg,
+)
 from .sse import iter_sse_data, raise_for_status
 
 
@@ -58,7 +61,7 @@ class AnthropicProvider(Provider):
         content.append({"type": "text", "text": build_history_text(ctx)})
         payload = {
             "model": self.model,
-            "max_tokens": 1024,
+            "max_tokens": THINKING_TOKEN_LIMIT,
             "system": [
                 {
                     "type": "text",
@@ -135,7 +138,7 @@ class AnthropicProvider(Provider):
             raise ProviderError("No API key configured for Anthropic.")
         payload = {
             "model": self.model,
-            "max_tokens": max_tokens,
+            "max_tokens": max(max_tokens, THINKING_TOKEN_LIMIT),
             "system": system,
             "messages": [{"role": "user", "content": user}],
         }

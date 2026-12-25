@@ -1,6 +1,18 @@
+<p align="center"><img src="assets/icon.png" width="128" alt=""></p>
+
 # OpenSkydive
 
 [![CI](https://github.com/wr-web/openskydive/actions/workflows/ci.yml/badge.svg?branch=main&style=flat-square)](https://github.com/wr-web/openskydive/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-52C41A?style=flat-square&logo=apache&logoColor=white)](LICENSE) [![Python](https://img.shields.io/badge/python-3.10%2B-1677FF?style=flat-square&logo=python&logoColor=white)](pyproject.toml) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Omni%203B%20v4%201080p-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-omni-3b-v4-1080-lora) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Holo%203.1%204B%201080p-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-holo-3.1-4b-lora-1080) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Qwen4%2035B--A3B%20v6%20CUA-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-qwen4-35b-a3b-v6-cua-lora) [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-TLive%20Omni%209B%20v2-722ED1?style=flat-square&logo=huggingface&logoColor=white)](https://huggingface.co/rui232/openskydive-tlive-omni-9b-v2-lora) [![GitHub stars](https://img.shields.io/github/stars/wr-web/openskydive?style=flat-square&logo=github&color=1677FF)](https://github.com/wr-web/openskydive/stargazers)
+
+## Download
+
+| System | Get it | First launch |
+| --- | --- | --- |
+| Windows x64 | `OpenSkydive-<version>-windows-x64.zip` from [Releases](https://github.com/wr-web/openskydive/releases/latest) | Extract the whole archive and open `OpenSkydive.exe`. `Start Demo.cmd` opens the scripted demo. |
+| macOS 13+, Apple silicon | `OpenSkydive-<version>-macos-arm64.dmg`, in releases after v0.1.0 | Drag the app to Applications and open it. It is signed without a paid Apple account, so approve it once under **System Settings → Privacy & Security → Open Anyway**. |
+| Linux, Intel Mac | [Run from source](QUICKSTART.md) | Requires Python 3.10+ and Node.js 22.12+. |
+
+The downloads include Python and need no terminal. They do not include a model. On first launch a short guide asks for system permissions where macOS requires them, connects your API or gateway, and lets you choose how much the assistant may do. **Watch a demo** runs a scripted demo on a simulated desktop without a model. The interface follows the system language, in English or Simplified Chinese, and Settings can override it. [Check a download](docs/RELEASE.md#try-a-build)
 
 ## Demo
 
@@ -36,6 +48,16 @@ Run commands from the repository root.
 The [4B model trials](benchmarks/2026-12-16-architecture-a.json) include independent checks of the open application, annotation location, selected file, and typed text. A synthetic speech test exposed a truncated English transcript and an extra click. The [evaluation report](docs/EVALUATION.md) includes the conditions and failures. Earlier demonstration footage lacks a verifiable model trace.
 
 On ten [virtual desktop tasks](docs/EVALUATION.md#holo-31-4b-on-vllm), [Holo 3.1 4B on local vLLM](docs/VLLM.md) completed ten with keyboard input in both Step and Continuous. Continuous with separate ASR completed six. The [earlier comparison](docs/EVALUATION.md#local-trials-of-continuous-inference-b) covers Omni, SGLang and speech options. Start with Guide and review transcripts before sending. Real desktop reliability remains unverified.
+
+## Connect your API
+
+OpenSkydive needs a model that can see images. The setup guide asks for it on first launch. To change it later, open **Settings** or choose **Setup guide** in the tray menu.
+
+1. Choose your service: OpenAI, Claude, Gemini, OpenRouter, DeepSeek, Qwen or Ollama. The address and a suggested model are filled in.
+2. Choose **Get a key**, create a key on the provider's website, and paste it.
+3. Choose **Connect and continue**. The client sends one built-in picture, never your screen, and checks that the model clicks the right button. If something is wrong, it says whether the key, the credit or the model is the problem.
+
+Ollama runs on your computer and needs no key. For any other service that accepts images, choose **Other** and enter its address. API use is billed by your provider. A ChatGPT or Claude subscription is usually separate from API credit. [Details and troubleshooting](desktop/README.md#connect-an-api)
 
 ## Configure a task
 

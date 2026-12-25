@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { localAsrError } from "../shared/connection";
+import { t } from "../shared/i18n";
 import type { ClientSettings, LocalAsrStatus } from "../shared/types";
 
 const labels: Record<LocalAsrStatus["state"], string> = {
-  disabled: "已停用", starting: "正在检查本机服务", loading: "正在加载语音模型", downloading: "正在下载语音模型",
-  ready: "已就绪", external: "已连接已有服务", failed: "不可用", stopping: "正在关闭",
+  disabled: t("Off"), starting: t("Checking the local service"), loading: t("Loading the speech model"), downloading: t("Downloading the speech model"),
+  ready: t("Ready"), external: t("Connected to an existing service"), failed: t("Unavailable"), stopping: t("Shutting down"),
 };
 
 type Status = LocalAsrStatus & { connection_revision?: number };
@@ -50,33 +51,31 @@ export function LocalAsrPanel({ http, saved, onDownload }: {
       if (!response.ok) throw new Error();
       setStatus(await response.json());
     } catch {
-      setError("无法开始下载，请检查已保存的配置并重新测试。");
+      setError(t("Couldn't start the download. Check the saved setup and test again."));
     } finally {
       setRequesting(false);
     }
   }
 
-  if (!saved.local_asr) return <p>当前客户端服务不支持自动启动，请更新后重启。</p>;
-  if (!active) return <p>保存后自动启动本机 SenseVoice 和 Silero VAD（CPU），此后随客户端启动。测试时可临时启动，不打开麦克风。</p>;
-  if (!status) return <p className="error">暂时无法读取本机 ASR 状态。</p>;
+  if (!saved.local_asr) return <p>{t("This version of the local service can't start it automatically. Update and restart.")}</p>;
+  if (!active) return <p>{t("After you save, SenseVoice and Silero VAD (CPU) start on this computer and then with every launch. Testing can start them temporarily without opening the microphone.")}</p>;
+  if (!status) return <p className="error">{t("Can't read the local ASR status right now.")}</p>;
   if (status.connection_revision != null && status.connection_revision !== saved.connection_revision) {
-    return <p>连接已更改，请重新打开设置。</p>;
+    return <p>{t("The connection changed. Open Settings again.")}</p>;
   }
   const running = status.state === "ready" || status.state === "external";
   const failed = status.state === "failed";
   const missing = failed && ["models", "download"].includes(status.reason);
   return (
     <div className="asr-status">
-      <strong role="status" className={running ? "ok" : failed ? "error" : ""}>
-        本机 ASR · {labels[status.state]}
-      </strong>
-      {status.state === "external" ? <p>沿用已启动的流式识别服务，退出客户端时保持运行。</p> :
-        <p>SenseVoice + Silero VAD · CPU · 随客户端启动和退出。开启麦克风后才开始识别。</p>}
-      {["starting", "loading", "downloading"].includes(status.state) && <progress aria-label="准备本机 ASR" />}
+      <strong role="status" className={running ? "ok" : failed ? "error" : ""}>{t("Local ASR · {labels}", { labels: labels[status.state] })}</strong>
+      {status.state === "external" ? <p>{t("Uses a streaming recognizer that was already running. It keeps running after you quit.")}</p> :
+        <p>{t("SenseVoice + Silero VAD · CPU · Starts and quits with OpenSkydive. Recognition begins only when the microphone is on.")}</p>}
+      {["starting", "loading", "downloading"].includes(status.state) && <progress aria-label={t("Preparing local ASR")} />}
       {failed && status.reason !== "models" && <p>{localAsrError(status.reason)}</p>}
       {missing && <>
-        <p>需要从 Hugging Face 和 GitHub 下载语音模型。下载只使用模型文件，不发送音频。</p>
-        <button type="button" className="btn" disabled={requesting} onClick={download}>下载模型并启动</button>
+        <p>{t("The speech model has to be downloaded from Hugging Face and GitHub. Only model files are downloaded. No audio is sent.")}</p>
+        <button type="button" className="btn" disabled={requesting} onClick={download}>{t("Download and start")}</button>
         {error && <p className="error">{error}</p>}
       </>}
     </div>

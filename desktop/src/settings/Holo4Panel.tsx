@@ -1,17 +1,18 @@
 import {
   HOLO4_LICENSE, HOLO4_MODEL, holo4CapabilityReport, holo4ProbeIdentity, isHolo4Profile,
 } from "../shared/connection";
+import { t } from "../shared/i18n";
 import type { GatewayTestResult } from "../shared/types";
 import type { Editor } from "./ConnectionForm";
 
 const readinessLabels: Record<string, string> = {
-  unverified: "未验证",
-  ready: "就绪",
-  unavailable: "不可用",
+  unverified: t("Not verified"),
+  ready: t("Ready"),
+  unavailable: t("Unavailable"),
 };
 
 function boolLabel(value: boolean | undefined) {
-  return value === true ? "已声明" : "未声明";
+  return value === true ? t("declared") : t("Not declared");
 }
 
 export function Holo4Panel({ draft: d, update, probe }: Editor & { probe: GatewayTestResult | null }) {
@@ -27,63 +28,63 @@ export function Holo4Panel({ draft: d, update, probe }: Editor & { probe: Gatewa
     ? Object.values(model.planned_attachments).filter((value): value is string => typeof value === "string")
     : [];
   return (
-    <section className="holo4-panel" aria-label="Holo4-35B-A3B 网关预设">
+    <section className="holo4-panel" aria-label={t("Holo4-35B-A3B gateway preset")}>
       <div className="row">
-        <h3>Holo4-35B-A3B 网关预设</h3>
-        <span className="badge">{HOLO4_LICENSE} · 网关端推理</span>
+        <h3>{t("Holo4-35B-A3B gateway preset")}</h3>
+        <span className="badge">{t("{HOLO4_LICENSE} · Runs on the gateway", { HOLO4_LICENSE })}</span>
       </div>
-      <p>{HOLO4_MODEL} · 输出 compact_v2，支持可选 <code>think:</code>/<code>thought:</code> 行、1–3 动作块与响应级 confidence（0–100 单一标量）。40 个规范动作只有在网关协商后才可用。</p>
+      <p>{t("{HOLO4_MODEL} · compact_v2 output with optional think:/thought: lines, 1–3 actions per chunk and response confidence (one value, 0–100). The 40 canonical actions work only after the gateway negotiates them.", { HOLO4_MODEL })}</p>
       <label className="field">
-        Holo4 画面输入
+        {t("Holo4 screen input")}
         <select value={d.frameWidth} onChange={e => update({ frameWidth: e.target.value })}>
-          <option value="0">自动 · 跟随网关上限</option>
-          <option value="1280">720p · 宽 1280</option>
-          <option value="1920">1080p · 宽 1920</option>
+          <option value="0">{t("Auto · Follow the gateway limit")}</option>
+          <option value="1280">{t("720p · 1280 wide")}</option>
+          <option value="1920">{t("1080p · 1920 wide")}</option>
         </select>
-        <small>仅设置客户端发送宽度；网关协商的 max_frame_width 仍会封顶。选择 1080p 时网关必须声明 ≥1920 像素，否则测试失败关闭。</small>
+        <small>{t("Sets only the width this client sends. The negotiated max_frame_width still applies. For 1080p the gateway must declare at least 1920 pixels, or the test fails.")}</small>
       </label>
-      {!probe ? <p>尚未检测网关。点击「测试网关连接」协商动作集合、动作块上限、置信度、画面宽度与 CrossLink 原生音频；未声明的能力按失败关闭处理。</p> : <>
-        {!probe.ok && <p className="error" role="alert">{probe.error || "网关能力检测失败。"}</p>}
+      {!probe ? <p>{t("The gateway hasn't been checked yet. Choose “Test gateway” to negotiate actions, chunk size, confidence, screen width and CrossLink native audio. Anything it does not declare stays off.")}</p> : <>
+        {!probe.ok && <p className="error" role="alert">{probe.error || t("Gateway capability check failed.")}</p>}
         <dl className="holo4-capabilities">
-          <dt>模型</dt>
+          <dt>{t("Model")}</dt>
           <dd>{model?.repository || model?.id || HOLO4_MODEL}
-            {model?.base_model && <small>基座 {model.base_model}{model.license ? ` · ${model.license}` : ""}</small>}
+            {model?.base_model && <small>{t("Base {base_model}{value}", { base_model: model.base_model, value: model.license ? ` · ${model.license}` : "" })}</small>}
           </dd>
-          {(readiness || probe.ok) && <><dt>就绪状态</dt>
-            <dd>{readinessLabels[String(readiness?.state || "unverified")] || String(readiness?.state || "未验证")}
+          {(readiness || probe.ok) && <><dt>{t("Readiness")}</dt>
+            <dd>{readinessLabels[String(readiness?.state || "unverified")] || String(readiness?.state || t("Not verified"))}
               {readiness?.detail && <small>{readiness.detail}</small>}
             </dd></>}
           {probe.ok && <>
-            <dt>输出格式</dt>
-            <dd>{report.format ? (report.format === "compact" ? "compact_v2" : report.format) : "未声明"}
-              {report.formats.length > 0 && <small>可选 {report.formats.map(item => item === "compact" ? "compact_v2" : item).join(" / ")}</small>}
+            <dt>{t("Output format")}</dt>
+            <dd>{report.format ? (report.format === "compact" ? "compact_v2" : report.format) : t("Not declared")}
+              {report.formats.length > 0 && <small>{t("Options: {formats}", { formats: report.formats.map(item => item === "compact" ? "compact_v2" : item).join(" / ") })}</small>}
             </dd>
-            <dt>动作集合</dt>
-            <dd>{report.actions.length > 0 ? `${report.actions.length} 个已协商规范动作` : "未声明"}
+            <dt>{t("Actions")}</dt>
+            <dd>{report.actions.length > 0 ? t("{actions} canonical actions negotiated", { actions: report.actions.length }) : t("Not declared")}
               {report.actions.length > 0 && <small>{report.actions.join(", ")}</small>}
             </dd>
-            <dt>动作块</dt>
-            <dd>{report.maxActions !== null ? `最多 ${report.maxActions} 个` : "未声明"}</dd>
-            <dt>置信度</dt>
-            <dd>{report.confidence ? "元数据已声明 · 0–100 单一标量" : "未声明"}
-              <small>校准头{boolLabel(report.confidenceHead)}</small>
+            <dt>{t("Action chunk")}</dt>
+            <dd>{report.maxActions !== null ? t("Up to {maxActions}", { maxActions: report.maxActions }) : t("Not declared")}</dd>
+            <dt>{t("Confidence")}</dt>
+            <dd>{report.confidence ? t("Metadata declared · One value, 0–100") : t("Not declared")}
+              <small>{t("Calibration head: {confidenceHead}", { confidenceHead: boolLabel(report.confidenceHead) })}</small>
             </dd>
-            <dt>思考行</dt>
-            <dd>{report.thought ? "think:/thought: 可选（compact_v2）" : "未声明"}</dd>
+            <dt>{t("Thought line")}</dt>
+            <dd>{report.thought ? t("think:/thought: optional (compact_v2)") : t("Not declared")}</dd>
             <dt>MTP</dt>
-            <dd>{report.mtp ? `已声明 · ${report.mtpLayers} 层` : "未声明"}
-              <small>最多 3 个动作来自协议解析，不宣称 MTP 加速</small>
+            <dd>{report.mtp ? t("Declared · {mtpLayers} layers", { mtpLayers: report.mtpLayers }) : t("Not declared")}
+              <small>{t("Up to 3 actions come from protocol parsing, not MTP acceleration")}</small>
             </dd>
-            <dt>画面宽度</dt>
-            <dd>{report.maxFrameWidth !== null ? `网关上限 ${report.maxFrameWidth}px` : "网关未声明"}
-              {report.requestedWidth > 0 && <small>请求 {report.requestedWidth}px · 生效 {report.effectiveWidth ?? "待协商"}px</small>}
+            <dt>{t("Screen width")}</dt>
+            <dd>{report.maxFrameWidth !== null ? t("Gateway limit {maxFrameWidth}px", { maxFrameWidth: report.maxFrameWidth }) : t("Not declared by the gateway")}
+              {report.requestedWidth > 0 && <small>{t("Requested {requestedWidth}px · In effect {effectiveWidth}px", { requestedWidth: report.requestedWidth, effectiveWidth: report.effectiveWidth ?? t("to be negotiated") })}</small>}
             </dd>
             {budget && (budget.name || budget.max_pixels) && <>
-              <dt>视觉预算</dt>
-              <dd>{budget.name || "自定义"}{budget.max_width ? ` · 宽 ${budget.max_width}` : ""}{budget.max_pixels ? ` · ${budget.max_pixels} px` : ""}</dd>
+              <dt>{t("Vision budget")}</dt>
+              <dd>{budget.name || t("Custom")}{budget.max_width ? t(" · {max_width} wide", { max_width: budget.max_width }) : ""}{budget.max_pixels ? ` · ${budget.max_pixels} px` : ""}</dd>
             </>}
             <dt>CrossLink</dt>
-            <dd>{report.crosslink ? "原生音频已声明" : "未声明 · 语音使用外部 STT"}
+            <dd>{report.crosslink ? t("Native audio declared") : t("Not declared · Voice uses external STT")}
               <small>audio {boolLabel(probe.capabilities?.audio)} · incremental {boolLabel(probe.capabilities?.incremental_audio)}</small>
             </dd>
           </>}
@@ -92,7 +93,7 @@ export function Holo4Panel({ draft: d, update, probe }: Editor & { probe: Gatewa
           {report.problems.map(problem => <p className="error" role="alert" key={problem}>{problem}</p>)}
           {report.notes.map(note => <small key={note}>{note}</small>)}
           {planned.map(note => <small key={note}>{note}</small>)}
-          <p>客户端只协商并广告本机实际实现的动作子集；未协商的动作不会执行。本检测打开并关闭空会话，不发送截图、任务或音频。</p>
+          <p>{t("The client negotiates only actions it implements on this computer. Actions that are not negotiated never run. This check opens and closes an empty session. It sends no screenshot, task or audio.")}</p>
         </>}
       </>}
     </section>

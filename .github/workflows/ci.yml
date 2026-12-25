@@ -14,6 +14,10 @@ on:
         value: ${{ jobs.desktop.outputs.artifact-id }}
       manifest-sha256:
         value: ${{ jobs.desktop.outputs.manifest-sha256 }}
+      macos-artifact-id:
+        value: ${{ jobs.macos-app.outputs.artifact-id }}
+      macos-manifest-sha256:
+        value: ${{ jobs.macos-app.outputs.manifest-sha256 }}
 
 permissions:
   contents: read
@@ -182,6 +186,48 @@ jobs:
         with:
           name: release-${{ github.sha }}-${{ github.run_attempt }}
           path: dist/release/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  macos-app:
+    name: Desktop disk image · macOS arm64
+    # Arm64 runners are scarce. Rehearsals and tags build the image, ordinary CI does not.
+    if: inputs.stage-release
+    runs-on: macos-latest
+    timeout-minutes: 20
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      manifest-sha256: ${{ steps.build.outputs.manifest-sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install locked desktop dependencies without lifecycle scripts
+        run: npm --prefix desktop ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always
+      - name: Compile the desktop client
+        run: npm --prefix desktop run build:web
+      - name: Build the disk image and smoke-test the mounted app
+        id: build
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          python -m pip install build==1.6.1
+          python scripts/release_macos.py --tag "$RELEASE_TAG"
+          echo "manifest-sha256=$(shasum -a 256 dist/release-macos/SHA256SUMS-macos | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Stage the verified disk image
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/release-macos/
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

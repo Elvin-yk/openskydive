@@ -37,6 +37,7 @@ from .client.scope import STEP_ABSTENTION, TaskScope
 from .client.turns import GatewayTurns, Turn, changed_tiles
 from .config import Settings
 from .control_hints import observation_metadata
+from .diagnostics import redact
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
 from .local_commands import LocalCommandRouter
@@ -49,7 +50,8 @@ from .protocol import (
     now_ms,
 )
 from .providers.base import (
-    USAGE_DRAIN_TIMEOUT_S, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream,
+    USAGE_DRAIN_TIMEOUT_S, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, ReadOnlyViolation, Usage,
+    open_provider_stream,
 )
 from .providers.codex_server import CodexAppServer
 from .providers.factory import create_provider
@@ -308,6 +310,10 @@ class AgentEngine:
             }
             if type_ == "done":
                 data["verification"] = "unknown"
+        if type_ == "error":
+            logger.warning("Task error: %s", redact(data.get("message", "")))
+        elif type_ == "model_format":
+            logger.warning("The model's reply was refused: %s", data.get("reason"))
         sid = session.id if session else ""
         ts = time.time()
         event: dict[str, Any] = {"session_id": sid, "ts": ts, "type": type_, "data": data}
@@ -1345,11 +1351,19 @@ class AgentEngine:
 
             if outcome in {"done", "stopped", "error"}:
                 return outcome
-            if outcome in {"invalid_envelope", "premature_done"}:
+            if outcome in {"invalid_envelope", "premature_done", "read_only"}:
                 if self._cancel.is_set() or session.revision != revision:
                     continue
                 if (format_retry is not None or turn.sent_input or session.step != step_before
                         or session.step + 1 >= self.settings.max_steps or (link and link.mode != "step")):
+                    if outcome == "read_only":
+                        # Refused as intended, so this is not a failure of the model connection.
+                        self.stop_reason = "guide_only" if self.settings.policy == "guide" else "read_only_task"
+                        await self._emit("error", {
+                            "code": self.stop_reason,
+                            "message": "This task only allows marks and answers, so nothing was clicked or typed.",
+                        })
+                        return "stopped"
                     await self._emit("error", {
                         "code": outcome,
                         "message": "Expected a single unambiguous desktop action. Check the model output.",
@@ -1623,7 +1637,7 @@ class AgentEngine:
             return "replan"
         try:
             outcome = await self._consume_model_turn(session, ctx, provider)
-        except NormalizedEnvelopeError as exc:
+        except (NormalizedEnvelopeError, ReadOnlyViolation) as exc:
             if ctx.flash:
                 ctx.flash.metrics["rejection"] = exc.reason
             await self._emit("model_format", {"reason": exc.reason, "step": ctx.step})
@@ -1636,7 +1650,7 @@ class AgentEngine:
             # A single malformed object shouldn't kill the run if the stream is otherwise valid.
             await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
             return "error"
-        if outcome in {"replan", "invalid_envelope", "premature_done"}:
+        if outcome in {"replan", "invalid_envelope", "premature_done", "read_only"}:
             # Early exit can skip the stream's end marker. Account for any
             # usage the provider already reported before starting a new turn.
             await self._apply_usage(session, provider.last_usage)
@@ -1812,7 +1826,8 @@ class AgentEngine:
             if etype == "turn.failed":
                 err = ev.get("error") or {}
                 if err.get("code") == INVALID_ACTION and session.step == first_step:
-                    rejected = NormalizedEnvelopeError.from_message(err.get("message", ""))
+                    detail = err.get("message", "")
+                    rejected = NormalizedEnvelopeError.from_message(detail) or ReadOnlyViolation.from_message(detail)
                     if rejected:
                         await self._emit("model_format", {"reason": rejected.reason, "step": first_step + 1})
                         return rejected.outcome
@@ -2989,7 +3004,7 @@ class AgentEngine:
                     session.corrections.append("Mark the requested location only. Do not click.")
                     self._interrupt_turn()
                 else:
-                    if not await self._ask_user(session, "请输入要单击的控件完整名称。"):
+                    if not await self._ask_user(session, "Enter the full name of the control to click."):
                         return "stopped"
                 return "replan"
             if not approved:
@@ -3344,7 +3359,7 @@ class AgentEngine:
                 return "error"
             return await self._finish_task(session, {
                 "step": step_no, "session_id": session.id, "reason": "preview_only",
-                "text": "仅显示模型建议的标注，未操作桌面。请核对位置。",
+                "text": "Only the model's suggested mark is shown. The desktop was not touched. Check the position.",
             })
         if self.settings.step_delay_ms > 0 and not (self.settings.ui_settle and self.runtime.mode == "real"):
             if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session)):

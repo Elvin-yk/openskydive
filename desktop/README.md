@@ -17,6 +17,54 @@ Use a Python environment with OpenSkydive installed. Activate that environment, 
 | `start` | Real screen with saved settings and shortcut preferences. |
 | `start:remote`, `start:remote:vision` | Real screen with the HUD visible to capture. The latter enables vision-only input. **Screen sharing and model screenshots may expose task text and confirmation prompts.** |
 
+## First launch
+
+A new profile opens a short guide in the ordinary desktop mode. On macOS it shows the state of Screen Recording, Accessibility and Microphone, and opens a system prompt only after you click. It then edits the same connection fields as Settings, shows where data goes, and saves when you continue. The last step selects Guide, Strict or Balanced. The current policy stays selected until you change it. An existing `config.json`, a named launch mode or a preset gateway skips the guide. Reopen it from the tray menu under **Setup guide**.
+
+**Watch a demo** restarts the client with `--demo`, which selects the scripted virtual desktop. Choose **Leave the demo and use the real desktop** in the tray menu to return.
+
+While a task runs with the HUD collapsed, a strip next to the orb shows the step and a Stop button.
+
+## Connect an API
+
+The setup guide and **Settings → A → Direct API** use the same form.
+
+| Service | Key | Suggested model |
+| --- | --- | --- |
+| OpenAI | [Create a key](https://platform.openai.com/api-keys) | `gpt-6-luna` |
+| Claude | [Create a key](https://platform.claude.com/keys/api-keys) | `claude-sonnet-5-6` |
+| Gemini | [Create a key](https://aistudio.google.com/api-keys) | `gemini-3.8-flash` |
+| OpenRouter | [Create a key](https://openrouter.ai/settings/keys) | `anthropic/claude-sonnet-5.6` |
+| DeepSeek | [Create a key](https://platform.deepseek.com/api_keys) | `deepseek-flash` |
+| Qwen · Alibaba Cloud | [Mainland China](https://bailian.console.aliyun.com/cn-beijing/model/settings/api-key) or [international](https://modelstudio.console.alibabacloud.com/ap-southeast-1/settings/api-key). A key works only in its own region. | `qwen3.7-plus` |
+| Ollama | None. [Install it](https://ollama.com/download) and run `ollama pull qwen3-vl:8b`. | `qwen3-vl:8b` |
+| Other | Enter the protocol, address and model yourself. | None |
+
+Suggestions are starting points, not measured recommendations. Pasting a key whose prefix belongs to one service selects that service. Editing the form sends nothing.
+
+**Connect and continue** in the guide and **Check connection** in Settings read the service's model list, then send one built-in picture to the selected model through the adapter that tasks use. Nothing is clicked and your screen is not captured. The provider may charge for this request. The check stops before sending the picture if the key is rejected, the address is unreachable or the list says the model takes no images. If the account lacks the suggested model, the check uses the next suggestion the account has. A pass shows that the key, credit, model and answer format work together. It does not measure how well the model handles real applications.
+
+| Message | What to do |
+| --- | --- |
+| The service rejected the key | Copy the whole key again. For Qwen, check the account region. |
+| The account has no credit left | Add API credit with the provider. A chat subscription usually doesn't include it. |
+| This account can't use the model | Choose another model from the list. |
+| The model didn't click the right button | Choose a stronger vision model. |
+| Couldn't reach the address | Check the address, network and proxy. For Ollama, open the app first. |
+| Couldn't verify the certificate | Nothing was sent. A proxy or security app may be replacing certificates. If your organization has its own root certificate, set `SSL_CERT_FILE` to a file that contains it before launch. |
+
+**Open the log** in the tray menu, or next to a failed check, shows what the service answered. The log is `logs/openskydive.log` under `OPENSKYDIVE_HOME`, stays on this computer and never grows past three 1 MB files. It records the service host, the model, the HTTP status, the start of the service's error text and the model's reply to the built-in picture. Anything that looks like a key is masked. Screenshots and model replies during tasks are not written, but an error text can repeat part of a request, so read the log before you share it.
+
+The key is stored unencrypted in `config.json` under `OPENSKYDIVE_HOME`, which is `~/.openskydive` by default. On macOS and Linux only your account can read the file. To avoid saving a key, launch the client from a terminal where `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` or `DEEPSEEK_API_KEY` is set and leave the field blank. The client never displays a saved key again. Changing the service or address drops the saved key, so it cannot reach another service.
+
+## Interface language
+
+The client uses the first system language that has a translation, and English otherwise. The language menu in Settings overrides this for the next launch. The choice is stored in the Electron profile, separate from the connection settings. It does not change spoken-language recognition or the language of a task.
+
+English text in the code is the message key. To add a language, copy [zh-CN.json](locales/zh-CN.json), translate its values, and register the file in [i18n.ts](src/shared/i18n.ts). [The catalog test](tests/i18n.test.mjs) reports missing, unused or mismatched messages.
+
+L0 shortcuts, spoken stop words and risky-label checks recognize English and Chinese only. Other languages go to the model, so use Strict or Guide when the applications on screen use one.
+
 ## Ordinary desktop startup
 
 Run `npm start` from the repository root or the `desktop` directory. This opens the real desktop with your saved settings. The model gateway runs separately. Under Observation and execution, turn off Vision only to configure control assistance and L0 shortcuts independently. Continuous sessions can use controls for verification. Native Windows clicks require turn-based inference and a policy that allows input.
@@ -53,9 +101,9 @@ For the optional [DeepSeek Flash desktop route](../QUICKSTART.md#test-deepseek-f
 2. Use the [configuration matrix](../docs/ROUTES.md) to select the service and input. Start with keyboard-only input to check the vision path. Configure speech, narration, observation, and execution on the same page. Connection tests run on demand.
 3. Review data destinations and choose the execution policy. Stop any active task before saving connection changes. Save and reopen the microphone after changing presets. If another client changed the settings, reopen the window and review the current configuration.
 
-**Qwen4 gateway preset.** Select **A → Qwen4 网关** for the first-class Qwen4-35B-A3B adapter (`Qwen/Qwen4-35B-A3B` / `Qwen/Qwen4-35B-A3B-FP8`, ~60.2 GB FP8, SGLang 1.0.1 verified with `--trust-remote-code --reasoning-parser qwen4`; vLLM 0.35.0 native Qwen4 is not usable). Requests disable Qwen4 thinking by default (`enable_thinking=false`, `reasoning_effort=off`). Choose automatic, 720p or 1080p frame input and run **测试 Qwen4 网关能力**; the probe opens an empty session without sending a screen, task or audio and shows the negotiated actions, action chunk limit, response confidence metadata, frame width, model readiness, architecture facts and CrossLink audio capability. Capabilities the gateway does not declare stay disabled and audio falls back to external STT. See the [Qwen4 client notes](../docs/QWEN4_CLIENT.md).
+**Qwen4 gateway preset.** Select **A → Qwen4 gateway** for the first-class Qwen4-35B-A3B adapter (`Qwen/Qwen4-35B-A3B` / `Qwen/Qwen4-35B-A3B-FP8`, ~60.2 GB FP8, SGLang 1.0.1 verified with `--trust-remote-code --reasoning-parser qwen4`; vLLM 0.35.0 native Qwen4 is not usable). Requests disable Qwen4 thinking by default (`enable_thinking=false`, `reasoning_effort=off`). Choose automatic, 720p or 1080p frame input and run **Test Qwen4 gateway**; the probe opens an empty session without sending a screen, task or audio and shows the negotiated actions, action chunk limit, response confidence metadata, frame width, model readiness, architecture facts and CrossLink audio capability. Capabilities the gateway does not declare stay disabled and audio falls back to external STT. See the [Qwen4 client notes](../docs/QWEN4_CLIENT.md).
 
-**Holo4 gateway preset (legacy).** The previous **A → Holo4 网关** preset and provider remain available as experimental compatibility paths after the Qwen4 base switch. It works the same way with **测试 Holo4 网关能力**. See the [Holo4 client notes](../docs/HOLO4_CLIENT.md).
+**Holo4 gateway preset (legacy).** The previous **A → Holo4 gateway** preset and provider remain available as experimental compatibility paths after the Qwen4 base switch. It works the same way with **Test Holo4 gateway**. See the [Holo4 client notes](../docs/HOLO4_CLIENT.md).
 
 For CPU speech recognition under A Direct, A Step or B Continuous, choose **Use local ASR** next to Voice input and save. The daemon starts SenseVoice and Silero VAD with the client or reuses an existing streaming recognizer on port 17881. **Test streaming transcription** opens a session without microphone data. See [local ASR setup](../QUICKSTART.md#independent-streaming-asr-for-either-a-preset) for dependencies, model download and standalone operation.
 

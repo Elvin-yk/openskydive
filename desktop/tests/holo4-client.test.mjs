@@ -48,7 +48,7 @@ const probe = {
 
 test("Holo4 is an explicit A-step gateway preset that composes existing fields", () => {
   const preset = CONNECTION_PRESETS.find(item => item.profile === HOLO4_PROFILE);
-  assert.deepEqual(preset, { name: "Holo4 网关", architecture: "A", profile: HOLO4_PROFILE });
+  assert.deepEqual(preset, { name: "Holo4 gateway", architecture: "A", profile: HOLO4_PROFILE });
   assert.equal(isHolo4Profile(HOLO4_PROFILE), true);
   assert.equal(isHolo4Profile("step"), false);
   assert.equal(architectureFor(HOLO4_PROFILE), "A");
@@ -88,7 +88,7 @@ test("Holo4 draft saves frame width and explicit external STT fallback without p
   for (const width of ["0", "1280", "1920"]) {
     assert.equal(settingsPatch({ ...draft, frameWidth: width }, prior).gateway_frame_width, Number(width));
   }
-  assert.throws(() => settingsPatch({ ...draft, frameWidth: "1024" }, prior), /画面宽度/);
+  assert.throws(() => settingsPatch({ ...draft, frameWidth: "1024" }, prior), /Screen width/);
   // Leaving Holo4 resets the request to auto; existing step/continuous fields stay untouched.
   const step = settingsPatch(changeProfile(draft, "step"), prior);
   assert.equal(step.gateway_frame_width, 0);
@@ -130,7 +130,7 @@ test("Holo4 CrossLink/native audio is capability gated and fails closed after a 
   assert.equal(draftVoice(draft, prior), "native");
   assert.equal(draftVoice(draft, prior, {}), "unavailable");
   assert.equal(draftVoice(draft, prior, { audio: true, incremental_audio: true }), "native");
-  assert.throws(() => settingsPatch(draft, prior, {}), /语音输入/);
+  assert.throws(() => settingsPatch(draft, prior, {}), /voice input/);
   const patch = settingsPatch(draft, prior, { audio: true, incremental_audio: true });
   assert.equal(patch.voice_input, "native");
   // Without a probe result, saving a previously chosen value is still round-trippable.
@@ -153,7 +153,7 @@ test("Holo4 capability report surfaces compact_v2, chunks, confidence and fails 
   assert.equal(report.effectiveWidth, 1280);
   assert.equal(report.crosslink, false);
   assert.equal(report.visualBudget.max_pixels, 921600);
-  assert.ok(report.notes.some(note => /CrossLink/.test(note) && /外部 STT/.test(note)));
+  assert.ok(report.notes.some(note => /CrossLink/.test(note) && /external STT/.test(note)));
   assert.ok(report.notes.some(note => /MTP/.test(note)));
 
   // Only negotiated actions are listed; unknown names are dropped, never advertised.
@@ -167,12 +167,12 @@ test("Holo4 capability report surfaces compact_v2, chunks, confidence and fails 
   assert.equal(subset.confidence, false);
   assert.equal(subset.mtp, true);
   assert.equal(subset.mtpLayers, 2);
-  assert.ok(subset.notes.some(note => /低于 3 动作窗口/.test(note)));
+  assert.ok(subset.notes.some(note => /below the 3-action window/.test(note)));
 
   // Missing actions or max_actions is fail-closed.
   const noActions = holo4CapabilityReport({ ...backendCaps, actions: [] }, { frameWidth: "0" });
   assert.equal(noActions.ok, false);
-  assert.match(noActions.problems.join(" "), /动作集合/);
+  assert.match(noActions.problems.join(" "), /canonical actions/);
   const noMax = holo4CapabilityReport({ ...backendCaps, max_actions: undefined }, { frameWidth: "0" });
   assert.equal(noMax.ok, false);
   assert.match(noMax.problems.join(" "), /max_actions/);
@@ -205,7 +205,7 @@ test("Holo4 capability report surfaces compact_v2, chunks, confidence and fails 
     model, frameWidth: "0", readiness: { state: "unavailable", detail: "Served model missing" },
   });
   assert.equal(unavailable.ok, false);
-  assert.match(unavailable.problems.join(" "), /不可用/);
+  assert.match(unavailable.problems.join(" "), /unavailable/);
 });
 
 test("Holo4 probe notice reports negotiated identity and fails closed on missing capabilities", () => {
@@ -215,12 +215,12 @@ test("Holo4 probe notice reports negotiated identity and fails closed on missing
 
   const notice = holo4ProbeNotice(probe, { frameWidth: "1280", voice: "auto" });
   assert.equal(notice.ok, true);
-  assert.match(notice.text, /40 个规范动作/);
-  assert.match(notice.text, /最多 3 动作块/);
-  assert.match(notice.text, /置信度元数据已声明/);
-  assert.match(notice.text, /CrossLink 未声明，使用外部 STT/);
-  assert.match(notice.text, /就绪 ready/);
-  assert.match(notice.text, /未发送画面、任务或音频/);
+  assert.match(notice.text, /40 canonical actions/);
+  assert.match(notice.text, /up to 3 actions per chunk/);
+  assert.match(notice.text, /confidence metadata declared/);
+  assert.match(notice.text, /CrossLink not declared, using external STT/);
+  assert.match(notice.text, /readiness ready/);
+  assert.match(notice.text, /No screen, task or audio was sent/);
 
   const missing = holo4ProbeNotice({ ...probe, capabilities: undefined }, { frameWidth: "1280", voice: "auto" });
   assert.equal(missing.ok, false);
@@ -244,10 +244,10 @@ test("protocol v2 confidence and action chunks are validated and displayed", () 
   assert.equal(formatConfidence(82.4), "82.4");
   assert.equal(formatConfidence(88), "88");
 
-  assert.match(plannerSummary("step", "click", 82.4, 3), /3 动作块.*置信度 82\.4.*核验/);
-  assert.match(plannerSummary("step", "click", 88, 1), /1 动作块.*置信度 88/);
+  assert.match(plannerSummary("step", "click", 82.4, 3), /3 actions.*confidence 82\.4.*[Cc]hecked/);
+  assert.match(plannerSummary("step", "click", 88, 1), /1 actions.*confidence 88/);
   // Invalid metadata is dropped rather than displayed.
-  assert.equal(plannerSummary("step", "click", 120, 9), "Step 网关 已返回 click，执行前由本机核验");
+  assert.equal(plannerSummary("step", "click", 120, 9), "Step gateway returned click. Checked on this computer before it runs");
 });
 
 test("DaemonClient surfaces v2 confidence, chunks, thoughts and gateway model identity", () => {
@@ -260,7 +260,7 @@ test("DaemonClient surfaces v2 confidence, chunks, thoughts and gateway model id
   const emit = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
 
   emit("model_proposal", { planner: "step", kind: "click", confidence: 82.4, response_action_count: 3 });
-  assert.match(timeline.at(-1).text, /Step 网关 已返回 click（3 动作块 · 置信度 82\.4）/);
+  assert.match(timeline.at(-1).text, /Step gateway returned click \(3 actions · confidence 82\.4\)/);
   assert.deepEqual(patches.at(-1), {
     planner: "step", first_proposal: "click", first_confidence: 82.4, first_action_count: 3,
   });
@@ -273,19 +273,19 @@ test("DaemonClient surfaces v2 confidence, chunks, thoughts and gateway model id
   assert.equal(timeline.at(-1).text, "open notes then click");
 
   emit("action", {
-    step: 1, describe: "点击 Notes", action: { type: "click" }, ok: true,
+    step: 1, describe: "Click Notes", action: { type: "click" }, ok: true,
     confidence: 88, index: 0, response_action_count: 3,
   });
   const chunk = timeline.at(-1);
   assert.equal(chunk.kind, "action");
-  assert.match(chunk.text, /动作 1\/3 · 置信度 88/);
+  assert.match(chunk.text, /Action 1\/3 · confidence 88/);
   assert.equal(chunk.confidence, 88);
   assert.equal(chunk.chunkIndex, 0);
   assert.equal(chunk.chunkCount, 3);
 
   // Invalid confidence/chunk metadata is not rendered.
-  emit("action", { step: 2, describe: "点击 Done", action: { type: "click" }, ok: true, confidence: 101, index: 0, response_action_count: 9 });
-  assert.equal(timeline.at(-1).text, "点击 Done");
+  emit("action", { step: 2, describe: "Click Done", action: { type: "click" }, ok: true, confidence: 101, index: 0, response_action_count: 9 });
+  assert.equal(timeline.at(-1).text, "Click Done");
   assert.equal(timeline.at(-1).confidence, undefined);
 
   emit("gateway_session", {

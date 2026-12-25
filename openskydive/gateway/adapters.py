@@ -30,7 +30,9 @@ from ..protocol import (
     canonicalize_key_chord,
     validate_v3_action,
 )
-from ..providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError, Usage, open_provider_stream
+from ..providers.base import (
+    NormalizedEnvelopeError, PlanContext, Provider, ProviderError, ReadOnlyViolation, Usage, open_provider_stream,
+)
 from ..providers.factory import create_provider
 from ..providers.mock import MockProvider
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES, canonical_action_subset
@@ -457,7 +459,7 @@ class _StepAdapterSession(AdapterSession):
                     raise asyncio.CancelledError()
             except asyncio.CancelledError:
                 raise
-            except NormalizedEnvelopeError as exc:
+            except (NormalizedEnvelopeError, ReadOnlyViolation) as exc:
                 envelope_error = exc
             except Exception as exc:  # noqa: BLE001
                 perr = _map_provider_error(exc)

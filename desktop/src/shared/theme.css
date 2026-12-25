@@ -1,0 +1,55 @@
+/* Shared tokens for the HUD, settings and first-run windows. Follows the system appearance. */
+:root {
+  color-scheme: light dark;
+  --surface: #ffffff;
+  --surface-glass: rgba(255, 255, 255, 0.97);
+  --surface-raised: #f6f7f8;
+  --surface-sunken: #eff1f3;
+  --surface-hover: #e6e9ec;
+  --surface-on: #ffffff;
+  --line: rgba(15, 23, 42, 0.1);
+  --line-strong: rgba(15, 23, 42, 0.2);
+  --ink: #0e1116;
+  --ink-2: #4a525d;
+  --ink-3: #676f7b;
+  --accent: #0a6fe0;
+  --accent-soft: rgba(10, 111, 224, 0.1);
+  --solid: #0e1116;
+  --on-solid: #ffffff;
+  --ok: #0b7a4b;
+  --ok-soft: rgba(11, 122, 75, 0.1);
+  --warn: #8a5300;
+  --warn-soft: rgba(217, 131, 0, 0.13);
+  --danger: #c02626;
+  --danger-soft: rgba(208, 42, 42, 0.09);
+  --shadow: 0 18px 38px rgba(15, 23, 42, 0.2), 0 2px 8px rgba(15, 23, 42, 0.09);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #17191d;
+    --surface-glass: rgba(27, 29, 33, 0.97);
+    --surface-raised: #202327;
+    --surface-sunken: #2a2e33;
+    --surface-hover: #353a40;
+    --surface-on: #4a5058;
+    --line: rgba(255, 255, 255, 0.1);
+    --line-strong: rgba(255, 255, 255, 0.22);
+    --ink: #f4f5f7;
+    --ink-2: #bcc2ca;
+    --ink-3: #979fa9;
+    --accent: #6cb4ff;
+    --accent-soft: rgba(108, 180, 255, 0.14);
+    --solid: #f4f5f7;
+    --on-solid: #101215;
+    --ok: #63d6a0;
+    --ok-soft: rgba(99, 214, 160, 0.13);
+    --warn: #f4bd62;
+    --warn-soft: rgba(244, 189, 98, 0.13);
+    --danger: #ff908a;
+    --danger-soft: rgba(255, 120, 112, 0.13);
+    --shadow: 0 18px 38px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.3);
+  }
+}

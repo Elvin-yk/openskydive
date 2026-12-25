@@ -8,7 +8,32 @@ export interface ShellConfig {
   alwaysOnTop?: boolean;
 }
 
+export type PermissionState = "granted" | "missing" | "unknown";
+
+export interface DesktopAccess {
+  platform: string;
+  packaged: boolean;
+  /** Null on systems that do not gate these capabilities per application. */
+  permissions: Record<"screen" | "accessibility" | "microphone", PermissionState> | null;
+}
+
+/** First-run window only. Permission prompts open after an explicit click. */
+export interface WelcomeBridge {
+  access: () => Promise<DesktopAccess>;
+  requestAccess: (kind: "screen" | "accessibility" | "microphone") => Promise<void>;
+  startDemo: () => void;
+  relaunch: () => void;
+  finish: (openInput: boolean) => void;
+}
+
 export interface SkydiveShellBridge {
+  /** Resolved before the page loads. The choice is empty when it follows the system. */
+  language?: string;
+  languageChoice?: string;
+  setLanguage?: (language: string) => Promise<boolean>;
+  relaunch?: () => void;
+  openKeyPage?: (service: string) => void;
+  openLog?: () => void;
   getConfig: () => Promise<ShellConfig>;
   setOrbLayout: (layout: {
     expanded: boolean;
@@ -27,6 +52,8 @@ export interface SkydiveShellBridge {
     runtime: "real" | "virtual" | "browser";
   }) => void;
   openSettings: () => void;
+  openWelcome?: () => void;
+  welcome?: WelcomeBridge;
   closeSettings: () => void;
   minimizeSettings: () => void;
   minimizeHud: () => void;
@@ -198,7 +225,16 @@ export interface ProviderTestResult {
   models: string[];
   advertised?: Record<string, Partial<Record<"vision" | "generation" | "tools" | "response_format", boolean>>>;
   error?: string;
+  /** Set when the connection failed before the service could answer. */
+  reason?: "certificate";
   url?: string;
+}
+
+export interface ModelCheckResult {
+  ok: boolean;
+  latency_ms: number;
+  /** A fixed category from openskydive/providers/check.py. */
+  reason?: string;
 }
 
 export interface GatewayCapabilities {

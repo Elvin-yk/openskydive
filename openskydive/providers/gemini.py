@@ -10,7 +10,11 @@ from urllib.parse import quote
 
 import aiohttp
 
-from .base import PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text, build_system_prompt, prepare_screen_jpeg
+from .base import (
+    THINKING_TOKEN_LIMIT, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text, build_system_prompt,
+    prepare_screen_jpeg,
+)
+from .openai_compat import _decode_inclusive
 from .sse import iter_sse_data, raise_for_status
 
 
@@ -53,14 +57,19 @@ class GeminiProvider(Provider):
             prev_b64 = base64.b64encode(prepare_screen_jpeg(ctx.prev_screen)).decode("ascii")
             parts.append({"inlineData": {"mimeType": "image/jpeg", "data": prev_b64}})
         parts.append({"inlineData": {"mimeType": "image/jpeg", "data": image_b64}})
-        parts.append({"text": build_history_text(ctx)})
+        parts.append({"text": build_history_text(ctx, normalized=True)})
         return {
-            "systemInstruction": {"parts": [{"text": build_system_prompt(ctx)}]},
+            # Gemini locates things on a 0 to 1000 scale whatever the size of the picture.
+            "systemInstruction": {"parts": [{"text": build_system_prompt(ctx, normalized=True)}]},
             "contents": [{"role": "user", "parts": parts}],
-            "generationConfig": {"maxOutputTokens": 1024},
+            "generationConfig": {"maxOutputTokens": THINKING_TOKEN_LIMIT, "responseMimeType": "application/json"},
         }
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
+        # Coordinates need converting, so wait for the whole proposal.
+        yield _decode_inclusive("".join([chunk async for chunk in self._stream_text(ctx)]), ctx)
+
+    async def _stream_text(self, ctx: PlanContext) -> AsyncIterator[str]:
         self.last_usage = Usage()
         if not self.api_key:
             raise ProviderError("No API key configured for Gemini.", hint="Set GEMINI_API_KEY or paste a key in Settings.")
@@ -140,7 +149,7 @@ class GeminiProvider(Provider):
         payload = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {"maxOutputTokens": max_tokens},
+            "generationConfig": {"maxOutputTokens": max(max_tokens, THINKING_TOKEN_LIMIT)},
         }
         timeout = aiohttp.ClientTimeout(total=20, sock_connect=8)
         url = _generation_url(self.base_url, self.model, stream=False)

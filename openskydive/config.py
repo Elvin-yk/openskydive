@@ -24,7 +24,7 @@ logger = logging.getLogger("openskydive.config")
 
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "openai": {
-        "model": "gpt-4.1",
+        "model": "gpt-6-luna",
         "base_url": "https://api.openai.com/v1",
         "api_key_env": "OPENAI_API_KEY",
         "label": "OpenAI-compatible",
@@ -36,19 +36,19 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "label": "Codex CLI (ChatGPT)",
     },
     "anthropic": {
-        "model": "claude-sonnet-4-5",
+        "model": "claude-sonnet-5-6",
         "base_url": "https://api.anthropic.com",
         "api_key_env": "ANTHROPIC_API_KEY",
         "label": "Anthropic",
     },
     "gemini": {
-        "model": "gemini-2.5-flash",
+        "model": "gemini-3.8-flash",
         "base_url": "https://generativelanguage.googleapis.com",
         "api_key_env": "GEMINI_API_KEY",
         "label": "Google Gemini",
     },
     "deepseek": {
-        "model": "deepseek-chat",
+        "model": "deepseek-flash",
         "base_url": "https://api.deepseek.com/v1",
         "api_key_env": "DEEPSEEK_API_KEY",
         "label": "DeepSeek",

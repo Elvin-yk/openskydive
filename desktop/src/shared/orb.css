@@ -1,0 +1,93 @@
+/* The view on the way down: open sky, a curved horizon and first light along its edge.
+   Colour, speed and tilt carry the state. --level follows the microphone and lifts the horizon. */
+.orb-visual {
+  --orb-deep: #1746d1;
+  --orb-mid: #3d93ff;
+  --orb-light: #c4eaff;
+  --orb-ground: #12349c;
+  --orb-dawn: #ffb486;
+  --orb-drift: 13s;
+  --orb-bank: 5deg;
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 50%;
+  background: linear-gradient(180deg, var(--orb-deep), var(--orb-mid) 34%, var(--orb-light) 66%);
+  isolation: isolate;
+  transform: scale(calc(1 + var(--level, 0) * 0.1));
+  transition: transform 90ms linear;
+}
+
+.orb-visual::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24), inset 0 -6px 12px rgba(3, 20, 90, 0.22);
+}
+
+.orb-cloud {
+  position: absolute;
+  border-radius: 46% 54% 58% 42% / 52% 44% 56% 48%;
+  filter: blur(calc(var(--orb-size, 58px) * 0.08));
+  will-change: transform;
+}
+
+.orb-cloud.a {
+  inset: 6% 34% 52% -16%;
+  background: var(--orb-light);
+  opacity: 0.8;
+  animation: orb-drift-a var(--orb-drift) ease-in-out infinite alternate;
+}
+
+.orb-cloud.b {
+  inset: 26% -14% 38% 46%;
+  background: #ffffff;
+  opacity: 0.7;
+  animation: orb-drift-b calc(var(--orb-drift) * 1.3) ease-in-out infinite alternate;
+}
+
+/* Much wider than the orb, so only its upper curve shows. It tilts around the centre of the orb. */
+.orb-horizon {
+  position: absolute;
+  inset: 64% -45% -79% -45%;
+  border-radius: 50%;
+  background: linear-gradient(180deg, var(--orb-mid), var(--orb-ground) 26%);
+  box-shadow:
+    0 calc(var(--orb-size, 58px) * -0.012) calc(var(--orb-size, 58px) * 0.03) #fff6ea,
+    0 calc(var(--orb-size, 58px) * -0.04) calc(var(--orb-size, 58px) * 0.13) calc(var(--orb-size, 58px) * 0.03) var(--orb-dawn);
+  transform-origin: 50% -12%;
+  translate: 0 calc(var(--level, 0) * -13%);
+  transition: translate 90ms linear;
+  animation: orb-bank calc(var(--orb-drift) * 0.7) ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes orb-drift-a {
+  from { transform: translate(-8%, -6%) scale(1); }
+  to { transform: translate(34%, 14%) rotate(40deg) scale(1.16); }
+}
+
+@keyframes orb-drift-b {
+  from { transform: translate(8%, 6%) scale(1.08); }
+  to { transform: translate(-42%, -22%) rotate(-50deg) scale(0.9); }
+}
+
+@keyframes orb-bank {
+  from { transform: rotate(calc(var(--orb-bank) * -1)); }
+  to { transform: rotate(var(--orb-bank)); }
+}
+
+.orb-visual.listening { --orb-deep: #0f5fe0; --orb-mid: #2f9bff; --orb-light: #8fd3ff; --orb-drift: 4.5s; }
+.orb-visual.listening .orb-cloud.b { opacity: 0.3; } /* Keeps the white microphone readable. */
+.orb-visual.transcribing, .orb-visual.running { --orb-drift: 2.8s; --orb-bank: 15deg; }
+.orb-visual.paused { --orb-deep: #b86400; --orb-mid: #f2a531; --orb-light: #ffe7b8; --orb-ground: #8f4a00; --orb-dawn: #fff0c4; --orb-drift: 24s; }
+.orb-visual.confirm { --orb-deep: #b31d1d; --orb-mid: #f05a4f; --orb-light: #ffd3c9; --orb-ground: #8c1212; --orb-dawn: #ffe0b8; --orb-drift: 6s; }
+.orb-visual.offline { --orb-deep: #59626e; --orb-mid: #8d97a4; --orb-light: #ccd3db; --orb-ground: #48505b; --orb-dawn: #e3e7ec; --orb-drift: 30s; }
+
+@media (prefers-reduced-motion: reduce) {
+  .orb-cloud, .orb-horizon { animation: none; }
+  .orb-visual { transform: none; }
+}

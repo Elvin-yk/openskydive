@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
+
+from .sse import BAD_KEY
+
+logger = logging.getLogger("openskydive.providers.catalog")
 
 
 def _models_url(base_url: str, provider: str = "openai") -> str:
@@ -56,6 +62,8 @@ async def probe_provider(
     t0 = time.perf_counter()
 
     def result(ok: bool, status: int, **details: Any) -> dict[str, Any]:
+        logger.log(logging.INFO if ok else logging.WARNING, "Model list %s: %s, HTTP %s, %s", "read" if ok else "failed",
+                   urlsplit(url).hostname, status or "none", details.get("error") or f"{len(details['models'])} models")
         return {"ok": ok, "status": status, "latency_ms": round((time.perf_counter() - t0) * 1000, 1),
                 "models": [], **details}
 
@@ -64,11 +72,16 @@ async def probe_provider(
             async with session.get(url, headers=headers, allow_redirects=False) as resp:
                 if not 200 <= resp.status < 300:
                     # Untrusted diagnostics may echo credentials.
+                    status = resp.status
+                    if status == 400 and BAD_KEY in (await resp.text(errors="replace")).lower():
+                        status = 401
                     reason = {401: "Invalid API key", 403: "Access denied", 404: "Model list unavailable"}.get(
-                        resp.status, "Model list request failed"
+                        status, "Model list request failed"
                     )
-                    return result(False, resp.status, error=f"{reason} (HTTP {resp.status}).")
+                    return result(False, status, error=f"{reason} (HTTP {resp.status}).")
                 data = await resp.json(content_type=None)
+    except aiohttp.ClientConnectorCertificateError:
+        return result(False, 0, reason="certificate", error="Could not verify the service's certificate.")
     except Exception as exc:  # noqa: BLE001
         return result(False, 0, error=f"Could not read model list ({type(exc).__name__}).")
 

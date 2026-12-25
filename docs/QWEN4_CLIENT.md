@@ -12,7 +12,7 @@ Holo 3.1 client paths remain unchanged, and the previous
 
 | Item | Value |
 | --- | --- |
-| Desktop preset | **A · Qwen4 网关** (turn-based / Step gateway) |
+| Desktop preset | **A · Qwen4 gateway** (turn-based / Step gateway) |
 | `gateway_profile` | `qwen4` (explicitly selects the Qwen4 adapter; the gateway also accepts `step`/`auto` when Qwen4 is the configured provider) |
 | Optional `gateway_frame_width` | `0` auto (default, existing loopback/remote rules), `1280` 720p, `1920` 1080p |
 | Loaded profile | Architecture A, transport `gateway`, mode `step`, `realtime=false`, `temporal_context=false` |
@@ -26,7 +26,7 @@ flag is present, matching the client resolver in
 
 ## Settings UI behavior
 
-Selecting **A → Qwen4 网关** shows a Qwen4 panel and a **测试 Qwen4 网关能力** button.
+Selecting **A → Qwen4 gateway** shows a Qwen4 panel and a **Test Qwen4 gateway** button.
 
 - **Model facts.** The panel states that `Qwen/Qwen4-35B-A3B` / FP8 is used, SGLang
   1.0.1 is verified with `--trust-remote-code --reasoning-parser qwen4`, vLLM 0.35.0
@@ -38,7 +38,7 @@ Selecting **A → Qwen4 网关** shows a Qwen4 panel and a **测试 Qwen4 网关
   (`enable_thinking=false`, `reasoning_effort=off`). This is a server request setting,
   not a client-side toggle; explicit environment overrides are documented in
   [QWEN4_INTEGRATION.md](QWEN4_INTEGRATION.md).
-- **Resolution.** `自动`, `720p (1280px)` and `1080p (1920px)` set
+- **Resolution.** `Auto`, `720p (1280px)` and `1080p (1920px)` set
   `gateway_frame_width`. The client passes this as a maximum width request to
   `GatewayClient`; the negotiated gateway `max_frame_width` still caps the transmitted
   frame. Selecting 1080p fails the capability test unless the gateway advertises a
@@ -56,7 +56,7 @@ Selecting **A → Qwen4 网关** shows a Qwen4 panel and a **测试 Qwen4 网关
   (compact_v2 preset), optional `think:`/`thought:` lines, action chunk limit (1–3),
   response-level confidence metadata (single 0–100 scalar; calibrated confidence head
   separately flagged), MTP metadata, frame width, visual budget and readiness.
-- **CrossLink / native audio.** A **CrossLink 原生音频（网关已声明）** toggle appears
+- **CrossLink / native audio.** A **CrossLink native audio (declared by the gateway)** toggle appears
   only when the gateway advertises `crosslink` or `native_audio`, or model
   `features.audio_crosslink`, or both `audio` and `incremental_audio`. The Qwen4
   adapter currently advertises none of these, so the toggle stays hidden/disabled and
@@ -71,14 +71,14 @@ Selecting **A → Qwen4 网关** shows a Qwen4 panel and a **测试 Qwen4 网关
 - `think:` / `thought:` output and optional `thought` fields appear as `thought`
   timeline entries.
 - Response-level confidence (single finite scalar `0..100`) is validated once and
-  displayed on proposals/actions (e.g. `置信度 82.4`); invalid values (`>100`, `NaN`,
+  displayed on proposals/actions (e.g. `confidence 82.4`); invalid values (`>100`, `NaN`,
   strings, booleans) are ignored. Per-action confidence arrays remain rejected by the
   protocol parser.
 - Multi-action responses (1–3 chunks) show the chunk position/count on action items
-  (e.g. `动作 1/3`).
+  (e.g. `Action 1/3`).
 - `confidence_decision` events are retained in daemon status for diagnostics.
 - `gateway_session` events forward negotiated `capabilities`, `model` identity and
-  `readiness`. The HUD shows a `Qwen4 · 就绪/未验证/不可用` pill for Qwen4 sessions
+  `readiness`. The HUD shows a `Qwen4 · Ready/Not verified/Unavailable` pill for Qwen4 sessions
   (and continues to show `Holo4 · …` for legacy Holo4 sessions). The task panel shows
   the same planner/confidence summary, with `qwen4` mapped to `Qwen4-35B-A3B`.
 - Canonical key chords (`meta+r`, `enter`, etc.) are canonicalized by the gateway/client
@@ -92,8 +92,8 @@ output, confidence value, annotation or capability flag authorizes input. Changi
 saved values normalize to `0` (existing behavior). The daemon only sends the configured
 width and still applies the negotiated cap.
 
-To roll back, select a previous preset (for example **A · 分步网关** or the legacy
-**A · Holo4 网关**). The client writes `gateway_frame_width=0` when leaving a visual
+To roll back, select a previous preset (for example **A · Step gateway** or the legacy
+**A · Holo4 gateway**). The client writes `gateway_frame_width=0` when leaving a visual
 gateway preset and the existing provider routes keep their defaults. Removing the
 `qwen4` provider/adapter returns `step`/`auto` routing to the previous adapters; the
 legacy `holo4` route is untouched.

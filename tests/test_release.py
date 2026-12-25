@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,7 @@ import zipfile
 import pytest
 import yaml
 
-from scripts import check_install, release
+from scripts import check_install, release, release_macos
 
 
 def write_versions(root, python, desktop):
@@ -160,6 +161,50 @@ def test_portable_check_uses_the_tested_zip_before_staging():
     assert "if" not in check and not check.get("continue-on-error")
 
 
+def test_macos_image_is_built_only_for_releases_from_pinned_inputs():
+    job = workflow("ci")["jobs"]["macos-app"]
+    assert job["if"] == "inputs.stage-release" and "permissions" not in job
+    ids = [s.get("id") for s in job["steps"]]
+    assert ids.index("build") < ids.index("upload")
+    for digest in (release_macos.RUNTIME_SHA256, release_macos.CLICLICK_SHA256):
+        assert re.fullmatch(r"[0-9a-f]{64}", digest)
+
+    def locked(name):
+        lines = (release.ROOT / "scripts" / name).read_text(encoding="utf-8").splitlines()
+        rows = [line for line in lines if not line.startswith("#")]
+        assert all(re.fullmatch(r"\S+==\S+ --hash=sha256:[0-9a-f]{64}", row) for row in rows)
+        return {row.split()[0] for row in rows}
+
+    windows = {name for name in locked("windows-runtime.txt") if not name.startswith("comtypes==")}
+    assert locked("macos-runtime.txt") == windows
+
+
+def test_every_built_page_ships_in_both_desktop_bundles():
+    config = (release.DESKTOP / "vite.config.ts").read_text(encoding="utf-8")
+    assert set(re.findall(r'"(\w+\.html)"', config)) == set(release.PAGES)
+
+
+def test_both_desktop_bundles_ship_every_interface_language(tmp_path, monkeypatch):
+    desktop = tmp_path / "desktop"
+    for name in ("main.cjs", "preload.cjs", "winfocus.py"):
+        (desktop / "electron").mkdir(parents=True, exist_ok=True)
+        (desktop / "electron" / name).touch()
+    (desktop / "dist/assets").mkdir(parents=True)
+    (desktop / "dist/assets/page.js").touch()
+    for name in release.PAGES:
+        (desktop / "dist" / name).write_text('<script src="./assets/page.js"></script>', encoding="utf-8")
+    (desktop / "package.json").write_text('{"name": "app", "version": "1.0.0", "main": "main.cjs"}', encoding="utf-8")
+    shutil.copytree(release.DESKTOP / "locales", desktop / "locales")
+    monkeypatch.setattr(release, "DESKTOP", desktop)
+    app = tmp_path / "app"
+    release.install_client(app)
+    release.check_pages(app)
+    assert {p.name for p in (app / "locales").iterdir()} == {p.name for p in (desktop / "locales").iterdir()}
+    shutil.rmtree(app / "locales")
+    with pytest.raises(ValueError, match="interface languages"):
+        release.check_pages(app)
+
+
 def test_a_corrupt_portable_reference_is_never_extracted_or_replaced(tmp_path, monkeypatch):
     monkeypatch.setattr(release, "ROOT", tmp_path)
     monkeypatch.setattr(release, "download", lambda *_: pytest.fail("unexpected reference download"))
@@ -241,7 +286,8 @@ def test_only_the_tag_job_can_publish():
     assert download["with"]["digest-mismatch"] == "error"
 
 
-@pytest.mark.parametrize("case", ["stable", "prerelease", "missing", "changed", "extra", "manifest", "moved"])
+@pytest.mark.parametrize("case", ["stable", "prerelease", "missing", "changed", "extra", "manifest", "moved",
+                                  "changed_image", "missing_image"])
 def test_publisher_runs_only_for_the_verified_bytes_and_commit(tmp_path, case):
     if sys.platform == "win32":
         bash = Path(shutil.which("git") or "").parent.parent / "bin/bash.exe"
@@ -259,11 +305,16 @@ def test_publisher_runs_only_for_the_verified_bytes_and_commit(tmp_path, case):
         f"openskydive-{python}-py3-none-any.whl", f"openskydive-{python}.tar.gz",
         f"OpenSkydive-{tag[1:]}-windows-x64.zip",
     ]
+    image = f"OpenSkydive-{tag[1:]}-macos-arm64.dmg"
     manifest = tmp_path / "SHA256SUMS"
     for name in names:
         (tmp_path / name).write_bytes(name.encode())
     release.write_checksums(tmp_path, [tmp_path / name for name in names])
     expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    (tmp_path / image).write_bytes(image.encode())
+    line = f"{hashlib.sha256(image.encode()).hexdigest()} *{image}\n"
+    (tmp_path / "SHA256SUMS-macos").write_text(line, encoding="ascii", newline="\n")
+    combined = manifest.read_text(encoding="ascii") + line
     if case == "changed":
         (tmp_path / names[0]).write_bytes(b"tampered")
     elif case == "missing":
@@ -272,6 +323,10 @@ def test_publisher_runs_only_for_the_verified_bytes_and_commit(tmp_path, case):
         (tmp_path / "openskydive-extra-py3-none-any.whl").touch()
     elif case == "manifest":
         manifest.write_bytes(b"")
+    elif case == "changed_image":
+        (tmp_path / image).write_bytes(b"tampered")
+    elif case == "missing_image":
+        (tmp_path / image).unlink()
 
     # Override gh before running the workflow commands. No GitHub token or network is needed.
     script = """
@@ -292,6 +347,7 @@ gh() {
         [bash, "--noprofile", "--norc", "-c", script], cwd=tmp_path, capture_output=True,
         env={
             "EXPECTED_SHA256": expected, "ARTIFACT_ID": "123", "GITHUB_REF_NAME": tag,
+            "EXPECTED_MACOS_SHA256": hashlib.sha256(line.encode()).hexdigest(), "MACOS_ARTIFACT_ID": "124",
             "GITHUB_STEP_SUMMARY": "summary",
             "GITHUB_REF": f"refs/tags/{tag}", "GITHUB_REPOSITORY": "test/repo",
             "GITHUB_SHA": "old-commit" if case == "moved" else "commit",
@@ -305,6 +361,7 @@ gh() {
     assert result.returncode == 0, result.stderr
     args = published.read_text().splitlines()
     assert args[:3] == ["release", "create", tag]
-    assert args[-4:] == ["SHA256SUMS", *names]
+    assert args[-5:] == ["SHA256SUMS", *names, image]
+    assert manifest.read_text(encoding="ascii") == combined
     assert "--verify-tag" in args
     assert ("--prerelease" in args) == ("--latest=false" in args) == prerelease

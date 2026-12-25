@@ -1,8 +1,8 @@
 # Holo4-35B-A3B desktop client preset
 
 > **Legacy experimental preset.** The new first-class base model preset is
-> **A · Qwen4 网关**; see [QWEN4_CLIENT.md](QWEN4_CLIENT.md) and
-> [QWEN4_INTEGRATION.md](QWEN4_INTEGRATION.md). The **A · Holo4 网关** preset
+> **A · Qwen4 gateway**; see [QWEN4_CLIENT.md](QWEN4_CLIENT.md) and
+> [QWEN4_INTEGRATION.md](QWEN4_INTEGRATION.md). The **A · Holo4 gateway** preset
 > remains available for compatibility.
 
 This note describes the desktop client/settings/HUD/connection adaptation for the
@@ -15,7 +15,7 @@ Qwen and Holo 3.1 client paths remain unchanged.
 
 | Item | Value |
 | --- | --- |
-| Desktop preset | **A · Holo4 网关** (turn-based / Step gateway) |
+| Desktop preset | **A · Holo4 gateway** (turn-based / Step gateway) |
 | `gateway_profile` | `holo4` (explicitly selects the Holo4 adapter; the gateway also accepts `step`/`auto` when Holo4 is the configured provider) |
 | Optional `gateway_frame_width` | `0` auto (default, existing loopback/remote rules), `1280` 720p, `1920` 1080p |
 | Loaded profile | Architecture A, transport `gateway`, mode `step`, `realtime=false`, `temporal_context=false` |
@@ -29,10 +29,10 @@ stale `realtime` flag is present, matching the client resolver in
 
 ## Settings UI behavior
 
-Selecting **A → Holo4 网关** shows a Holo4 panel and a **测试 Holo4 网关能力**
+Selecting **A → Holo4 gateway** shows a Holo4 panel and a **Test Holo4 gateway**
 button.
 
-- **Resolution.** `自动`, `720p (1280px)` and `1080p (1920px)` set
+- **Resolution.** `Auto`, `720p (1280px)` and `1080p (1920px)` set
   `gateway_frame_width`. The client passes this as a maximum width request to
   `GatewayClient`; the negotiated gateway `max_frame_width` still caps the
   transmitted frame. Selecting 1080p fails the capability test unless the
@@ -51,7 +51,7 @@ button.
   limit (1–3), response-level confidence metadata (single 0–100 scalar;
   calibrated confidence head separately flagged), MTP metadata, frame width,
   visual budget and readiness.
-- **CrossLink / native audio.** A **CrossLink 原生音频（网关已声明）** toggle
+- **CrossLink / native audio.** A **CrossLink native audio (declared by the gateway)** toggle
   appears only when the gateway advertises `crosslink` or `native_audio`, or
   model `features.audio_crosslink`, or both `audio` and `incremental_audio`.
   Otherwise the UI states that audio is not declared and keeps the external STT
@@ -66,14 +66,14 @@ button.
 - `think:` / `thought:` output and optional `thought` fields appear as
   `thought` timeline entries.
 - Response-level confidence (single finite scalar `0..100`) is validated once
-  and displayed on proposals/actions (e.g. `置信度 82.4`); invalid values
+  and displayed on proposals/actions (e.g. `confidence 82.4`); invalid values
   (`>100`, `NaN`, strings, booleans) are ignored. Per-action confidence arrays
   remain rejected by the protocol parser.
 - Multi-action responses (1–3 chunks) show the chunk position/count on action
-  items (e.g. `动作 1/3`).
+  items (e.g. `Action 1/3`).
 - `confidence_decision` events are retained in daemon status for diagnostics.
 - `gateway_session` events forward negotiated `capabilities`, `model` identity
-  and `readiness`. The HUD shows a `Holo4 · 就绪/未验证/不可用` pill for Holo4
+  and `readiness`. The HUD shows a `Holo4 · Ready/Not verified/Unavailable` pill for Holo4
   sessions and the task panel shows the same planner/confidence summary.
 - Canonical key chords (`meta+r`, `enter`, etc.) are canonicalized by the
   gateway/client protocol parser and pass through the desktop unchanged.
@@ -86,7 +86,7 @@ Changing `gateway_frame_width` is validated to `0`, `1280` or `1920` by the
 settings API; invalid saved values normalize to `0` (existing behavior). The
 daemon only sends the configured width and still applies the negotiated cap.
 
-To roll back, select a previous preset (for example **A · 分步网关**). The client
+To roll back, select a previous preset (for example **A · Step gateway**). The client
 writes `gateway_frame_width=0` when leaving Holo4 and the existing provider
 routes keep their defaults. Removing the `holo4` provider/adapter returns
 `step`/`auto` routing to the previous adapters.

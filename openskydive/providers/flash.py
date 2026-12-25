@@ -14,7 +14,7 @@ from PIL import Image
 from ..actions import model_screen_size
 from ..control_hints import FEEDBACK, MAX_HINT_BYTES, visible_centers
 from ..ui_elements import Box, ControlSnapshot
-from .base import NormalizedEnvelopeError, PlanContext, ProviderError, VISION_RULE, image_data_url
+from .base import NormalizedEnvelopeError, PlanContext, ProviderError, VISION_RULE, image_data_url, restricted_action
 from .desktop_stream import UnexpectedDesktopFields, validate_desktop_step
 
 # Restrict cropping to an identified foreground. Explicit desktop and cross-window
@@ -303,7 +303,7 @@ def decode(data: dict[str, Any], ctx: PlanContext) -> str:
     if ctx.response_types and kind not in ctx.response_types:
         if kind == "done" and ctx.next_arrow and not ctx.metadata.get("read_only"):
             raise NormalizedEnvelopeError("premature_done")
-        raise ProviderError("Unexpected Flash action for a restricted turn.")
+        raise restricted_action(ctx, kind, "Unexpected Flash action for a restricted turn.")
     turn.selected = None
     turn.refine = False
     if "target" in item:
