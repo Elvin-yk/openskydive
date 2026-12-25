@@ -43,6 +43,7 @@ export interface SkydiveShellBridge {
     anchor?: "bottom-right" | "auto";
   }) => void;
   moveOrbBy: (dx: number, dy: number) => void;
+  dodgePoint?: (x: number, y: number) => void;
   showOrbContextMenu: (state: {
     expanded: boolean;
     active: boolean;

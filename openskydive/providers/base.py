@@ -36,10 +36,20 @@ THINKING_TOKEN_LIMIT = 8192
 class ProviderError(RuntimeError):
     """A model provider could not produce a plan."""
 
-    def __init__(self, message: str, *, hint: str = "", status: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        hint: str = "",
+        status: int | None = None,
+        retryable: bool = False,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(message)
         self.hint = hint
         self.status = status
+        self.retryable = bool(retryable)
+        self.retry_after = retry_after
 
 
 class NormalizedEnvelopeError(ProviderError):
@@ -370,15 +380,52 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bo
     return "\n".join(parts)
 
 
-def history_feedback(item: dict[str, Any], *, normalized: bool) -> tuple[str, str]:
+def history_feedback(
+    item: dict[str, Any],
+    *,
+    normalized: bool,
+    screen_size: tuple[int, int] | None = None,
+) -> tuple[str, str]:
     """Keep native pointer coordinates out of normalized model turns."""
     action = item.get("action") or {}
     kind = action.get("type", "?")
     detail = item.get("detail", "")
     if normalized and kind in {"click", "double_click", "right_click", "move", "drag"}:
-        label = action.get("label") or ""
-        return f"{kind} {label}".strip(), "" if item.get("ok") else detail
-    return item.get("describe", kind), detail
+        label = str(action.get("label") or "").strip()
+        coord_part = ""
+        if (
+            screen_size is not None
+            and screen_size[0] > 0
+            and screen_size[1] > 0
+            and action.get("x") is not None
+            and action.get("y") is not None
+        ):
+            from ..protocol import ProtocolError
+            from ..protocol.actions_v2 import pixel_to_norm1000
+
+            try:
+                nx = pixel_to_norm1000(int(action["x"]), screen_size[0])
+                ny = pixel_to_norm1000(int(action["y"]), screen_size[1])
+                if kind == "drag" and action.get("to_x") is not None and action.get("to_y") is not None:
+                    ntx = pixel_to_norm1000(int(action["to_x"]), screen_size[0])
+                    nty = pixel_to_norm1000(int(action["to_y"]), screen_size[1])
+                    coord_part = f"({nx}, {ny}) -> ({ntx}, {nty})"
+                else:
+                    coord_part = f"({nx}, {ny})"
+            except (ValueError, TypeError, ProtocolError):
+                coord_part = ""
+        desc = " ".join(part for part in (kind, coord_part, label) if part)
+        detail = "" if item.get("ok") else detail
+    else:
+        desc = item.get("describe", kind)
+    if item.get("ok") is True and item.get("screen_changed") is False:
+        note = (
+            "repeated action produced no visible screen change; try a different target, double-click, scroll, or shortcut"
+            if item.get("repeat_warning") is True
+            else "no visible screen change"
+        )
+        detail = f"{detail}; {note}" if detail else note
+    return desc, detail
 
 
 def build_history_text(
@@ -449,7 +496,7 @@ def build_history_text(
             if item.get("kind") == "denied":
                 lines.append(f"#{step} [safety] {item.get('detail', 'action denied')}")
                 continue
-            description, detail = history_feedback(item, normalized=normalized)
+            description, detail = history_feedback(item, normalized=normalized, screen_size=ctx.screen_size)
             lines.append(f"#{step} {item.get('action', {}).get('type', '?')}: {description} -> "
                          f"{'ok' if item.get('ok') else 'FAILED'}: {detail}")
         lines.append("")

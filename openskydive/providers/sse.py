@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import logging
+import math
 from typing import AsyncIterator
 
 import aiohttp
@@ -61,6 +62,7 @@ async def iter_sse_data(resp: aiohttp.ClientResponse) -> AsyncIterator[str]:
 BAD_KEY = "api_key_invalid"
 # Providers report an empty balance as 400, 402, 403 or 429.
 _NO_CREDIT = ("insufficient_quota", "insufficient balance", "insufficient credit", "credit balance is too low", "arrearage")
+_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504, 529})
 
 
 async def raise_for_status(resp: aiohttp.ClientResponse, provider: str, hint: str = "") -> None:
@@ -90,4 +92,15 @@ async def raise_for_status(resp: aiohttp.ClientResponse, provider: str, hint: st
         hint = hint or "Check the model name and base URL in Settings."
     elif resp.status == 429:
         hint = hint or "Rate limited — wait a moment or try a faster/smaller model."
-    raise ProviderError(msg, hint=hint, status=resp.status)
+    retryable = resp.status in _RETRYABLE_STATUSES
+    retry_after: float | None = None
+    if retryable:
+        raw_after = resp.headers.get("Retry-After")
+        if raw_after:
+            try:
+                parsed_after = float(raw_after.strip())
+                if math.isfinite(parsed_after) and parsed_after > 0:
+                    retry_after = max(0.1, min(5.0, parsed_after))
+            except ValueError:
+                pass
+    raise ProviderError(msg, hint=hint, status=resp.status, retryable=retryable, retry_after=retry_after)

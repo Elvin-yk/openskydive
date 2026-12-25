@@ -909,3 +909,305 @@ def test_create_provider_returns_direct_openai_without_tiered_wrapper():
     p = create_provider(Settings(provider="openai", base_url="http://127.0.0.1:1/v1", model="m", api_key="k"))
     assert isinstance(p, OpenAICompatProvider)
     assert not isinstance(p, TieredProvider)
+
+
+def test_format_retry_resets_after_successful_step():
+    from openskydive.providers.base import NormalizedEnvelopeError
+
+    class TwoGlitchesProvider(Provider):
+        name = "two-glitches"
+        streaming = True
+
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        async def stream_raw(self, ctx):
+            self.calls += 1
+            if self.calls in (1, 3):
+                raise NormalizedEnvelopeError("extra_fields")
+            if self.calls == 2:
+                yield '{"action": {"type": "key", "keys": "enter"}}'
+            else:
+                yield '{"action": {"type": "done", "text": "ok"}}'
+
+    async def scenario():
+        prov = TwoGlitchesProvider()
+        engine, _, store, events, _ = make_engine(
+            settings=Settings(
+                provider="mock", local_fast_commands=False, grounding_anchor=False,
+                monitor="off", step_delay_ms=0, ui_settle=False, takeover_guard=False, max_steps=10,
+            ),
+            provider=prov,
+        )
+        try:
+            res = await asyncio.wait_for(engine.run_task("Press enter then finish"), timeout=4)
+            assert res["status"] == "done", events[-5:]
+            assert prov.calls == 4
+            assert len([e for e in events if e["type"] == "model_format"]) == 2
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_direct_action_error_gets_one_pre_input_retry():
+    class MalformedActionProvider(Provider):
+        name = "malformed-action"
+        streaming = True
+
+        def __init__(self, fail_times: int):
+            super().__init__()
+            self.fail_times = fail_times
+            self.calls = 0
+
+        async def stream_raw(self, ctx):
+            self.calls += 1
+            if self.calls <= self.fail_times:
+                yield '{"action": {"type": "bogus_op"}}'
+            else:
+                yield '{"action": {"type": "done", "text": "recovered"}}'
+
+    async def scenario():
+        for fail_times, expected in ((1, "done"), (2, "error")):
+            prov = MalformedActionProvider(fail_times)
+            engine, _, store, events, _ = make_engine(
+                settings=Settings(
+                    provider="mock", local_fast_commands=False, grounding_anchor=False,
+                    monitor="off", step_delay_ms=0, ui_settle=False, takeover_guard=False, max_steps=10,
+                ),
+                provider=prov,
+            )
+            try:
+                res = await asyncio.wait_for(engine.run_task("Finish"), timeout=4)
+                assert res["status"] == expected, (fail_times, events[-5:])
+                assert prov.calls == 2
+            finally:
+                await engine.close()
+                store.close()
+
+    asyncio.run(scenario())
+
+
+def test_gateway_retryable_invalid_action_gets_one_retry():
+    from types import SimpleNamespace
+    from openskydive.agent import SessionInfo
+    from openskydive.protocol import INVALID_ACTION
+
+    async def scenario():
+        engine, _, store, events, _ = make_engine(
+            settings=Settings(provider="mock", monitor="off", takeover_guard=False),
+        )
+        queue: asyncio.Queue = asyncio.Queue()
+        queue.put_nowait({
+            "type": "turn.failed",
+            "session_id": "gw-1",
+            "turn_id": "t-1",
+            "error": {"code": INVALID_ACTION, "message": "TLive-Omni output did not parse", "retryable": True},
+        })
+        fake_gw = SimpleNamespace(
+            session_id="gw-1",
+            session_capabilities={},
+            route="tlive-omni-4bit",
+            next_event=queue.get,
+            cancel_turn=lambda *a, **kw: asyncio.sleep(0),
+        )
+        s = SessionInfo(id="s-gw", task="click", started_at=0.0)
+        try:
+            outcome = await engine._consume_gateway_turn(s, fake_gw, "t-1", set())
+            assert outcome == "invalid_envelope"
+            assert any(e["type"] == "model_format" and e["data"]["reason"] == "invalid_action" for e in events)
+        finally:
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_wait_duration_clamped_and_noop_removed_from_desktop_tool():
+    from openskydive.providers.base import ProviderError
+    from openskydive.providers.desktop_stream import validate_desktop_step
+    from openskydive.providers.openai_compat import DESKTOP_TOOL_DEFINITION
+
+    props = DESKTOP_TOOL_DEFINITION["function"]["parameters"]["properties"]["steps"]["items"]["properties"]
+    assert "noop" not in props["type"]["enum"]
+    assert props["duration_ms"]["maximum"] == 15000
+    assert validate_desktop_step({"type": "wait", "duration_ms": 20000}, vision_only=False)["duration_ms"] == 15000
+    with pytest.raises(ProviderError):
+        validate_desktop_step({"type": "wait", "duration_ms": 35000}, vision_only=False)
+
+
+def test_transient_http_503_and_429_retry_then_succeed_while_402_fails_immediately():
+    from openskydive.providers.base import ProviderError
+
+    class FlakyProvider(Provider):
+        name = "flaky"
+        streaming = True
+
+        def __init__(self, statuses: list[int]):
+            super().__init__()
+            self.statuses = list(statuses)
+            self.calls = 0
+
+        async def stream_raw(self, ctx):
+            self.calls += 1
+            if self.calls <= len(self.statuses):
+                status = self.statuses[self.calls - 1]
+                raise ProviderError(
+                    f"API error {status}",
+                    status=status,
+                    retryable=status in (429, 503),
+                    retry_after=0.05 if status in (429, 503) else None,
+                )
+            yield '{"action": {"type": "done", "text": "ok"}}'
+
+    async def scenario():
+        for statuses, expected_status, expected_calls in (
+            ([429, 503], "done", 3),
+            ([402], "error", 1),
+        ):
+            prov = FlakyProvider(statuses)
+            engine, _, store, events, _ = make_engine(
+                settings=Settings(
+                    provider="mock", local_fast_commands=False, grounding_anchor=False,
+                    monitor="off", step_delay_ms=0, ui_settle=False, takeover_guard=False,
+                ),
+                provider=prov,
+            )
+            try:
+                res = await asyncio.wait_for(engine.run_task("Finish"), timeout=4)
+                assert res["status"] == expected_status, (statuses, events[-5:])
+                assert prov.calls == expected_calls
+            finally:
+                await engine.close()
+                store.close()
+
+    asyncio.run(scenario())
+
+
+def test_screen_changed_populates_effect_norm1000_history_and_repeat_warning(monkeypatch):
+    from PIL import Image
+    from openskydive.providers.base import history_feedback
+
+    class ClickLoopProvider(Provider):
+        name = "click-loop"
+        streaming = True
+
+        def __init__(self):
+            super().__init__()
+            self.contexts = []
+
+        async def stream_raw(self, ctx):
+            self.contexts.append(ctx)
+            yield '{"action": {"type": "click", "x": 640, "y": 360, "label": "Center"}}'
+
+    async def scenario():
+        prov = ClickLoopProvider()
+        engine, rt, store, events, _ = make_engine(
+            settings=Settings(
+                provider="mock", local_fast_commands=False, grounding_anchor=False,
+                monitor="off", step_delay_ms=0, ui_settle=False, takeover_guard=False, loop_guard=True,
+            ),
+            provider=prov,
+        )
+        monkeypatch.setattr(type(rt), "size", property(lambda self: (1920, 1080)))
+        static = Image.new("RGB", (1920, 1080), (40, 40, 40))
+
+        async def capture():
+            return static
+
+        rt.capture = capture
+        try:
+            res = await asyncio.wait_for(engine.run_task("Click center"), timeout=4)
+            assert res["status"] == "error"
+            assert any(e["data"].get("code") == "loop_guard" for e in events)
+            assert prov.contexts[1].history[-1]["screen_changed"] is False
+            assert prov.contexts[1].history[-1]["effect"] == "unchanged"
+            assert not prov.contexts[1].history[-1].get("repeat_warning")
+            assert prov.contexts[2].history[-1]["repeat_warning"] is True
+            desc, detail = history_feedback(prov.contexts[1].history[-1], normalized=True, screen_size=(1920, 1080))
+            assert "(500, 500)" in desc and "1920" not in desc and "1080" not in desc
+            assert "no visible screen change" in detail
+            _, repeat_detail = history_feedback(prov.contexts[2].history[-1], normalized=True, screen_size=(1920, 1080))
+            assert "repeated action" in repeat_detail
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_stale_observation_backs_off_in_real_mode():
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        engine, rt, store, _, _ = make_engine(
+            settings=Settings(
+                provider="mock", local_fast_commands=False, grounding_anchor=False,
+                monitor="off", step_delay_ms=0, ui_settle=False, takeover_guard=False,
+            ),
+        )
+        rt.mode = "real"
+        delays = []
+
+        async def fake_sleep(ms, interrupted=None):
+            delays.append(ms)
+            return False
+
+        rt.sleep_interruptible = fake_sleep
+        engine._run_turn = AsyncMock(return_value="stale_observation")
+        try:
+            res = await asyncio.wait_for(engine.run_task("Wait"), timeout=4)
+            assert res["status"] == "error"
+            assert delays == [150, 300, 450]
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+def test_hud_dodge_replans_when_orb_clears_and_refuses_if_still_obscured():
+    from openskydive.actions import Action, ParsedPlan
+    from openskydive.agent import SessionInfo
+    from openskydive.client.turns import Turn
+    from openskydive.providers.base import PlanContext
+    from PIL import Image
+
+    async def scenario():
+        for clears, expected_dodge, expected_code in ((True, True, None), (False, False, "client_obscured")):
+            engine, rt, store, events, _ = make_engine(
+                settings=Settings(provider="mock", local_fast_commands=False, grounding_anchor=False, monitor="off"),
+            )
+            rt.mode = "real"
+            rt._shared_hud_bounds = lambda: (900, 500, 980, 580)
+            checks = {"n": 0}
+
+            def obscured(action, frame=None):
+                checks["n"] += 1
+                return True if not clears else checks["n"] == 1
+
+            async def fake_sleep(ms, interrupted=None):
+                return False
+
+            rt.input_obscured = obscured
+            rt.sleep_interruptible = fake_sleep
+            s = SessionInfo(id="s-dodge", task="Click", started_at=0.0)
+            ctx = PlanContext("Click", 1, Image.new("RGB", rt.size), rt.size)
+            turn = Turn(ctx, 0, 1.0, "Fixture", obs_seq=1)
+            engine._turn = turn
+            try:
+                outcome = await engine._handle_plan(
+                    s, ctx, ParsedPlan(action=Action(type="click", x=920, y=520)),
+                )
+                assert any(e["type"] == "hud_dodge" for e in events)
+                if expected_dodge:
+                    assert outcome == "replan" and s.step == 0
+                    assert any(e["type"] == "reobserve" and e["data"]["reason"] == "hud_dodged" for e in events)
+                else:
+                    assert outcome == "error"
+                    assert any(e["type"] == "error" and e["data"].get("code") == expected_code for e in events)
+            finally:
+                store.close()
+
+    asyncio.run(scenario())

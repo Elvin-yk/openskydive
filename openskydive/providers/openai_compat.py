@@ -103,7 +103,6 @@ DESKTOP_TOOL_DEFINITION: dict[str, Any] = {
                                     "annotate",
                                     "ask",
                                     "done",
-                                    "noop",
                                 ],
                             },
                             "x": {"type": "integer", "minimum": 0, "maximum": 1000},
@@ -133,7 +132,7 @@ DESKTOP_TOOL_DEFINITION: dict[str, Any] = {
                                 "maximum": 5,
                                 "description": "Touch/gesture finger count; default 2.",
                             },
-                            "duration_ms": {"type": "integer", "minimum": 0, "maximum": 30000},
+                            "duration_ms": {"type": "integer", "minimum": 0, "maximum": 15000},
                             "shape": {
                                 "type": "string",
                                 "enum": ["circle", "arrow", "rect", "highlight", "text"],
@@ -658,7 +657,7 @@ class OpenAICompatProvider(Provider):
                 if recent:
                     lines = []
                     for item in recent:
-                        description, detail = history_feedback(item, normalized=True)
+                        description, detail = history_feedback(item, normalized=True, screen_size=ctx.screen_size)
                         lines.append(f"{description}: {'OK' if item.get('ok') else 'FAILED'} — {detail}")
                     tool_result = "\n".join(lines)
                 else:
@@ -934,7 +933,11 @@ class OpenAICompatProvider(Provider):
                             return
                         raise ProviderError("Model returned an empty response with no tool call or text.")
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                raise ProviderError(f"Could not reach {url}: {exc}", hint="Check base URL, network and provider status.") from exc
+                raise ProviderError(
+                    f"Could not reach {url}: {exc}",
+                    hint="Check base URL, network and provider status.",
+                    retryable=True,
+                ) from exc
             finally:
                 if not fallback_to_json and not self._reuse_connections:
                     await session.close()
@@ -989,7 +992,11 @@ class OpenAICompatProvider(Provider):
                             self._apc_turns += 1
                     return
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-            raise ProviderError(f"Could not reach {url}: {exc}", hint="Check base URL, network and provider status.") from exc
+            raise ProviderError(
+                f"Could not reach {url}: {exc}",
+                hint="Check base URL, network and provider status.",
+                retryable=True,
+            ) from exc
         finally:
             if not self._reuse_connections:
                 await session.close()

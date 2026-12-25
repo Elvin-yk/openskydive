@@ -43,7 +43,10 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
   const electron = {
     app: { isPackaged: packaged, requestSingleInstanceLock: () => false, quit: noop },
     BrowserWindow: Window, ipcMain, nativeImage: { createFromBuffer: noop },
-    screen: { getPrimaryDisplay: () => ({ bounds, workArea: { ...bounds, height: 1032 } }) },
+    screen: {
+      getPrimaryDisplay: () => ({ bounds, workArea: { ...bounds, height: 1032 } }),
+      getDisplayNearestPoint: () => ({ bounds, workArea: { ...bounds, height: 1032 } }),
+    },
   };
   const env = { OPENSKYDIVE_HUD_ALLOW_CAPTURE: hud, OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE: settings, ...overrides };
   const windows = vm.runInNewContext(main + `
@@ -80,6 +83,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
   const timeline = [];
   const client = new DaemonClient("", "", {
     onOverlay: (payload) => ipcMain.emit("overlay:push", {}, payload),
+    onHudDodge: (point) => ipcMain.emit("hud:dodge-point", {}, point),
     onTimeline: (item) => timeline.push(item),
     onSnapshot: noop, onStatusPatch: noop, onConfirmRequest: noop,
   });
@@ -267,4 +271,19 @@ test("stop, another task, protection errors and explicit clear remove stale mark
   assert.match(timeline.at(-1).text, /target window/);
   event("error", { code: "protected_screen", reason: "protected_title" });
   assert.match(timeline.at(-1).text, /protected/);
+});
+
+test("hud:dodge-point moves the floating orb away only when it covers the target point", () => {
+  const { event, windows: { hudWin } } = desktop("1", "1");
+  hudWin.bounds = { x: 1800, y: 940, width: 72, height: 72 };
+  hudWin.getBounds = () => ({ ...hudWin.bounds });
+  const positions = [];
+  hudWin.setPosition = (x, y) => {
+    positions.push([x, y]);
+    hudWin.bounds = { ...hudWin.bounds, x, y };
+  };
+  event("hud_dodge", { x: 100, y: 100 });
+  assert.deepEqual(positions, []);
+  event("hud_dodge", { x: 1830, y: 970 });
+  assert.deepEqual(positions, [[16, 940]]);
 });

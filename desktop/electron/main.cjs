@@ -1183,6 +1183,33 @@ function setupIpc() {
     orbAnchor = { right: clamped.x + clamped.width, bottom: clamped.y + clamped.height };
   });
 
+  ipcMain.on("hud:dodge-point", (_event, pos) => {
+    if (!hudWin || hudWin.isDestroyed()) return;
+    const rawX = Number(pos?.x);
+    const rawY = Number(pos?.y);
+    if (!Number.isFinite(rawX) || !Number.isFinite(rawY)) return;
+    const dip = typeof screen.screenToDipPoint === "function"
+      ? screen.screenToDipPoint({ x: Math.round(rawX), y: Math.round(rawY) })
+      : { x: Math.round(rawX), y: Math.round(rawY) };
+    const cur = hudWin.getBounds();
+    const pad = 12;
+    if (
+      dip.x < cur.x - pad || dip.x > cur.x + cur.width + pad ||
+      dip.y < cur.y - pad || dip.y > cur.y + cur.height + pad
+    ) {
+      return;
+    }
+    const display = typeof screen.getDisplayNearestPoint === "function"
+      ? screen.getDisplayNearestPoint(dip)
+      : screen.getPrimaryDisplay();
+    const workArea = display.workArea;
+    const moveLeft = cur.x + cur.width / 2 >= workArea.x + workArea.width / 2;
+    const targetX = moveLeft ? workArea.x + 16 : workArea.x + workArea.width - cur.width - 16;
+    const clamped = clampBoundsToDisplay(targetX, cur.y, cur.width, cur.height);
+    hudWin.setPosition(clamped.x, clamped.y, false);
+    orbAnchor = { right: clamped.x + clamped.width, bottom: clamped.y + clamped.height };
+  });
+
   ipcMain.on("hud:context-menu", (_event, state) => {
     if (!hudWin || hudWin.isDestroyed()) return;
     const st = state || {};

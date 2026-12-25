@@ -274,13 +274,18 @@ class _TLiveOmniSession(AdapterSession):
                     or (self.cfg.metadata or {}).get("client_platform")
                     or sys.platform
                 )
+                user_messages = list(req.user_messages or [])
+                if (req.metadata or {}).get("retry_envelope") is True:
+                    user_messages.append(
+                        "Previous output was invalid. Reply with one valid compact action only."
+                    )
                 res = self.runtime.generate(
                     task=self.cfg.task,
                     instructions=self.cfg.instructions,
                     screen_size=(screen_w, screen_h),
                     frame_bytes=frame.data,
                     history_lines=history_lines,
-                    user_messages=list(req.user_messages or []),
+                    user_messages=user_messages,
                     os_platform=str(client_os) if client_os else None,
                 )
                 loop.call_soon_threadsafe(queue.put_nowait, ("done", res))

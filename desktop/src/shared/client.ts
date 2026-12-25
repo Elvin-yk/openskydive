@@ -131,6 +131,7 @@ export interface DaemonClientHandlers {
   onFrame: (frame: FrameMessage) => void;
   onSpokenMessage?: (text: string) => void;
   onVoiceStopped?: () => void;
+  onHudDodge?: (point: { x: number; y: number }) => void;
 }
 
 const plannerNames = new Map([
@@ -805,6 +806,12 @@ export class DaemonClient {
         ...(chunkIndex !== undefined && chunkCount !== null && { chunkIndex, chunkCount }),
         ts: now,
       });
+      return;
+    }
+
+    if (etype === "hud_dodge") {
+      const x = Number(data.x), y = Number(data.y);
+      if (Number.isFinite(x) && Number.isFinite(y)) this.handlers.onHudDodge?.({ x, y });
       return;
     }
 

@@ -34,7 +34,7 @@ from .client.documents import capture_block_reason, client_settings_visible
 from .client.continuous import ContinuousTurns
 from .client.holo import HoloWorker
 from .client.scope import STEP_ABSTENTION, TaskScope
-from .client.turns import GatewayTurns, Turn
+from .client.turns import GatewayTurns, Turn, changed_tiles
 from .config import Settings
 from .control_hints import observation_metadata
 from .diagnostics import redact
@@ -202,6 +202,8 @@ class AgentEngine:
         self._grounder: GroundingRefiner | None = None
         self.holo_worker: HoloWorker | None = None
         self._flash_serial = 0
+        self._hud_dodged_turn: tuple[int, int] | None = None
+        self._last_format_error: str = ""
         # Pre-session PCM16 16kHz mono ring (max 6s, memory only) so users can speak
         # before a gateway session opens and have the full clip flushed to native-audio models.
         self._pending_audio = bytearray()
@@ -958,7 +960,7 @@ class AgentEngine:
         # exact state. A delivered input is not proof of completing the task.
         history = []
         for item in events:
-            row = {k: item[k] for k in ("step", "action", "describe", "ok", "kind") if k in item}
+            row = {k: item[k] for k in ("step", "action", "describe", "ok", "kind", "screen_changed", "repeat_warning") if k in item}
             # Only the local comparison of real frames can supply this bit.
             # The separate effect field can also come from the control tree.
             if flash_pixels and type(item.get("screen_changed")) is bool:
@@ -1112,6 +1114,7 @@ class AgentEngine:
 
     # ------------------------------------------------------------- session loop
     async def _run_session(self, session: SessionInfo) -> None:
+        self._hud_dodged_turn = None
         try:
             if not await self._release_owned_inputs():
                 session.status = "error"
@@ -1285,6 +1288,7 @@ class AgentEngine:
         link = await self._open_gateway(session) if self._gateway is not None else None
         seen_revision = -1
         stale_retries = 0
+        transient_retries = 0
         format_retry: tuple[int, int] | None = None
         truncated_retry = False
         while not self._cancel.is_set():
@@ -1331,11 +1335,19 @@ class AgentEngine:
                     turn.context.metadata["retry_truncated"] = True
             self._turn = turn
             outcome = "error"
+            retry_transient: ProviderError | None = None
             try:
                 outcome = await self._run_turn(session, turn, link)
                 if (turn.context.flash and session.revision == revision and session.step > step_before
                         and (outcome == "continue" or (outcome == "replan" and turn.sent_input))):
                     await self._settle_observation(session, turn=turn)
+            except ProviderError as exc:
+                if (link is None and exc.retryable and not turn.sent_input
+                        and session.step == step_before and transient_retries < 2
+                        and not self._interrupted(session)):
+                    retry_transient = exc
+                else:
+                    raise
             finally:
                 self._turn = None
                 if flash := turn.context.flash:
@@ -1354,6 +1366,24 @@ class AgentEngine:
                     link.last_action_ms = now_ms()
                     self._active_turn_id = None
 
+            if retry_transient is not None:
+                transient_retries += 1
+                delay_s = (
+                    retry_transient.retry_after
+                    if retry_transient.retry_after is not None
+                    else (0.5 if transient_retries == 1 else 1.5)
+                )
+                delay_s = min(5.0, delay_s) if self.runtime.mode == "real" else 0.05
+                await self._emit("reobserve", {
+                    "reason": "transient_provider_error",
+                    "attempt": transient_retries,
+                    "status": retry_transient.status,
+                })
+                await self.runtime.sleep_interruptible(
+                    int(round(delay_s * 1000)), lambda: self._interrupted(session),
+                )
+                continue
+
             if outcome in {"done", "stopped", "error"}:
                 return outcome
             if outcome in {"invalid_envelope", "premature_done", "read_only"}:
@@ -1371,8 +1401,9 @@ class AgentEngine:
                         return "stopped"
                     await self._emit("error", {
                         "code": outcome,
-                        "message": "Expected a single unambiguous desktop action. Check the model output.",
+                        "message": self._last_format_error or "Expected a single unambiguous desktop action. Check the model output.",
                     })
+                    self._last_format_error = ""
                     return "error"
                 session.step += 1
                 format_retry = (session.step, revision)
@@ -1389,8 +1420,16 @@ class AgentEngine:
                 if stale_retries > 3:
                     await self._emit("error", {"message": "Repeated stale observations.", "code": "stale_observation"})
                     return "error"
+                if self.runtime.mode == "real":
+                    await self.runtime.sleep_interruptible(150 * stale_retries, lambda: self._interrupted(session))
                 continue
             stale_retries = 0
+            transient_retries = 0
+            format_retry = None
+            truncated_retry = False
+            self._last_format_error = ""
+            if session.step > step_before:
+                self._hud_dodged_turn = None
             if session.revision != revision:
                 continue
             if session.step > step_before and (outcome == "continue" or turn.sent_input):
@@ -1488,6 +1527,19 @@ class AgentEngine:
         if self.settings_in_front() or (live and self._suspend_capture()):
             return None
         capture_ms = round((time.perf_counter() - start) * 1000, 2)
+        if self._prev_frame is not None and session.history:
+            last = session.history[-1]
+            if last.get("ok") is True and last.get("kind") != "denied" and "screen_changed" not in last:
+                last_type = (last.get("action") or {}).get("type")
+                if last_type not in {"move", "annotate", "noop", "wait", "done", "ask"}:
+                    tiles = changed_tiles(self._prev_frame, frame)
+                    if tiles is not None:
+                        changed = tiles > 0
+                        last["screen_changed"] = changed
+                        if not self.settings.vision_only:
+                            last.setdefault("effect", "changed" if changed else "unchanged")
+                        if not changed and self._repeat_streak(session) >= 2:
+                            last["repeat_warning"] = True
         meta = self._planner_metadata()
         ctx = PlanContext(
             task=session.planning_task,
@@ -1638,9 +1690,13 @@ class AgentEngine:
                 ctx.flash.metrics["rejection"] = "provider"
             raise
         except ActionError as exc:
-            # A single malformed object shouldn't kill the run if the stream is otherwise valid.
-            await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
-            return "error"
+            if (self._turn is None or not self._turn.sent_input) and session.step == ctx.step - 1:
+                self._last_format_error = str(exc)
+                await self._emit("model_format", {"reason": "action_error", "step": ctx.step})
+                outcome = "invalid_envelope"
+            else:
+                await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
+                return "error"
         if outcome in {"replan", "invalid_envelope", "premature_done", "read_only"}:
             # Early exit can skip the stream's end marker. Account for any
             # usage the provider already reported before starting a new turn.
@@ -1852,6 +1908,9 @@ class AgentEngine:
                     if rejected:
                         await self._emit("model_format", {"reason": rejected.reason, "step": first_step + 1})
                         return rejected.outcome
+                    if err.get("retryable") is True:
+                        await self._emit("model_format", {"reason": "invalid_action", "step": first_step + 1})
+                        return "invalid_envelope"
                 if err.get("code") == "stale_observation":
                     return "stale_observation"
                 await self._emit(
@@ -2138,9 +2197,8 @@ class AgentEngine:
                         return "stopped"
                     if not had_valid:
                         if parse_errors:
-                            raise ProviderError(
+                            raise ActionError(
                                 f"Model returned invalid JSON action(s): {'; '.join(parse_errors[-2:])}",
-                                hint="Retry or use a stronger vision model.",
                             )
                         raise ProviderError(
                             f"The model did not return a JSON action (got {preview!r}).",
@@ -2364,21 +2422,31 @@ class AgentEngine:
         "pageup", "pagedown", "home", "end",
     })
 
-    def _blocked_repeat_after_unchanged(self, session: SessionInfo, action: Action) -> bool:
-        """Stop only after 4 consecutive identical actions (pointer tolerance 16px).
-
-        Exempts scrolling, wait, and navigation/editing keys; does NOT depend on
-        10ms pixel diffs so repeated taskbar-toggle loops are still caught.
-        """
-        if not self.settings.active_loop_guard:
-            return False
+    def _repeat_streak(self, session: SessionInfo, action: Action | None = None) -> int:
+        history = session.history
+        if action is None:
+            idx = len(history) - 1
+            while idx >= 0 and (history[idx].get("kind") == "denied" or history[idx].get("ok") is False):
+                idx -= 1
+            if idx < 0:
+                return 0
+            raw = history[idx].get("action")
+            if not isinstance(raw, dict):
+                return 0
+            try:
+                action = Action(**{k: v for k, v in raw.items() if k in Action.__dataclass_fields__})
+            except Exception:  # noqa: BLE001
+                return 0
+            prior = history[:idx]
+        else:
+            prior = history
         if action.type in {"scroll", "wait", "noop", "done", "ask", "annotate"}:
-            return False
+            return 0
         if action.type == "key" and (action.keys or "").strip().lower() in self._LOOP_EXEMPT_KEYS:
-            return False
+            return 0
         cur_key = self._action_guard_key(action)
         streak = 1
-        for item in reversed(session.history):
+        for item in reversed(prior):
             if item.get("kind") == "denied" or item.get("ok") is False:
                 continue
             raw = item.get("action")
@@ -2401,7 +2469,54 @@ class AgentEngine:
             elif cur_key != prev_key:
                 break
             streak += 1
-            if streak >= 4:
+        return streak
+
+    def _blocked_repeat_after_unchanged(self, session: SessionInfo, action: Action) -> bool:
+        """Stop only after 4 consecutive identical actions (pointer tolerance 16px).
+
+        Exempts scrolling, wait, and navigation/editing keys; does NOT depend on
+        10ms pixel diffs so repeated taskbar-toggle loops are still caught.
+        """
+        if not self.settings.active_loop_guard:
+            return False
+        return self._repeat_streak(session, action) >= 4
+
+    async def _try_dodge_hud(
+        self,
+        session: SessionInfo,
+        turn: Turn | None,
+        action: Action,
+        gateway_turn_id: str | None,
+        gateway_action_id: str | None,
+    ) -> bool:
+        if (
+            self.runtime.mode != "real"
+            or not hasattr(self.runtime, "_shared_hud_bounds")
+            or self.broadcaster is None
+            or turn is None
+            or action.x is None
+            or action.y is None
+        ):
+            return False
+        key = (turn.context.step, session.revision)
+        if self._hud_dodged_turn == key:
+            return False
+        self._hud_dodged_turn = key
+        await self._emit("hud_dodge", {"x": int(action.x), "y": int(action.y)})
+        for _ in range(8):
+            interrupted = await self.runtime.sleep_interruptible(25, lambda: self._interrupted(session))
+            if interrupted:
+                return False
+            if not self.runtime.input_obscured(action):
+                session.step = max(0, session.step - 1)
+                await self._report_gateway_result(
+                    gateway_turn_id=gateway_turn_id,
+                    gateway_action_id=gateway_action_id,
+                    ok=False,
+                    denied=True,
+                    detail="HUD moved out of the way; reobserving.",
+                )
+                await self._emit("reobserve", {"reason": "hud_dodged", "obs_seq": turn.obs_seq})
                 return True
         return False
 
@@ -2653,6 +2768,8 @@ class AgentEngine:
 
         snapshot = turn.controls if turn else None
         if self.runtime.input_obscured(action, ctx.screen if ctx else None):
+            if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
+                return "replan"
             return await refuse("client_obscured", "Move the floating controller away from the requested target.")
         controls = getattr(self.runtime, "controls", None)
         target = None
@@ -2867,6 +2984,8 @@ class AgentEngine:
         if held_input_conflict(action, *self.runtime.held_inputs()):
             return await reject_held_input()
         if self.runtime.input_obscured(action, ctx.screen if ctx else None):
+            if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
+                return "replan"
             return await refuse("client_obscured", "The refined point is covered by the floating controller.")
         if (flash and action.x is not None and action.y is not None
                 and not flash.view.contains(action.x, action.y)):
@@ -3132,6 +3251,8 @@ class AgentEngine:
         if held_input_conflict(action, *self.runtime.held_inputs()):
             return await reject_held_input()
         if self.runtime.input_obscured(action):
+            if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
+                return "replan"
             return await refuse("client_obscured", "The floating controller moved over the target. No input sent.")
         window = turn.window_id if turn else (controls.foreground() if controls else None)
 

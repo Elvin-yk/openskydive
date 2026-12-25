@@ -839,6 +839,9 @@ export function HudApp() {
           cancelNarration();
           invalidateCapture();
         },
+        onHudDodge: ({ x, y }) => {
+          window.skydiveShell?.dodgePoint?.(x, y);
+        },
         onSnapshot: (st, cfgSettings) => {
           settingsRef.current = cfgSettings;
           statusRef.current = st;

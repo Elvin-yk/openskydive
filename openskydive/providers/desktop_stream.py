@@ -61,8 +61,11 @@ def validate_desktop_step(step: Any, *, vision_only: bool) -> dict[str, Any]:
             raise UnexpectedDesktopFields("Unexpected fields for this desktop action.")
         if "label" in step and not isinstance(step["label"], str):
             raise ProviderError("Invalid action label.")
-        if step.get("type") == "wait" and step["duration_ms"] > 15000:
-            raise ProviderError("Desktop wait exceeds 15000 ms.")
+        if step.get("type") == "wait":
+            if step["duration_ms"] > 30000:
+                raise ProviderError("Desktop wait exceeds 15000 ms.")
+            if step["duration_ms"] > 15000:
+                step = {**step, "duration_ms": 15000}
     except ProtocolError as exc:
         raise ProviderError(f"Invalid desktop step: {exc}") from exc
     return {**step, "keys": valid["keys"]} if step["type"] == "key" else step

@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("skydiveShell", {
   getConfig: () => ipcRenderer.invoke("skydive:config"),
   setOrbLayout: (layout) => ipcRenderer.send("hud:set-layout", layout),
   moveOrbBy: (dx, dy) => ipcRenderer.send("hud:move-by", { dx, dy }),
+  dodgePoint: (x, y) => ipcRenderer.send("hud:dodge-point", { x, y }),
   showOrbContextMenu: (state) => ipcRenderer.send("hud:context-menu", state),
   openSettings: () => ipcRenderer.send("settings:open"),
   openWelcome: () => ipcRenderer.send("welcome:open"),
