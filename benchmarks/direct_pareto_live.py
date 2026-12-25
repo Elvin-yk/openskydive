@@ -27,7 +27,7 @@ from openskydive.providers.factory import create_provider
 from openskydive.store import Store
 
 _NON_EFFECT_ACTIONS = frozenset({"wait", "move", "annotate", "noop", "done", "ask"})
-ARMS = ("baseline_tools", "normalized", "flash")
+ARMS = ("baseline_tools", "normalized", "normalized_s2", "flash")
 
 
 @dataclass(frozen=True)
@@ -473,6 +473,14 @@ def _settings_for_arm(base: Settings, arm: str, *, max_steps: int) -> Settings:
             openai_tool_calling=False,
             openai_json_format="normalized",
             openai_hd_points=True,
+            system2_verify_done="off",
+        )
+    elif arm == "normalized_s2":
+        patch.update(
+            openai_tool_calling=False,
+            openai_json_format="normalized",
+            openai_hd_points=True,
+            system2_verify_done="auto",
         )
     elif arm == "flash":
         patch.update(
@@ -544,7 +552,8 @@ async def _run_one(
     error_code = ""
     error_message = ""
     first_effect_ms: float | None = None
-    cache_hit_tokens = 0
+    usage_cache_hit_tokens = 0
+    flash_cache_hit_tokens = 0
     started = 0.0
     timed_out = False
     result: dict[str, Any] | None = None
@@ -557,7 +566,7 @@ async def _run_one(
         holder: dict[str, AgentEngine] = {}
 
         async def broadcaster(ev: dict[str, Any]) -> None:
-            nonlocal confirm_count, error_code, error_message, first_effect_ms, cache_hit_tokens
+            nonlocal confirm_count, error_code, error_message, first_effect_ms, usage_cache_hit_tokens, flash_cache_hit_tokens
             events.append(ev)
             ev_type = ev.get("type")
             data = ev.get("data") or {}
@@ -571,10 +580,14 @@ async def _run_one(
                 act = data.get("action") or {}
                 if act.get("type") not in _NON_EFFECT_ACTIONS:
                     first_effect_ms = max(1.0, round((time.perf_counter() - started) * 1000.0, 2))
+            elif ev_type == "usage":
+                hit = data.get("prompt_cache_hit_tokens")
+                if type(hit) is int and hit > 0:
+                    usage_cache_hit_tokens += hit
             elif ev_type == "flash_turn":
                 hit = data.get("prompt_cache_hit_tokens")
                 if type(hit) is int and hit > 0:
-                    cache_hit_tokens += hit
+                    flash_cache_hit_tokens += hit
 
         try:
             await runtime.start()
@@ -607,6 +620,7 @@ async def _run_one(
     prompt_tokens = max(0, int((result or {}).get("input_tokens") or 0))
     completion_tokens = max(0, int((result or {}).get("output_tokens") or 0))
     steps = max(0, int((result or {}).get("steps") or 0))
+    cache_hit_tokens = usage_cache_hit_tokens if usage_cache_hit_tokens > 0 else flash_cache_hit_tokens
     cache_hit_tokens = min(cache_hit_tokens, prompt_tokens)
     outcome = _classify_outcome(verified=verified, timed_out=timed_out, result=result, error_code=error_code)
 

@@ -314,6 +314,8 @@ class Settings:
     ui_settle_timeout_ms: int = 400  # cap settle wait; use last frame when it expires
     ui_settle_interval_ms: int = 10  # capture cadence while waiting for UI readiness
     loop_guard: bool = True  # block identical repeated action when previous action left screen unchanged
+    system2_verify_done: str = "off"  # off | auto | always (experimental extra-LLM verification)
+    show_last_pointer_marker: bool = False  # experiment: draw hollow red crosshair on a copy sent to VLM
 
     def __post_init__(self) -> None:
         self.normalize()
@@ -406,6 +408,9 @@ class Settings:
         self.ui_settle_timeout_ms = max(50, min(5000, _safe_int(self.ui_settle_timeout_ms or 400, 400)))
         self.ui_settle_interval_ms = max(10, min(500, _safe_int(self.ui_settle_interval_ms or 10, 10)))
         self.loop_guard = _safe_bool(self.loop_guard)
+        if not isinstance(self.system2_verify_done, str) or self.system2_verify_done not in {"auto", "always", "off"}:
+            self.system2_verify_done = "off"
+        self.show_last_pointer_marker = _safe_bool(self.show_last_pointer_marker)
         self._bind_control_consent()
 
     def _control_recipient(self) -> str:

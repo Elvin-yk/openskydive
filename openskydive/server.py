@@ -135,12 +135,17 @@ def _same_origin_ok(request: web.Request, allowed_origins: set[str] | None = Non
     if norm_origin == "null":
         return False
     try:
-        origin_netloc = urlsplit(norm_origin).netloc.lower()
+        parsed_origin = urlsplit(norm_origin)
+        origin_netloc = parsed_origin.netloc.lower()
     except Exception:  # noqa: BLE001
         return False
-    if origin_netloc == host:
+    if parsed_origin.scheme not in {"http", "https"} or not origin_netloc:
+        return False
+    if allowed_origins and norm_origin in allowed_origins:
         return True
-    return bool(allowed_origins and norm_origin in allowed_origins)
+    if remote in _LOOPBACK_HOSTS and _host_only(origin_netloc) not in _LOOPBACK_HOSTS:
+        return False
+    return origin_netloc == host
 
 
 def _request_token_ok(request: web.Request, auth_token: str) -> bool:

@@ -109,6 +109,7 @@ class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
     total_tokens: int = 0
+    cached_input_tokens: int = 0
 
     def add(self, other: "Usage | None") -> None:
         if not other:
@@ -116,6 +117,7 @@ class Usage:
         self.input_tokens += other.input_tokens
         self.output_tokens += other.output_tokens
         self.total_tokens += other.total_tokens or (other.input_tokens + other.output_tokens)
+        self.cached_input_tokens += other.cached_input_tokens
 
 
 @dataclass
@@ -244,6 +246,8 @@ _SAFETY_INSTRUCTIONS = """\
 - For a single target, annotate its center with a circle, x, y and the exact visible name in "text". Omit to_x and to_y.
 - Prefer keyboard shortcuts when they are reliable; verify the effect from the next screenshot.
 - A safety layer reviews sensitive actions (send, delete, pay, system changes). If the user denies an action, do not repeat it; ask or stop.
+- Transparent assistant overlays/annotations are excluded from screenshots; do not redraw them.
+- Before replacing existing text in a focused field, select all first (Ctrl+A); skip typing if the target text is already present.
 - Use "ask" only when you cannot proceed without the user; use "done" as soon as the task is complete.
 - Do not claim an action succeeded until the resulting screenshot shows it."""
 
@@ -372,8 +376,7 @@ def build_system_prompt(ctx: PlanContext, *, compact: bool = False, training: bo
                        'Inspect the fresh screenshot. Omit thought and message. Return only {"action":{...}}.')
     parts = [
         "You are OpenSkydive, a real-time computer-use agent controlling a desktop.",
-        f"Target desktop: {target}, resolution {w}x{h}. "
-        f"Current step: {ctx.step}. Action speed preset: {ctx.action_speed}.",
+        f"Target desktop: {target}, resolution {w}x{h}. Action speed preset: {ctx.action_speed}.",
         "",
         schema,
     ]
@@ -500,7 +503,7 @@ def build_history_text(
             )
         )
         return "\n".join(lines_c)
-    lines = [f"Task: {ctx.task}", ""]
+    lines = [f"Task: {ctx.task}", f"Current step: {ctx.step}", ""]
     if controls:
         lines.append(controls)
     recent = ctx.history[-18:]

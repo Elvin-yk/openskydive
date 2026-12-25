@@ -89,3 +89,139 @@ def linux_session() -> LinuxSession:
     else:
         kind = "unknown"
     return LinuxSession(kind, display, wayland)
+
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_TOKEN_QUERY = 0x0008
+_TOKEN_INTEGRITY_LEVEL = 25
+_GA_ROOT = 2
+_ERROR_ACCESS_DENIED = 5
+_HIGH_MANDATORY_RID = 0x3000
+_CURRENT_INTEGRITY_RID: int | None = None
+
+
+def _win_process_integrity_rid(handle: Any, advapi32: Any) -> int | None:
+    """Read the mandatory integrity RID from a Win32 process handle."""
+    token = ctypes.c_void_p()
+    if not advapi32.OpenProcessToken(handle, _TOKEN_QUERY, ctypes.byref(token)):
+        return None
+    kernel32 = ctypes.windll.kernel32
+    try:
+        needed = ctypes.c_ulong(0)
+        advapi32.GetTokenInformation(token, _TOKEN_INTEGRITY_LEVEL, None, 0, ctypes.byref(needed))
+        if not needed.value or needed.value > 4096:
+            return None
+        buf = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(token, _TOKEN_INTEGRITY_LEVEL, buf, needed.value, ctypes.byref(needed)):
+            return None
+        # TOKEN_MANDATORY_LABEL starts with SID_AND_ATTRIBUTES { PSID Sid; DWORD Attributes; }.
+        sid_ptr = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p)).contents
+        if not sid_ptr:
+            return None
+        count_ptr = advapi32.GetSidSubAuthorityCount(sid_ptr)
+        if not count_ptr:
+            return None
+        sub_count = int(count_ptr.contents.value)
+        if sub_count < 1:
+            return None
+        rid_ptr = advapi32.GetSidSubAuthority(sid_ptr, sub_count - 1)
+        return int(rid_ptr.contents.value) if rid_ptr else None
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _win_current_integrity_rid(advapi32: Any) -> int | None:
+    global _CURRENT_INTEGRITY_RID
+    if _CURRENT_INTEGRITY_RID is not None:
+        return _CURRENT_INTEGRITY_RID
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    rid = _win_process_integrity_rid(kernel32.GetCurrentProcess(), advapi32)
+    if rid is not None:
+        _CURRENT_INTEGRITY_RID = rid
+    return rid
+
+
+def _setup_win_uipi_protos(user32: Any, kernel32: Any, advapi32: Any) -> None:
+    user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    user32.GetWindowThreadProcessId.restype = ctypes.c_ulong
+    user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+    user32.GetAncestor.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel32.CloseHandle.restype = ctypes.c_int
+    advapi32.OpenProcessToken.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.OpenProcessToken.restype = ctypes.c_int
+    advapi32.GetTokenInformation.argtypes = [
+        ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+    ]
+    advapi32.GetTokenInformation.restype = ctypes.c_int
+    advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+    advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+    advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    advapi32.GetSidSubAuthority.restype = ctypes.POINTER(ctypes.c_ulong)
+
+
+def win_window_elevated(hwnd: int | None) -> bool:
+    """Return True if *hwnd* runs at a strictly higher integrity level than this process."""
+    if os.name != "nt" or not hwnd:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        advapi32 = ctypes.windll.advapi32
+        _setup_win_uipi_protos(user32, kernel32, advapi32)
+        my_rid = _win_current_integrity_rid(advapi32)
+        if my_rid is None:
+            return False
+        my_pid = os.getpid()
+        targets = [ctypes.c_void_p(int(hwnd))]
+        root = user32.GetAncestor(targets[0], _GA_ROOT)
+        if root and int(root) != int(hwnd):
+            targets.append(ctypes.c_void_p(int(root)))
+        seen_pids: set[int] = set()
+        for handle in targets:
+            pid = ctypes.c_ulong(0)
+            user32.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+            pid_val = int(pid.value)
+            if not pid_val or pid_val == my_pid or pid_val in seen_pids:
+                continue
+            seen_pids.add(pid_val)
+            proc = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, 0, pid_val)
+            if not proc:
+                if ctypes.get_last_error() == _ERROR_ACCESS_DENIED and my_rid < _HIGH_MANDATORY_RID:
+                    return True
+                err_fn = getattr(kernel32, "GetLastError", None)
+                if callable(err_fn) and int(err_fn()) == _ERROR_ACCESS_DENIED and my_rid < _HIGH_MANDATORY_RID:
+                    return True
+                continue
+            try:
+                other_rid = _win_process_integrity_rid(proc, advapi32)
+            finally:
+                kernel32.CloseHandle(proc)
+            if other_rid is not None and other_rid > my_rid:
+                return True
+    except (OSError, AttributeError, ValueError, ctypes.ArgumentError):
+        return False
+    return False
+
+
+def win_point_elevated(x: int, y: int) -> bool:
+    """Return True if the window at screen point *(x, y)* is elevated above this process."""
+    if os.name != "nt":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+
+        class _Point(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        user32.WindowFromPoint.argtypes = [_Point]
+        user32.WindowFromPoint.restype = ctypes.c_void_p
+        hwnd = user32.WindowFromPoint(_Point(int(x), int(y)))
+        if not hwnd:
+            return False
+        return win_window_elevated(int(hwnd))
+    except (OSError, AttributeError, ValueError, ctypes.ArgumentError):
+        return False

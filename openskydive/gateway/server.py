@@ -103,8 +103,13 @@ def _gateway_origin_ok(request: web.Request) -> bool:
     if norm_origin == "null":
         return False
     try:
-        origin_netloc = urlsplit(norm_origin).netloc.lower()
+        parsed_origin = urlsplit(norm_origin)
+        origin_netloc = parsed_origin.netloc.lower()
     except Exception:  # noqa: BLE001
+        return False
+    if parsed_origin.scheme not in {"http", "https"} or not origin_netloc:
+        return False
+    if request.remote in _LOOPBACK_HOSTS and _host_only(origin_netloc) not in _LOOPBACK_HOSTS:
         return False
     return origin_netloc == host
 

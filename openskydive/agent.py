@@ -113,6 +113,10 @@ class SessionInfo:
     flash_turns: list[dict[str, Any]] = field(default_factory=list, repr=False)
     input_tokens: int = 0
     output_tokens: int = 0
+    system2_checks: int = 0
+    pending_inspect_crop: tuple[int, int, int, int] | None = None
+    consecutive_inspects: int = 0
+    last_pointer_xy: tuple[int, int] | None = None
 
     @property
     def planning_task(self) -> str:
@@ -1548,6 +1552,24 @@ class AgentEngine:
                         if not changed and self._repeat_streak(session) >= 2:
                             last["repeat_warning"] = True
         meta = self._planner_metadata()
+        if session.pending_inspect_crop is not None:
+            crop_box = session.pending_inspect_crop
+            session.pending_inspect_crop = None
+            x0, y0, x1, y1 = crop_box
+            fw, fh = frame.size
+            cx0, cy0 = max(0, min(fw - 1, int(x0))), max(0, min(fh - 1, int(y0)))
+            cx1, cy1 = max(cx0 + 1, min(fw, int(x1))), max(cy0 + 1, min(fh, int(y1)))
+            if cx1 > cx0 and cy1 > cy0:
+                meta["inspect_crop_image"] = frame.crop((cx0, cy0, cx1, cy1))
+                meta["inspect_crop_box_norm"] = [
+                    round(cx0 * 1000 / max(1, fw - 1)),
+                    round(cy0 * 1000 / max(1, fh - 1)),
+                    round((cx1 - 1) * 1000 / max(1, fw - 1)),
+                    round((cy1 - 1) * 1000 / max(1, fh - 1)),
+                ]
+        if self.settings.show_last_pointer_marker and session.last_pointer_xy is not None:
+            meta["show_last_pointer_marker"] = True
+            meta["last_pointer_xy"] = session.last_pointer_xy
         ctx = PlanContext(
             task=session.planning_task,
             step=session.step + 1,
@@ -2046,7 +2068,7 @@ class AgentEngine:
         history = getattr(session, "history", None) or []
         last_action = history[-1].get("action") if history else None
         kind = last_action.get("type") if isinstance(last_action, dict) else None
-        if kind in {"move", "annotate", "noop"}:
+        if kind in {"move", "annotate", "noop", "wait"}:
             return
         started = time.perf_counter()
         timeout_ms = max(0, int(self.settings.ui_settle_timeout_ms))
@@ -2057,11 +2079,14 @@ class AgentEngine:
         elif kind == "key":
             chord = str((last_action or {}).get("keys") or "").lower()
             parts = {p.strip() for p in chord.split("+") if p.strip()}
-            nav_or_launch = (
-                bool(parts & {"enter", "return", "win", "meta", "super", "escape", "esc"})
-                or chord in {"alt+tab", "alt+f4", "ctrl+l", "ctrl+t", "ctrl+w"}
-            )
-            cap_ms = min(timeout_ms, 250 if nav_or_launch else 100)
+            if chord in {"ctrl+t", "cmd+t"}:
+                cap_ms = min(timeout_ms, 350)
+            else:
+                nav_or_launch = (
+                    bool(parts & {"enter", "return", "win", "meta", "super", "escape", "esc"})
+                    or chord in {"alt+tab", "alt+f4", "ctrl+l", "ctrl+w"}
+                )
+                cap_ms = min(timeout_ms, 250 if nav_or_launch else 100)
         else:
             cap_ms = min(timeout_ms, 250)
         if cap_ms > 0:
@@ -2300,16 +2325,16 @@ class AgentEngine:
         session.output_tokens += usage.output_tokens
         total = session.input_tokens + session.output_tokens
         percent = round(100.0 * total / self.settings.budget_tokens, 1) if self.settings.budget_tokens else 0
-        await self._emit(
-            "usage",
-            {
-                "input_tokens": session.input_tokens,
-                "output_tokens": session.output_tokens,
-                "total_tokens": total,
-                "budget_tokens": self.settings.budget_tokens,
-                "percent": percent,
-            },
-        )
+        payload = {
+            "input_tokens": session.input_tokens,
+            "output_tokens": session.output_tokens,
+            "total_tokens": total,
+            "budget_tokens": self.settings.budget_tokens,
+            "percent": percent,
+        }
+        if usage.cached_input_tokens > 0:
+            payload["prompt_cache_hit_tokens"] = usage.cached_input_tokens
+        await self._emit("usage", payload)
 
     async def _budget_reached(self, session: SessionInfo) -> bool:
         if not self.settings.budget_tokens:
@@ -2596,7 +2621,18 @@ class AgentEngine:
             })
             return "continue"
         if t == "inspect":
-            detail = "Fresh inspection requested."
+            has_box = all(v is not None for v in (action.x, action.y, action.to_x, action.to_y))
+            if has_box:
+                if session.consecutive_inspects >= 2:
+                    detail = "Inspect zoom limit reached; choose a concrete action."
+                elif int(action.x) >= int(action.to_x) or int(action.y) >= int(action.to_y):
+                    detail = "Invalid inspect crop box; fresh full-screen inspection requested."
+                else:
+                    session.pending_inspect_crop = (int(action.x), int(action.y), int(action.to_x), int(action.to_y))
+                    session.consecutive_inspects += 1
+                    detail = "Zoomed inspection requested."
+            else:
+                detail = "Fresh inspection requested."
             session.history.append({
                 "step": step_no, "action": action.to_dict(), "describe": action.describe(),
                 "ok": True, "detail": detail,
@@ -2672,6 +2708,31 @@ class AgentEngine:
             "thought": plan.thought, "message": plan.message, **self._plan_meta(plan),
         })
         return "continue" if result.ok else "replan"
+
+    def _should_verify_done(self, session: SessionInfo, ctx: PlanContext | None) -> bool:
+        mode = getattr(self.settings, "system2_verify_done", "auto")
+        if mode == "off" or session.system2_checks > 0 or ctx is None or self.using_gateway:
+            return False
+        if self._provider is None or not callable(getattr(self._provider, "verify_completion", None)):
+            return False
+        if (session.scope.single_location or session.scope.read_only
+                or ctx.metadata.get("review_only") or session.planner == "l0"):
+            return False
+        mutating = [
+            item for item in session.history
+            if isinstance(item, dict)
+            and (item.get("action") or {}).get("type") in GUIDE_BLOCKED_INPUTS
+        ]
+        if mode == "always":
+            return len(mutating) >= 1
+        if not mutating:
+            return False
+        last = mutating[-1]
+        if last.get("ok") is False or last.get("screen_changed") is False:
+            return True
+        if len(mutating) < 3 and re.search(r",|，|然后|并且|并|再|\band\b|\bthen\b", session.task, re.I):
+            return True
+        return False
 
     @staticmethod
     def _plan_meta(plan: ParsedPlan) -> dict[str, Any]:
@@ -2856,6 +2917,27 @@ class AgentEngine:
             summary = action.text or plan.message or "Task complete."
             if outcome := await self._finish_usage(session, ctx):
                 return outcome
+            if self._should_verify_done(session, ctx):
+                session.system2_checks += 1
+                completed, reason, next_hint = await self._provider.verify_completion(ctx, summary)
+                if getattr(self._provider, "last_usage", None):
+                    await self._apply_usage(session, self._provider.last_usage)
+                    self._provider.last_usage = Usage()
+                if not completed:
+                    detail = f"Not complete yet: {reason}. {next_hint}".strip()
+                    session.history.append({
+                        "step": step_no,
+                        "kind": "system2_review",
+                        "action": action.to_dict(),
+                        "describe": "System 2 visual check",
+                        "ok": False,
+                        "detail": detail,
+                    })
+                    await self._emit(
+                        "reobserve",
+                        {"reason": "system2_rejected_done", "step": step_no, "detail": reason},
+                    )
+                    return "replan"
             session.history.append(
                 {"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": True, "detail": summary}
             )
@@ -2933,6 +3015,8 @@ class AgentEngine:
             await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
             return "continue"
 
+        if action.type != "inspect":
+            session.consecutive_inspects = 0
         if action.type in {
             "stop", "hangup", "confirm", "review", "confirm_cancel", "inspect",
             "task_activate", "task_dismiss", "task_finish",
@@ -3021,12 +3105,15 @@ class AgentEngine:
                 and not flash.view.contains(action.x, action.y)):
             return await refuse("control_conflict", "The bound point left the observed image.", cause="outside_view")
         point_ctx = None
+        control_role = None
         if snapshot is not None and action.x is not None and action.y is not None:
             hit = target or snapshot.at(action.x, action.y)
             if hit:
                 if not hit.enabled and action.type in {"click", "double_click", "right_click"}:
                     return await refuse("control_conflict", "The final point lies on a disabled control.", cause="disabled")
                 point_ctx = f"{hit.name} ({hit.role})"
+                if not self.settings.vision_only:
+                    control_role = hit.role
         elif not controls and action.x is not None and action.y is not None:
             try:
                 point_ctx = self.runtime.describe_point(action.x, action.y)
@@ -3047,6 +3134,7 @@ class AgentEngine:
             action,
             point_context=point_ctx,
             active_window=active_window,
+            control_role=control_role,
         )
         safety_ms = round((time.perf_counter() - safety_started) * 1000, 2)
         trace = [{
@@ -3388,6 +3476,13 @@ class AgentEngine:
             self._cursor_baseline = self._safe_cursor_pos()
             self._phys_mouse_seq = self._safe_physical_mouse_seq()
 
+        if result.ok and not result.cancelled and action.type in {
+            "click", "double_click", "right_click", "middle_click", "move", "drag",
+        }:
+            px = action.to_x if action.type == "drag" and action.to_x is not None else action.x
+            py = action.to_y if action.type == "drag" and action.to_y is not None else action.y
+            if px is not None and py is not None:
+                session.last_pointer_xy = (int(px), int(py))
         session.history.append({"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": result.ok, "detail": result.detail})
         await self._report_gateway_result(
             gateway_turn_id=gateway_turn_id,
@@ -3431,6 +3526,10 @@ class AgentEngine:
                 "message": plan.message,
             },
         )
+        if not result.ok and result.code == "uipi_elevation_required":
+            self.stop_reason = "uipi_elevation_required"
+            await self._emit("error", {"code": "uipi_elevation_required", "message": result.detail})
+            return "stopped"
         overlay_action_types = {
             "annotate", "ink", "ink_move", "ink_down", "ink_up", "stroke", "hold",
             "append", "fill", "canvas", "canvas_list", "clear",

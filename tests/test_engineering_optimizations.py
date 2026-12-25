@@ -132,9 +132,25 @@ def test_adaptive_thinking_escalates_only_on_recovery_or_corrections():
     assert client._payload(normal)["thinking"] == {"type": "disabled"}
     assert "reasoning_effort" not in client._payload(normal)
 
-    for ctx in (
+    # Single format retry or single unchanged frame stay fast (thinking disabled).
+    for stay_fast in (
         PlanContext("Click Save", 2, img, (1280, 720), metadata={"retry_envelope": True}),
         PlanContext("Click Save", 2, img, (1280, 720), history=[{"ok": True, "screen_changed": False, "action": {"type": "click"}}]),
+    ):
+        assert client._payload(stay_fast)["thinking"] == {"type": "disabled"}
+        assert "reasoning_effort" not in client._payload(stay_fast)
+
+    for ctx in (
+        PlanContext(
+            "Click Save",
+            3,
+            img,
+            (1280, 720),
+            history=[
+                {"ok": True, "screen_changed": False, "action": {"type": "click"}},
+                {"ok": True, "screen_changed": False, "action": {"type": "click"}},
+            ],
+        ),
         PlanContext("Click Save", 2, img, (1280, 720), history=[{"ok": True, "repeat_warning": True, "action": {"type": "click"}}]),
         PlanContext("Click Save", 2, img, (1280, 720), history=[{"ok": False, "action": {"type": "click"}}]),
         PlanContext("Click Save", 2, img, (1280, 720), corrections=["Try the top bar"]),
@@ -145,14 +161,14 @@ def test_adaptive_thinking_escalates_only_on_recovery_or_corrections():
 
     # Suppressed on review_only / next_arrow / retry_truncated / non-official hosts.
     for blocked in (
-        PlanContext("Check", 2, img, (1280, 720), metadata={"review_only": True, "retry_envelope": True}),
-        PlanContext("Arrow", 2, img, (1280, 720), metadata={"next_arrow": "down", "arrow_index": 0, "arrow_count": 2, "retry_envelope": True}),
-        PlanContext("Retry", 2, img, (1280, 720), metadata={"retry_truncated": True, "retry_envelope": True}),
+        PlanContext("Check", 2, img, (1280, 720), metadata={"review_only": True}, corrections=["Fix"]),
+        PlanContext("Arrow", 2, img, (1280, 720), metadata={"next_arrow": "down", "arrow_index": 0, "arrow_count": 2}, corrections=["Fix"]),
+        PlanContext("Retry", 2, img, (1280, 720), metadata={"retry_truncated": True}, corrections=["Fix"]),
     ):
         assert client._payload(blocked)["thinking"] == {"type": "disabled"}
 
     other = OpenAICompatProvider(model="deepseek-flash", base_url="https://example.org/v1", json_format="normalized")
-    assert "thinking" not in other._payload(PlanContext("Click", 2, img, (1280, 720), metadata={"retry_envelope": True}))
+    assert "thinking" not in other._payload(PlanContext("Click", 2, img, (1280, 720), corrections=["Fix"]))
 
 
 def test_tools_mode_preserves_reasoning_content_and_retries_without_reasoning_effort():
@@ -192,7 +208,7 @@ def test_tools_mode_preserves_reasoning_content_and_retries_without_reasoning_ef
             client._official_flash = True
             try:
                 img = Image.new("RGB", (1280, 720))
-                ctx1 = PlanContext("Save", 1, img, (1280, 720), metadata={"retry_envelope": True})
+                ctx1 = PlanContext("Save", 1, img, (1280, 720), history=[{"ok": False, "action": {"type": "click"}}])
                 chunks1 = [c async for c in client.stream_raw(ctx1)]
                 assert len(chunks1) == 1
                 assert seen[0]["thinking"] == {"type": "enabled"}

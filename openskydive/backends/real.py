@@ -28,6 +28,7 @@ from typing import Any, Callable
 from PIL import Image, ImageGrab
 
 from ..actions import Action
+from .permissions import win_point_elevated, win_window_elevated
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay import ScreenOverlay
@@ -1367,6 +1368,7 @@ class RealRuntime(Runtime):
         saved_pos = self._cursor_pos_win() if restore_cursor else None
         start_seq = self.physical_mouse_seq() if (takeover_guard or restore_cursor) else 0
         self._move_to_win(x, y, speed, takeover_guard=takeover_guard, dispatch_guard=dispatch_guard)
+        _input_delay(0.015, dispatch_guard)
         _check_dispatch(dispatch_guard)
         # If OpenSkydive's own capture-protected HUD sits physically over (x, y),
         # temporarily make it click-through so the click reaches the target app underneath.
@@ -1697,6 +1699,26 @@ class RealRuntime(Runtime):
             return "middle", 1, speed
         return "left", 2, speed
 
+    def _check_uipi_win(self, action: Action) -> ActionResult | None:
+        t = action.type
+        msg = (
+            "Target window is running as administrator (Windows UIPI blocks input). "
+            "Restart OpenSkydive as administrator or handle that window manually."
+        )
+        if t in {"click", "double_click", "right_click", "middle_click", "mouse_down", "drag", "scroll"}:
+            if action.x is not None and action.y is not None and win_point_elevated(int(action.x), int(action.y)):
+                return ActionResult(False, msg, code="uipi_elevation_required")
+        elif t in {"type", "key", "key_down"}:
+            get_fg = getattr(_user32, "GetForegroundWindow", None)
+            if callable(get_fg):
+                try:
+                    fg = int(get_fg() or 0)
+                except Exception:  # noqa: BLE001
+                    fg = 0
+                if fg and win_window_elevated(fg):
+                    return ActionResult(False, msg, code="uipi_elevation_required")
+        return None
+
     def _execute_windows(
         self,
         action: Action,
@@ -1723,6 +1745,10 @@ class RealRuntime(Runtime):
                 raise _TargetChangedError("Move the desktop controller away from the target.")
             if t == "open_app":
                 return self._open_app_win(action.text or "", dispatch_guard=dispatch_guard)
+            if t != "move":
+                uipi = self._check_uipi_win(action)
+                if uipi is not None:
+                    return uipi
             if t in {"click", "double_click", "right_click", "middle_click"}:
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing click coordinates.")

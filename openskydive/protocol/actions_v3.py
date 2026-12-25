@@ -232,7 +232,7 @@ _ALLOWED_FIELDS: dict[str, set[str]] = {
     "canvas": {"type", "op", "id", "title"},
     "canvas_list": {"type"},
     "clear": {"type"},
-    "inspect": {"type"},
+    "inspect": {"type", "x", "y", "to_x", "to_y"},
     "review": {"type", "x", "y", "duration_ms"},
     "confirm": {"type", "x", "y", "duration_ms", "label"},
     "confirm_cancel": {"type"},
@@ -1030,7 +1030,23 @@ def validate_v3_action(raw: Any) -> dict[str, Any]:
                 _fail("canvas.title is only valid with op='create'")
         return out
 
-    if atype in {"canvas_list", "clear", "release", "confirm_cancel", "stop", "hangup", "inspect"}:
+    if atype in {"canvas_list", "clear", "release", "confirm_cancel", "stop", "hangup"}:
+        return out
+
+    if atype == "inspect":
+        box_keys = ("x", "y", "to_x", "to_y")
+        present = [k for k in box_keys if raw.get(k) is not None]
+        if not present:
+            return out
+        if len(present) != 4:
+            _fail("inspect crop requires all four of x, y, to_x, to_y or none")
+        x = _require_norm(raw["x"], "x")
+        y = _require_norm(raw["y"], "y")
+        to_x = _require_norm(raw["to_x"], "to_x")
+        to_y = _require_norm(raw["to_y"], "to_y")
+        if x >= to_x or y >= to_y:
+            _fail("inspect crop requires x < to_x and y < to_y")
+        out.update(x=x, y=y, to_x=to_x, to_y=to_y)
         return out
 
     if atype == "review":

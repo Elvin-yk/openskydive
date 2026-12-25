@@ -127,14 +127,14 @@ def test_local_command_router_english_chinese_and_followup() -> None:
     assert plans[0].action.type == "scroll" and plans[0].action.amount == 3
     router.record_completed(plans[0].action)
 
-    # Follow-up within 15 s reuses scroll direction.
+    # Follow-up within 60 s reuses scroll direction.
     now[0] = 105.0
     follow = router.match("再多滚一点", screen_size=(1280, 800))
     assert follow is not None
     assert follow[0].action.type == "scroll" and follow[0].action.amount == 3
 
-    # Expired follow-up falls back to VLM.
-    now[0] = 130.0
+    # Expired follow-up (> 60 s) falls back to VLM.
+    now[0] = 161.0
     assert router.match("a little more") is None
 
     # Chinese shortcut + literal label + compound rejection.

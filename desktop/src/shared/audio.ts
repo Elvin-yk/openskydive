@@ -33,7 +33,11 @@ export function isVoiceStopCommand(raw: string): boolean {
 export function isLikelyVoiceNoiseWhenIdle(raw: string): boolean {
   const text = raw.trim().replace(/^[，,。.！!？?、\s]+|[，,。.！!？?、\s]+$/g, "");
   if (/^[上下左右]{1,12}$/.test(text)) return false;
-  return text.length <= 1 || /^(.)\1{2,}$/.test(text);
+  if (text.length <= 1 || /^(.)\1{2,}$/.test(text)) return true;
+  if (/^(?:嗯+|呃+|啊+|哦+|哎+|唉+|哈+|uh+|um+|hmm+|er+|ah+)$/i.test(text)) return true;
+  // Short mixed CJK + Hangul/Kana hallucinations from idle ambient noise.
+  if (text.length <= 6 && /[\u4e00-\u9fff]/.test(text) && /[\uac00-\ud7af\u3040-\u30ff]/.test(text)) return true;
+  return false;
 }
 
 export interface AudioPipelineCallbacks {

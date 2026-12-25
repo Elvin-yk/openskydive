@@ -23,7 +23,11 @@ from urllib.parse import urlsplit
 
 from .actions import Action, ParsedPlan
 
-_FOLLOWUP_WINDOW_S = 15.0
+_FOLLOWUP_WINDOW_S = 60.0
+_SAFE_NAV_CHORDS = frozenset({
+    "left", "right", "up", "down", "pageup", "pagedown",
+    "ctrl+tab", "ctrl+shift+tab", "alt+left", "alt+right",
+})
 
 # Well-known apps/folders safe to launch directly by normalized name.
 _APP_ALIASES: dict[str, str] = {
@@ -197,6 +201,14 @@ _FOLLOWUP_RE = re.compile(
     r"^(?:a\s+little\s+more|a\s+bit\s+more|scroll\s+a\s+little\s+more|more|再滚一点|再多滚一点|再来一点|继续滚)$",
     re.I,
 )
+_SCROLL_REVERSE_RE = re.compile(
+    r"^(?:less|too\s+much|too\s+far|back\s+a\s+bit|scroll\s+back|滚多了|滚过头|滚过头了|多滚了|退回一点|往回一点)$",
+    re.I,
+)
+_REPEAT_NAV_RE = re.compile(
+    r"^(?:again|one\s+more\s+time|再来一次|再按一次)$",
+    re.I,
+)
 _OPEN_EN_RE = re.compile(r"^(?:open|launch)\s+(?:my\s+|the\s+)?([a-z0-9_.-]+)(?:\s+(?:app|folder))?$", re.I)
 # A launcher cannot select a particular running window or icon on a named surface.
 _OPEN_ZH_RE = re.compile(r"^(?:打开|启动|点开)\s*([\u4e00-\u9fffA-Za-z0-9_.\s-]{1,40})$")
@@ -248,7 +260,7 @@ _TYPE_DESTINATION = re.compile(
 )
 # Match Chinese and English arrow key sequences for games and navigation.
 _ARROW_ZH_DIRECT_RE = re.compile(
-    r"^(?:(?:按|敲|点)?(?:一下)?(?:方向键)?|(?:向|往))([上下左右]{1,12})(?:键)?$"
+    r"^(?:(?:按|敲|点)?(?:一下)?(?:方向键)?|(?:向|往))([上下左右]{1,12})(?:方向)?(?:键)?$"
 )
 _ARROW_ZH_GUIDANCE_RE = re.compile(
     r"^(?:(?:听我指挥|我(?:来)?指挥(?:你)?(?:玩)?吧?|我说|按照?我说的|依次|继续|再来|来个)\s*[,，:：、]?\s*)+"
@@ -342,16 +354,38 @@ class LocalCommandRouter:
     def __init__(self, *, clock: Any = time.monotonic) -> None:
         self._clock = clock
         self._last_scroll_dir: int | None = None
+        self._last_scroll_amount: int = 3
         self._last_scroll_at: float = 0.0
+        self._last_nav_action: Action | None = None
+        self._last_nav_at: float = 0.0
 
     def reset(self) -> None:
         self._last_scroll_dir = None
+        self._last_scroll_amount = 3
         self._last_scroll_at = 0.0
+        self._last_nav_action = None
+        self._last_nav_at = 0.0
 
     def record_completed(self, action: Action) -> None:
+        now = float(self._clock())
         if action.type == "scroll" and action.amount:
             self._last_scroll_dir = 1 if action.amount > 0 else -1
-            self._last_scroll_at = float(self._clock())
+            self._last_scroll_amount = abs(int(action.amount))
+            self._last_scroll_at = now
+            self._last_nav_action = Action(
+                type="scroll",
+                x=action.x,
+                y=action.y,
+                amount=action.amount,
+                axis=action.axis,
+                fingers=action.fingers,
+            )
+            self._last_nav_at = now
+        elif action.type == "key" and action.keys:
+            chord = _normalize_chord(action.keys)
+            if chord in _SAFE_NAV_CHORDS:
+                self._last_nav_action = Action(type="key", keys=chord)
+                self._last_nav_at = now
 
     def match(
         self,
@@ -408,10 +442,11 @@ class LocalCommandRouter:
         if not low:
             return None
 
-        # 2) Short follow-up after a recent local scroll, such as "a little more".
+        # 2) Short follow-up after a recent local scroll or side-effect-free navigation.
+        now = float(self._clock())
         if (
             self._last_scroll_dir is not None
-            and (float(self._clock()) - self._last_scroll_at) <= _FOLLOWUP_WINDOW_S
+            and (now - self._last_scroll_at) <= _FOLLOWUP_WINDOW_S
             and _FOLLOWUP_RE.match(low)
         ):
             amount = self._last_scroll_dir * 3
@@ -422,6 +457,38 @@ class LocalCommandRouter:
                     action=Action(type="scroll", x=cx, y=cy, amount=amount),
                 ),
                 ParsedPlan(action=Action(type="done", text="Scrolled a little more.")),
+            ]
+        if (
+            self._last_scroll_dir is not None
+            and (now - self._last_scroll_at) <= _FOLLOWUP_WINDOW_S
+            and _SCROLL_REVERSE_RE.match(low)
+        ):
+            amount = -self._last_scroll_dir * max(1, abs(self._last_scroll_amount) // 2)
+            return [
+                ParsedPlan(
+                    thought="L0 local reverse half scroll",
+                    message="",
+                    action=Action(type="scroll", x=cx, y=cy, amount=amount),
+                ),
+                ParsedPlan(action=Action(type="done", text="Scrolled back slightly.")),
+            ]
+        if (
+            self._last_nav_action is not None
+            and (now - self._last_nav_at) <= _FOLLOWUP_WINDOW_S
+            and _REPEAT_NAV_RE.match(low)
+        ):
+            nav = self._last_nav_action
+            if nav.type == "scroll":
+                repeated = Action(type="scroll", x=cx, y=cy, amount=nav.amount, axis=nav.axis, fingers=nav.fingers)
+            else:
+                repeated = Action(type="key", keys=nav.keys)
+            return [
+                ParsedPlan(
+                    thought="L0 local repeat navigation",
+                    message="",
+                    action=repeated,
+                ),
+                ParsedPlan(action=Action(type="done", text="Repeated previous navigation action.")),
             ]
 
         # 3) Scroll commands (English & Chinese).

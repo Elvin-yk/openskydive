@@ -50,9 +50,16 @@ class TwoTierSafety:
         recent_history: list[dict[str, Any]] | None = None,
         active_window: str | None = None,
         local_point: bool = False,
+        control_role: str | None = None,
     ) -> tuple[Verdict, list[dict[str, Any]]]:
         started = time.perf_counter()
-        tier1 = self.policy.assess(action, point_context=point_context, screen_size=screen_size, active_window=active_window)
+        tier1 = self.policy.assess(
+            action,
+            point_context=point_context,
+            screen_size=screen_size,
+            active_window=active_window,
+            control_role=control_role,
+        )
         trace: list[dict[str, Any]] = [
             {
                 "tier": 1,

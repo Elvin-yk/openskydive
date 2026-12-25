@@ -123,6 +123,18 @@ NEVER_ASK = {
 POINTER_ACTIONS = {
     "click", "double_click", "right_click", "middle_click", "mouse_down", "drag",
 }
+_READONLY_NAV_ROLES = frozenset({
+    "tabitem", "treeitem", "listitem", "headeritem", "scrollbar", "tab", "tree", "menu", "menubar",
+})
+_ENTER_CONFIRM_WINDOWS = re.compile(
+    r"weixin|wechat|slack|discord|teams|telegram|whatsapp|outlook|thunderbird|mail|gmail|"
+    r"terminal|powershell|cmd\.exe|command prompt|windows terminal|mobaxterm|putty|iterm|bash|zsh",
+    re.I,
+)
+_TERMINAL_WINDOWS = re.compile(
+    r"terminal|powershell|cmd\.exe|command prompt|windows terminal|mobaxterm|iterm",
+    re.I,
+)
 GUIDE_BLOCKED_INPUTS = {
     "click", "double_click", "right_click", "middle_click", "mouse_down", "mouse_up",
     "key_down", "key_up", "move", "drag", "type", "key", "scroll", "open_app",
@@ -250,11 +262,13 @@ class SafetyPolicy:
             return Verdict("allow")
         if SENSITIVE_APP_PATTERN.search(raw):
             return Verdict("confirm", "sensitive_app", f"Opening a sensitive app ({raw[:60]}) needs confirmation.")
+        unquoted = raw.strip().strip("\"'")
+        low = unquoted.lower()
         is_path_or_flag = (
             raw.startswith("-")
             or "/" in raw
             or "\\" in raw
-            or bool(_DRIVE_PREFIX_RE.match(raw))
+            or bool(_DRIVE_PREFIX_RE.match(unquoted))
         )
         base_name = low.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
         if (
@@ -276,6 +290,7 @@ class SafetyPolicy:
         point_context: str | None = None,
         screen_size: tuple[int, int] | None = None,
         active_window: str | None = None,
+        control_role: str | None = None,
     ) -> Verdict:
         t = action.type
         if self.policy == "guide":
@@ -352,6 +367,14 @@ class SafetyPolicy:
             category = self._classify_text(None, haystack)
             if category:
                 cat, matched = category
+                role_norm = (control_role or "").strip().lower()
+                if (
+                    self.policy == "balanced"
+                    and not self.vision_only
+                    and cat == "external"
+                    and role_norm in _READONLY_NAV_ROLES
+                ):
+                    return Verdict("allow")
                 if self.policy == "permissive" and cat in {"external", "system"}:
                     return Verdict("allow")
                 return Verdict(
@@ -374,10 +397,24 @@ class SafetyPolicy:
             return Verdict("allow")
 
         if t in {"key", "key_down"}:
-            if system_shortcut(shortcut_keys(action.keys)):
+            keys = shortcut_keys(action.keys)
+            if system_shortcut(keys):
                 if self.policy == "permissive":
                     return Verdict("allow")
                 return Verdict("confirm", "system", f"Confirm the system shortcut {action.keys}.")
+            if self.policy == "balanced" and not self.vision_only and active_window:
+                if keys == {"enter"} and _ENTER_CONFIRM_WINDOWS.search(active_window):
+                    return Verdict(
+                        "confirm",
+                        "external",
+                        "Pressing Enter in a messaging, email, or terminal window needs confirmation.",
+                    )
+                if keys == {"ctrl", "w"} and _TERMINAL_WINDOWS.search(active_window):
+                    return Verdict(
+                        "confirm",
+                        "system",
+                        "Closing a terminal tab with ctrl+w needs confirmation.",
+                    )
             if self.policy == "strict":
                 return Verdict("confirm", "strict", "Strict policy: every key press needs confirmation.")
             return Verdict("allow")

@@ -199,8 +199,8 @@ test("partial and final speech distinguish a button from a stop request", () => 
                       "click Save stop", "click the button then stop", "Please stop what you are doing", "点击保存快停"]) {
     assert.equal(isVoiceStopCommand(text), true, text);
   }
-  for (const text of ["上。", "下下下", "右右右右！", "点击暂停"]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), false);
-  for (const text of ["", "嗯", "啊啊啊"]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), true);
+  for (const text of ["上。", "下下下", "右右右右！", "点击暂停", "打开浏览器"]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), false);
+  for (const text of ["", "嗯", "啊啊啊", "呃呃", "um", "不춰요."]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), true);
 });
 
 test("local shortcuts, planner selection, returned proposals and client refusals stay distinct", () => {

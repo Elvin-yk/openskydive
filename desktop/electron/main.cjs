@@ -246,6 +246,38 @@ function startDistStaticServer() {
 
     staticServer = http.createServer((req, res) => {
       try {
+        const loopbackHosts = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+        const hostOnly = (rawHost) => {
+          const val = String(rawHost || "").trim().toLowerCase();
+          if (val.startsWith("[")) {
+            const end = val.indexOf("]");
+            return end !== -1 ? val.slice(0, end + 1) : val;
+          }
+          return val.split(":")[0];
+        };
+        if (!loopbackHosts.has(hostOnly(req.headers.host))) {
+          res.writeHead(403);
+          res.end("Forbidden");
+          return;
+        }
+        if (req.headers.origin) {
+          let originUrl;
+          try {
+            originUrl = new URL(String(req.headers.origin));
+          } catch (_) {
+            res.writeHead(403);
+            res.end("Forbidden");
+            return;
+          }
+          if (
+            (originUrl.protocol !== "http:" && originUrl.protocol !== "https:") ||
+            !loopbackHosts.has(hostOnly(originUrl.hostname))
+          ) {
+            res.writeHead(403);
+            res.end("Forbidden");
+            return;
+          }
+        }
         const parsed = new URL(req.url || "/", "http://127.0.0.1");
         let pathname = decodeURIComponent(parsed.pathname || "/");
         if (pathname.includes("\0")) {

@@ -232,8 +232,8 @@ def _clean_transcript(text: str) -> str:
     return " ".join(cleaned.split())
 
 
-def _find_sensevoice_files(base_dir: Path) -> tuple[Path, Path, Path] | None:
-    """Return (model_onnx, tokens_txt, silero_vad_onnx) if all exist."""
+def _find_sensevoice_base_files(base_dir: Path) -> tuple[Path, Path, Path | None] | None:
+    """Return (model_onnx, tokens_txt, silero_vad_or_none) if ASR weights exist."""
     candidates = [base_dir / DEFAULT_SENSEVOICE_SUBDIR, base_dir]
     for model_dir in candidates:
         tokens = model_dir / "tokens.txt"
@@ -244,8 +244,16 @@ def _find_sensevoice_files(base_dir: Path) -> tuple[Path, Path, Path] | None:
             vad = base_dir / "silero_vad.onnx"
             if not vad.exists():
                 vad = model_dir / "silero_vad.onnx"
-            if vad.is_file() and vad.stat().st_size > 0:
-                return model, tokens, vad
+            vad_path = vad if (vad.is_file() and vad.stat().st_size > 0) else None
+            return model, tokens, vad_path
+    return None
+
+
+def _find_sensevoice_files(base_dir: Path) -> tuple[Path, Path, Path] | None:
+    """Return (model_onnx, tokens_txt, silero_vad_onnx) if all exist."""
+    found = _find_sensevoice_base_files(base_dir)
+    if found is not None and found[2] is not None:
+        return found[0], found[1], found[2]
     return None
 
 
@@ -308,6 +316,40 @@ def ensure_sensevoice_models(base_dir: Path | None = None) -> tuple[Path, Path, 
     if found is None:
         raise RuntimeError(f"Failed to locate downloaded SenseVoice models under {root}")
     return found
+
+
+class _EnergyVadFallback:
+    """Lightweight RMS energy VAD used when silero_vad.onnx is missing or fails to load."""
+
+    def __init__(self, *, threshold: float = 0.015, hangover_frames: int = 8) -> None:
+        self._threshold = max(0.002, float(threshold))
+        self._hangover_max = max(1, int(hangover_frames))
+        self._hangover = 0
+        self._speaking = False
+
+    def accept_waveform(self, frame: np.ndarray) -> None:
+        rms = float(np.sqrt(np.mean(frame * frame))) if frame.size else 0.0
+        if rms >= self._threshold:
+            self._speaking = True
+            self._hangover = self._hangover_max
+        elif self._hangover > 0:
+            self._hangover -= 1
+            self._speaking = True
+        else:
+            self._speaking = False
+
+    def is_speech_detected(self) -> bool:
+        return self._speaking
+
+    def empty(self) -> bool:
+        return True
+
+    def pop(self) -> None:
+        return None
+
+    def reset(self) -> None:
+        self._hangover = 0
+        self._speaking = False
 
 
 class _VadInput:
@@ -562,26 +604,40 @@ class SenseVoiceVadASR:
         self._lock = threading.Lock()
         self._recognizer: Any = None
         self._vad_path: Path | None = None
+        self._using_energy_vad = False
 
     @property
     def backend_name(self) -> str:
         mode = "cpu" if self.use_itn else "cpu,no-itn"
-        return f"sherpa-onnx:sensevoice-small-int8+silero-vad({mode})"
+        vad = "energy-vad-fallback" if self._using_energy_vad else "silero-vad"
+        return f"sherpa-onnx:sensevoice-small-int8+{vad}({mode})"
 
     def preload(self) -> bool:
         self._ensure_loaded()
         return True
 
-    def _ensure_loaded(self) -> tuple[Any, Path]:
-        if self._recognizer is not None and self._vad_path is not None:
+    def _ensure_loaded(self) -> tuple[Any, Path | None]:
+        if self._recognizer is not None:
             return self._recognizer, self._vad_path
         with self._lock:
-            if self._recognizer is not None and self._vad_path is not None:
+            if self._recognizer is not None:
                 return self._recognizer, self._vad_path
             import sherpa_onnx
 
             t0 = time.monotonic()
-            model_path, tokens_path, vad_path = ensure_sensevoice_models(self.models_dir)
+            try:
+                model_path, tokens_path, vad_path = ensure_sensevoice_models(self.models_dir)
+                self._using_energy_vad = False
+            except Exception as exc:  # noqa: BLE001
+                base_found = _find_sensevoice_base_files(self.models_dir)
+                if base_found is None:
+                    raise
+                model_path, tokens_path, vad_path = base_found
+                if vad_path is None:
+                    self._using_energy_vad = True
+                    logger.warning(
+                        "Silero VAD unavailable (%s); falling back to RMS energy VAD.", exc
+                    )
             logger.info("Loading sherpa-onnx SenseVoice-Small (%s) on CPU...", model_path.name)
             self._recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=str(model_path),
@@ -594,7 +650,8 @@ class SenseVoiceVadASR:
             )
             self._vad_path = vad_path
             logger.info(
-                "Loaded sherpa-onnx SenseVoice-Small + Silero VAD in %d ms",
+                "Loaded sherpa-onnx SenseVoice-Small + %s in %d ms",
+                "energy-vad-fallback" if self._using_energy_vad else "Silero VAD",
                 int((time.monotonic() - t0) * 1000),
             )
             return self._recognizer, self._vad_path
@@ -603,15 +660,26 @@ class SenseVoiceVadASR:
         import sherpa_onnx
 
         recognizer, vad_path = self._ensure_loaded()
-        vad_cfg = sherpa_onnx.VadModelConfig()
-        vad_cfg.silero_vad.model = str(vad_path)
-        vad_cfg.silero_vad.threshold = self.vad_threshold
-        vad_cfg.silero_vad.min_silence_duration = 0.35
-        vad_cfg.silero_vad.min_speech_duration = self.min_speech_duration
-        vad_cfg.sample_rate = SAMPLE_RATE
-        vad_cfg.num_threads = 1
-        vad_cfg.provider = "cpu"
-        vad = sherpa_onnx.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=30)
+        vad: Any
+        if vad_path is not None:
+            try:
+                vad_cfg = sherpa_onnx.VadModelConfig()
+                vad_cfg.silero_vad.model = str(vad_path)
+                vad_cfg.silero_vad.threshold = self.vad_threshold
+                vad_cfg.silero_vad.min_silence_duration = 0.35
+                vad_cfg.silero_vad.min_speech_duration = self.min_speech_duration
+                vad_cfg.sample_rate = SAMPLE_RATE
+                vad_cfg.num_threads = 1
+                vad_cfg.provider = "cpu"
+                vad = sherpa_onnx.VoiceActivityDetector(vad_cfg, buffer_size_in_seconds=30)
+                self._using_energy_vad = False
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to initialize Silero VAD (%s); using RMS energy VAD fallback.", exc)
+                self._using_energy_vad = True
+                vad = _EnergyVadFallback()
+        else:
+            self._using_energy_vad = True
+            vad = _EnergyVadFallback()
         return SenseVoiceVadSession(
             recognizer,
             vad,
