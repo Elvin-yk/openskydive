@@ -1,4 +1,4 @@
-"""Provider construction from Settings (tiered: L2 local + L3 external)."""
+"""Provider construction from Settings."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from ..config import PROVIDER_DEFAULTS, Settings
 from .anthropic import AnthropicProvider
 from .base import Provider, ProviderError
 from .codex_server import CodexAppServer
-from .compact_adapter import CompactAdapterProvider
 from .gemini import GeminiProvider
 from .mock import MockProvider
 from .openai_compat import OpenAICompatProvider
@@ -24,19 +23,13 @@ def _create_external(settings: Settings) -> Provider:
     if name == "mock":
         return MockProvider()
     if name in {"openai", "deepseek"}:
-        try:
-            settings.check_flash_route()
-        except ValueError as exc:
-            raise ProviderError(str(exc)) from exc
         return OpenAICompatProvider(
             model=model,
             base_url=base_url,
             api_key=api_key,
             reuse_connections=True,
             tool_calling=bool(getattr(settings, "openai_tool_calling", True)),
-            json_format=settings.openai_json_format if not settings.gateway_url or settings.openai_json_format != "flash" else "normalized",
-            flash_thinking=settings.flash_thinking,
-            hd_points=settings.openai_hd_points,
+            json_format=settings.openai_json_format,
         )
     if name == "anthropic":
         return AnthropicProvider(model=model, base_url=base_url, api_key=api_key)
@@ -46,39 +39,12 @@ def _create_external(settings: Settings) -> Provider:
 
 
 def create_provider(settings: Settings, *, codex_server: CodexAppServer | None = None) -> Provider:
-    """Build the L3 external provider and optional L2 local provider, wrapped in TieredProvider."""
+    """Build the direct model provider for the current settings."""
     if settings.provider == "codex":
         # A separate opt-in connection. Never route these screenshots through
-        # an HTTP fallback or a local tier from a previous configuration.
+        # an HTTP fallback from a previous configuration.
         from .codex import CodexProvider
 
         return CodexProvider(model=settings.effective_model, fast=settings.codex_fast, server=codex_server)
 
-    l3 = _create_external(settings)
-    has_l2 = bool(settings.l2_base_url and not settings.skip_duplicate_l2)
-    l1_mock = settings.tier_mode == "L1" and settings.provider == "mock"
-    if not has_l2 and not l1_mock:
-        return l3
-
-    # Local import avoids a circular import when openskydive.tiers is imported first.
-    from ..tiers import TierPolicy, TieredProvider
-
-    l2: Provider | None = None
-    if has_l2:
-        is_compact = settings.l2_format != "json"
-        raw_l2 = OpenAICompatProvider(
-            model=settings.l2_model or "local-omni",
-            base_url=settings.l2_base_url,
-            api_key=settings.effective_l2_api_key or "local",
-            compact=is_compact,
-            training_prompt=not is_compact,
-            compact_thought=bool(getattr(settings, "l2_compact_thought", False)),
-            kv_mode=str(getattr(settings, "l2_kv_mode", "auto") or "auto"),
-            reuse_connections=True,
-        )
-        l2 = CompactAdapterProvider(raw_l2) if is_compact else raw_l2
-    elif l1_mock:
-        # The offline demo already has a local scripted action provider.
-        l2 = MockProvider()
-    policy = TierPolicy(mode=settings.tier_mode, latency_budget_ms=settings.tier_latency_budget_ms)
-    return TieredProvider(l2=l2, l3=l3, policy=policy, duplicate_l2=settings.skip_duplicate_l2)
+    return _create_external(settings)

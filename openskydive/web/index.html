@@ -185,7 +185,6 @@
               <option value="direct">A · Direct vision API</option>
               <option value="gateway">A · Step gateway</option>
               <option value="continuous">B · Continuous video with selectable speech (experimental)</option>
-              <option value="native">B · Realtime gateway (compatibility)</option>
               <option value="legacy">A · Existing gateway profile (compatibility)</option>
             </select>
           </label>
@@ -222,24 +221,11 @@
             <select id="set-output">
               <option value="tools">Prefer tools · normalized 0–1000</option>
               <option value="normalized">JSON object · normalized 0–1000</option>
-              <option id="output-flash" value="flash" hidden disabled>Flash desktop · experimental</option>
+              <option value="compact">Compact fast-action</option>
               <option value="pixel">JSON · screenshot pixels</option>
               <option value="norm1000">JSON Schema · normalized 0–1000</option>
             </select>
           </label>
-          <label class="field span-2" data-route="flash">
-            <span>Flash thinking · direct vision API only</span>
-            <select id="set-flash-thinking">
-              <option value="auto">Automatic · low effort on difficult steps</option>
-              <option value="off">Off · prioritize response time</option>
-              <option value="low">Low effort on every step</option>
-            </select>
-            <small>Uses a current screen, window or region. Thinking can increase latency and cost.</small>
-          </label>
-            <label class="toggle" data-route="hdPoints">
-              <input type="checkbox" id="set-hd-points">
-              <span>HD single markers on real desktops. Images up to 1920 pixels wide may cost more.</span>
-            </label>
           <label class="toggle" data-route="codex">
             <input type="checkbox" id="set-codex-fast">
             <span>Request Fast priority service. This can increase usage.</span>
@@ -277,7 +263,6 @@
               <option value="gateway">Gateway ASR</option>
               <option value="stream">Independent streaming ASR</option>
               <option value="native">Native incremental audio</option>
-              <option value="clip">Recorded audio to Omni · up to 6 seconds (experimental)</option>
             </select>
           </label>
           <label class="field span-2" data-route="whisper">
@@ -323,35 +308,6 @@
             <span>Max steps</span>
             <input id="set-max-steps" type="number" min="1" max="200" step="1">
           </label>
-          <label class="field" data-route="tiers">
-            <span>Latency tier mode</span>
-            <select id="set-tier-mode">
-              <option value="auto">Auto — L1 gate + L2 local + L3 escalate</option>
-              <option value="L1">L1 — fastest local, no escalate</option>
-              <option value="L2">L2 — local light-thinking action</option>
-              <option value="L3">L3 — external large model only</option>
-            </select>
-          </label>
-          <label class="field" data-route="tiers">
-            <span>L2 latency budget (ms)</span>
-            <input id="set-tier-budget" type="number" min="50" max="60000" step="50">
-          </label>
-          <label class="field" data-route="tiers">
-            <span>L2 base URL (local OpenAI-compatible)</span>
-            <small id="l2-duplicate" hidden>Auto skips the saved duplicate L2 endpoint and model without a separate key.</small>
-            <input id="set-l2-url" type="text" placeholder="http://127.0.0.1:8000/v1">
-          </label>
-          <label class="field" data-route="tiers">
-            <span>L2 model</span>
-            <input id="set-l2-model" type="text" placeholder="local-omni">
-          </label>
-          <label class="field" data-route="tiers">
-            <span>L2 action format</span>
-            <select id="set-l2-format">
-              <option value="compact">Compact DSL (fastest)</option>
-              <option value="json">Training-aligned JSON</option>
-            </select>
-          </label>
           <label class="field">
             <span>Token budget (0 = unlimited)</span>
             <input id="set-budget" type="number" min="0" step="1000">
@@ -366,7 +322,6 @@
             <label class="toggle"><input id="set-takeover" type="checkbox"><span>Mouse-takeover pause (real desktop)</span></label>
             <label class="toggle"><input id="set-vision-only" type="checkbox"><span>Vision only · use pixels without app launchers, shortcuts or control labels</span></label>
             <label class="toggle"><input id="set-local-fast" type="checkbox"><span>L0 local commands for text and final transcripts</span></label>
-            <label class="toggle"><input id="set-local-macros" type="checkbox"><span>Local editor macros for opening and typing. Assisted Windows A also supports individually approved edits with local readback in short Notepad documents.</span></label>
             <label class="toggle"><input id="set-anchor" type="checkbox"><span>Use local controls to refine and verify targets</span></label>
             <label class="toggle" data-route="controlHints"><input id="set-share-controls" type="checkbox" aria-describedby="share-controls-note"><span>Share control hints with the action model</span></label>
             <p id="share-controls-note" data-route="controlHints" aria-live="polite"></p>

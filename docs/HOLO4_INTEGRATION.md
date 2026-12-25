@@ -21,7 +21,7 @@ OpenSkydive.
 
 | Holo4 / next-architecture piece | OpenSkydive module | Status |
 | --- | --- | --- |
-| Base model preset and identity/config | [`openskydive/gateway/holo4.py`](../openskydive/gateway/holo4.py), provider `holo4` in [`openskydive/config.py`](../openskydive/config.py) | Implemented (`Holo4-35B-A3B`, repository, base model, layer/vision/context facts, 720p budget) |
+| Base model preset and identity/config | `openskydive/gateway/holo4.py` (retired), provider `holo4` (retired) | Retired in favor of `qwen4` ([ADR](decisions/2026-12-26-retire-legacy-routes-and-modules.md)) |
 | OpenAI-compatible vLLM/SGLang/HF serving | `Holo4Adapter` (`POST /v1/chat/completions`, `GET /v1/models`) | Implemented for loopback endpoints; vLLM 0.35.0 was the Holo pilot engine |
 | Image + text prompt | `build_holo4_messages`, `build_holo4_user_text`, `prepare_holo4_image` | Implemented: one image first, then text; system + user messages; 720p/default visual budget |
 | compact_v2 output | `compact` profile parsed by `openskydive.protocol.client_v2.parse_response_v2` | Implemented: optional `think:`/`thought:` line, 1-3 action lines, one trailing `conf=NN.N` |

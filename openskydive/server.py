@@ -5,12 +5,10 @@ from __future__ import annotations
 import asyncio
 import base64
 import hmac
-import io
 import json
 import logging
 import os
 import time
-import wave
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
@@ -32,7 +30,6 @@ from .config import (
 from .gateway import GatewayServer, build_default_registry, mount_gateway
 from .providers.transcription import AudioUploadError, read_audio_upload, read_transcription
 from .routing import VOICE_INPUTS, resolve_connection
-from .settings_import import ImportPreview, StaleImport, import_patch
 from .store import Store
 from .streaming import StreamingVideoMonitor
 
@@ -66,23 +63,6 @@ def _check_endpoint(url: str, schemes: tuple[str, ...] = ("http", "https")) -> N
             or parsed.password is not None or parsed.fragment or parsed.query
             or "\\" in url or any(c.isspace() for c in url) or parsed.port == 0):
         raise ValueError(f"Use a {' or '.join(schemes)} URL without credentials, query or fragment.")
-
-
-def _read_voice_clip(data: bytes) -> bytes:
-    """Validate a complete HUD recording before opening any model session."""
-    try:
-        with wave.open(io.BytesIO(data), "rb") as wav:
-            if (wav.getframerate(), wav.getsampwidth(), wav.getnchannels()) != (16000, 2, 1):
-                raise ValueError("Use mono PCM16 WAV at 16 kHz.")
-            count = wav.getnframes()
-            if not 1600 <= count <= 96000:
-                raise ValueError("Record a command between 0.1 and 6 seconds. Longer clips are not truncated.")
-            pcm = wav.readframes(count)
-            if len(pcm) != count * 2 or not any(pcm):
-                raise ValueError("The recording is silent or incomplete.")
-            return pcm
-    except (EOFError, wave.Error) as exc:
-        raise ValueError("Invalid voice recording.") from exc
 
 
 def _parse_bool(value: Any, default: bool = False) -> bool:
@@ -430,8 +410,6 @@ def create_app(
         data["persist_settings"] = persist_settings
         data["recording_active"] = engine.recording_active
         data["local_asr"] = local_asr.status()
-        data["holo_supported"] = runtime.mode == "real"
-        data["holo_nf4"] = settings.holo_nf4
         data["connection_revision"] = connection_revision
         return data
 
@@ -490,25 +468,6 @@ def create_app(
     async def api_settings_get(request: web.Request) -> web.Response:
         return web.json_response(public_settings())
 
-    async def api_holo(request: web.Request) -> web.Response:
-        worker = engine.holo_worker
-        if request.method == "POST":
-            body, err = await _read_json_object(request)
-            if err is not None:
-                return err
-            assert body is not None
-            if (set(body) != {"connection_revision", "action"} or type(body["connection_revision"]) is not int
-                    or body["action"] not in ("load", "unload", "restart")):
-                return web.json_response({"error": "Invalid Holo command."}, status=400)
-            if body["connection_revision"] != connection_revision or engine.active:
-                return web.json_response({"error": "Stop the task and refresh settings before changing Holo."}, status=409)
-            if worker is None or worker.options is None or settings.direct_codex:
-                return web.json_response({"error": "Save a local Holo configuration first."}, status=409)
-            await worker.command(body["action"])
-        status = worker.status() if worker is not None else {"state": "disabled"}
-        return web.json_response({**status, "active": engine.active, "connection_revision": connection_revision},
-                                 headers={"Cache-Control": "no-store"})
-
     async def api_settings_put(request: web.Request) -> web.Response:
         patch, err = await _read_json_object(request)
         if err is not None:
@@ -521,50 +480,6 @@ def create_app(
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
         return await apply_settings(candidate, patch)
-
-    pending_import: ImportPreview | None = None
-
-    async def api_settings_import(request: web.Request) -> web.Response:
-        nonlocal pending_import
-        if (not persist_settings or request.remote not in _LOOPBACK_HOSTS
-                or _host_only(request.host.lower()) not in _LOOPBACK_HOSTS):
-            return web.json_response({"error": "Import requires persistent local settings."}, status=403)
-        if (request.content_type != "application/json" or request.content_length is None
-                or request.content_length > 32 * 1024):
-            return web.json_response({"error": "Expected a small connection JSON object."}, status=400)
-        body, err = await _read_json_object(request)
-        if err is not None:
-            return err
-        assert body is not None
-        revision = body.pop("connection_revision", None)
-        if type(revision) is not int or revision != connection_revision:
-            return web.json_response({"error": "Settings changed. Review the connection again."}, status=409)
-        if engine.active or media_owner or speech_streams:
-            return web.json_response({"error": "Stop the task and voice input before importing."}, status=409)
-        try:
-            if set(body) == {"route"}:
-                patch = import_patch(body["route"])
-                candidate = settings_candidate(patch)
-                if candidate.to_file_dict() == settings.to_file_dict():
-                    raise ValueError("The connection is already configured.")
-                pending_import = ImportPreview.create(settings, revision, patch)
-                return web.json_response(pending_import.public(settings, candidate),
-                                         headers={"Cache-Control": "no-store"})
-            if set(body) != {"approve"}:
-                raise ValueError("Review one connection before approving it.")
-            if pending_import is None or pending_import.token != body["approve"]:
-                raise StaleImport
-            preview, pending_import = pending_import, None
-            patch = preview.patch
-            candidate = settings_candidate(patch)
-            preview.back_up(settings, revision)
-            return await apply_settings(candidate, patch)
-        except StaleImport:
-            return web.json_response({"error": "Review the connection again before importing."}, status=409)
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        except OSError:
-            return web.json_response({"error": "Cannot back up or apply the local settings."}, status=500)
 
     def settings_candidate(patch: dict[str, Any]) -> Settings:
         if "record_trajectory" in patch and type(patch["record_trajectory"]) is not bool:
@@ -581,12 +496,7 @@ def create_app(
             raise ValueError("Windows control activation requires a boolean.")
         if "share_controls" in patch and not isinstance(patch["share_controls"], bool):
             raise ValueError("Sharing control hints requires a boolean.")
-        if (patch.get("holo_precision", "auto") not in ("auto", "nf4", "bf16")
-                or patch.get("holo_load", "auto") not in ("auto", "startup", "on_demand", "manual")
-                or type(patch.get("holo_idle_minutes", 0)) is not int
-                or not 0 <= patch.get("holo_idle_minutes", 0) <= 1440):
-            raise ValueError("Invalid Holo precision, startup or idle timeout.")
-        for key in ("api_key", "l2_api_key", "gateway_token", "stt_api_key", "grounder_api_key"):
+        for key in ("api_key", "gateway_token", "stt_api_key", "grounder_api_key"):
             secret = patch.get(key)
             if not isinstance(secret, str) or not secret.strip() or set(secret.strip()) <= {"*", "•"}:
                 patch.pop(key, None)
@@ -594,20 +504,12 @@ def create_app(
                 patch[key] = ""
         candidate = replace(settings)
         candidate.update(patch)
-        if (candidate.grounder_base_url.rstrip("/") == "local://holo"
-                and ("grounder_model" in patch or "grounder_base_url" in patch)):
-            path = candidate.grounder_model
-            if not path or "://" in path or path.startswith(("//", "\\\\")) or "\x00" in path:
-                raise ValueError("Use a local Holo checkpoint directory.")
-        if candidate.openai_json_format not in {"pixel", "norm1000", "normalized", "flash", "compact"}:
-            raise ValueError("Choose pixel JSON, normalized JSON, compact fast-action, Flash desktop or norm1000 JSON Schema.")
-        if patch.get("flash_thinking", "auto") not in ("auto", "off", "low"):
-            raise ValueError("Choose auto, off or low thinking for Flash desktop.")
+        if candidate.openai_json_format not in {"pixel", "norm1000", "normalized", "compact"}:
+            raise ValueError("Choose pixel JSON, normalized JSON, compact fast-action, or norm1000 JSON Schema.")
         if "gateway_frame_width" in patch:
             width = patch["gateway_frame_width"]
             if type(width) is not int or width not in {0, 1280, 1920}:
                 raise ValueError("Gateway frame width must be 0 (auto), 1280 (720p) or 1920 (1080p).")
-        candidate.check_flash_route()
         if "voice_input" in patch and candidate.voice_input not in VOICE_INPUTS:
             raise ValueError("Unknown voice input.")
         plan = resolve_connection(candidate)
@@ -617,13 +519,7 @@ def create_app(
             raise ValueError(plan.problem)
         if candidate.stt_base_url and (plan.voice in {"whisper", "stream"} or "stt_base_url" in patch):
             _check_endpoint(candidate.stt_base_url)
-        if candidate.l2_base_url and ("l2_base_url" in patch or candidate.tier_mode != "L3"):
-            _check_endpoint(candidate.l2_base_url)
-        if (
-            candidate.grounder_base_url
-            and candidate.grounder_base_url.rstrip("/") != "local://holo"
-            and "grounder_base_url" in patch
-        ):
+        if candidate.grounder_base_url and "grounder_base_url" in patch:
             _check_endpoint(candidate.grounder_base_url)
         if candidate.gateway_url:
             _check_endpoint(candidate.gateway_url, ("ws", "wss"))
@@ -634,7 +530,7 @@ def create_app(
         return candidate
 
     async def apply_settings(candidate: Settings, patch: dict[str, Any]) -> web.Response:
-        nonlocal connection_revision, pending_import
+        nonlocal connection_revision
         # Freeze the effective task configuration, including indirect changes
         # like clearing a secret on a URL change. Live display controls and
         # the opt-in recorder have their own independent lifecycles.
@@ -659,13 +555,10 @@ def create_app(
                 return web.json_response({"error": "Recording stopped locally. The saved preference could not be changed."},
                                          status=500)
             return web.json_response({"error": "Unable to save local settings."}, status=500)
-        pending_import = None
         was_codex = settings.direct_codex
         settings.update(patch)
         if changed:
             connection_revision += 1
-            if engine.session:
-                engine.session.flash_turns.clear()
         finalize_error = False
         if patch.get("record_trajectory") is False:
             try:
@@ -676,8 +569,6 @@ def create_app(
             if media_owner:
                 await stop_input("connection_changed")
             engine.discard_pending_audio()
-        if changed and runtime.mode == "real":
-            await engine.prepare_local_grounder()
         if changed:
             for stream in tuple(speech_streams):
                 await stream.close(message=b"connection changed")
@@ -699,23 +590,6 @@ def create_app(
         return web.json_response(data)
 
     async def api_task_start(request: web.Request) -> web.Response:
-        if request.content_type == "audio/wav":
-            # A clip and its task are submitted atomically. No global PCM ring
-            # can carry a failed recording into the next keyboard command.
-            saved, generation = connection_revision, voice_generation
-            if resolve_connection(settings, gateway=engine.using_gateway).voice != "clip":
-                return web.json_response({"error": "Recorded audio is disabled for this connection."}, status=409)
-            raw = await request.read()
-            if (saved != connection_revision or generation != voice_generation
-                    or request.query.get("revision", str(saved)) != str(saved)):
-                return web.json_response({"error": "Recording expired. Record the command again."}, status=409)
-            try:
-                sid = engine.start_voice_clip(_read_voice_clip(raw))
-            except BusyError as exc:
-                return web.json_response({"error": str(exc), "code": "busy"}, status=409)
-            except ValueError as exc:
-                return web.json_response({"error": str(exc)}, status=400)
-            return web.json_response({"ok": True, "session_id": sid})
         body, err = await _read_json_object(request)
         if err is not None:
             return err
@@ -783,7 +657,7 @@ def create_app(
             patch["api_key"] = raw_key.strip()
         if body.get("clear_api_key"):
             patch["api_key"] = ""
-        for key in ("model", "openai_tool_calling", "openai_json_format", "flash_thinking"):
+        for key in ("model", "openai_tool_calling", "openai_json_format"):
             if key in body:
                 patch[key] = body[key]
         probe.update(patch)
@@ -843,7 +717,7 @@ def create_app(
                 raw_url, token=token, continuous_audio=body.get("voice_input") == "native",
                 profile="continuous",
             )
-        elif profile in {"holo4", "qwen4"} or body.get("probe_session") is True:
+        elif profile == "qwen4" or body.get("probe_session") is True:
             # Capability probe: open and close an empty step session without
             # sending a frame, task or audio. Adapter identity/readiness and
             # negotiated capabilities are returned for fail-closed UI checks.
@@ -1432,8 +1306,6 @@ def create_app(
         await local_asr.configure(local_asr_selected())
         if settings.direct_codex:
             await engine.prepare_codex()
-        if runtime.mode == "real":
-            await engine.prepare_local_grounder()
         ctx.frame_task = asyncio.create_task(frame_loop(), name="openskydive-frames")
         if runtime.mode == "real":
             loop = asyncio.get_running_loop()
@@ -1583,9 +1455,6 @@ def create_app(
     app.router.add_get("/api/status", api_status)
     app.router.add_get("/api/settings", api_settings_get)
     app.router.add_put("/api/settings", api_settings_put)
-    app.router.add_post("/api/settings/import", api_settings_import)
-    app.router.add_get("/api/holo", api_holo)
-    app.router.add_post("/api/holo", api_holo)
     app.router.add_get("/api/providers", api_providers)
     app.router.add_post("/api/provider/test", api_provider_test)
     app.router.add_post("/api/provider/try", api_provider_try)

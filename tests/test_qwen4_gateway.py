@@ -26,7 +26,6 @@ from openskydive.client.gateway_client import GatewayClient
 from openskydive.config import DIRECT_PROVIDERS, Settings
 from openskydive.gateway import (
     AdapterRegistry,
-    Holo4Adapter,
     Qwen4Adapter,
     build_default_registry,
     create_gateway_app,
@@ -725,12 +724,6 @@ def test_legacy_gateway_adapters_still_select_and_advertise_only_their_features(
     local = build_default_registry(Settings(provider="local-omni")).adapters[0]
     assert isinstance(local, LocalOmniAdapter)
     assert local.capabilities().confidence is True and local.capabilities().mtp is False
-
-    # The previous Holo4 provider/preset remains available as a legacy route.
-    legacy_holo4 = build_default_registry(Settings(provider="holo4")).adapters[0]
-    assert isinstance(legacy_holo4, Holo4Adapter) and legacy_holo4.route == "holo4"
-    assert legacy_holo4.capabilities().confidence is True
-    assert legacy_holo4.capabilities().mtp is False
 
 
 def test_qwen4_cli_is_gateway_only_and_keeps_legacy_holo_options(monkeypatch):

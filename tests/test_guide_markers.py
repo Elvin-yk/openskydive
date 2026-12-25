@@ -17,7 +17,6 @@ from openskydive.providers.base import PlanContext, ProviderError, ReadOnlyViola
 from openskydive.providers.openai_compat import (
     OpenAICompatProvider, _decode_inclusive, _decode_normalized, _tool_actions,
 )
-from openskydive.tiers import TieredProvider, TierPolicy
 
 from controller_fixture import CLICK, DONE, Script, desktop
 
@@ -208,26 +207,6 @@ def test_every_strict_reply_format_recognizes_input_on_a_read_only_turn():
         with pytest.raises(ProviderError) as error:
             decode(raw, turn(entry_stage="literal"))
         assert not isinstance(error.value, ReadOnlyViolation)
-
-
-@pytest.mark.parametrize("mode", ["L1", "auto"])
-def test_a_refused_click_is_not_counted_as_a_failed_local_model(mode):
-    class Refuses(Script):
-        async def stream_raw(self, ctx):
-            self.requests.append(ctx)
-            raise ReadOnlyViolation()
-            yield ""
-
-    async def scenario():
-        local, cloud = Refuses(), Refuses()
-        tiers = TieredProvider(l2=local, l3=cloud, policy=TierPolicy(mode=mode))
-        ctx = PlanContext("Locate", 1, Image.new("RGB", (64, 64)), (64, 64), metadata={"read_only": True})
-        with pytest.raises(ReadOnlyViolation):
-            async for _ in tiers.stream_raw(ctx):
-                pytest.fail("Released a refused action")
-        assert tiers.failures == 0 and len(local.requests) + len(cloud.requests) == 1
-
-    asyncio.run(scenario())
 
 
 def test_guide_tells_the_model_that_a_reply_cannot_unlock_it():

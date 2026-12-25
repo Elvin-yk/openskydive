@@ -48,7 +48,7 @@ SGLang shares only derived model capabilities within overlapping non-clip sessio
 
 **Reviewing a previous connection.** [D114](DECISIONS.md#d114--2026-12-22--review-a-connection-before-importing-old-settings)
 keeps migration separate from ordinary saves. Only the active service fields
-reach [the local preview](../openskydive/settings_import.py). It uses the same
+reach the former local preview (`openskydive/settings_import.py`, retired). It uses the same
 validator and connection resolver as Save. Neither selecting a file nor
 previewing it connects to a model, enables input or writes files. The
 five-minute approval is single-use and tied to both the in-memory settings
@@ -305,7 +305,7 @@ A direct Codex task owns an ephemeral thread in a reusable process. Changes to i
 
 ### Flash desktop turns on A Direct
 
-[D063](DECISIONS.md#d063--2026-12-17--add-an-opt-in-flash-desktop-turn) adds a [stateless Flash codec](../openskydive/providers/flash.py) for a saved official endpoint. One request carries a single current image, the task, corrections and up to ten action kinds with bounded feedback. It uses JSON object output and buffers the complete response. Private reasoning, native IDs, past target numbers, application receipts and previous images never enter the next request. The optional safety monitor and confirmations still run separately.
+[D063](DECISIONS.md#d063--2026-12-17--add-an-opt-in-flash-desktop-turn) originally added a stateless Flash codec (`openskydive/providers/flash.py`, retired in favor of standard `compact`/`normalized` direct formats). One request carries a single current image, the task, corrections and up to ten action kinds with bounded feedback. It uses JSON object output and buffers the complete response. Private reasoning, native IDs, past target numbers, application receipts and previous images never enter the next request. The optional safety monitor and confirmations still run separately.
 
 Under [D069](DECISIONS.md#d069--2026-12-17--give-flash-bounded-action-feedback), recent key actions distinguish a small set of navigation shortcuts, including address-bar focus and Enter. The summary omits arbitrary keys, typed text, control labels and coordinates. Browser guidance uses the visible focus and the latest instruction to separate entry from submission. With UI settling enabled, real vision-only turns can report a change detected between two frames. They exclude control state and backend details. An unchanged screen after typing or pressing a key is inconclusive. Automatic thinking gives fresh guidance one initial boost. Other ambiguity and error signals remain independent.
 
@@ -505,13 +505,13 @@ Unknown layouts and stateful mode recompute the full growing utterance. Identica
 
 A [fully merged v4 model](V4_LOCAL.md) reads one current frame plus text history. The gateway can advertise a 1920-pixel working width to local Step and continuous clients. Remote and compatibility profiles retain the 1280-pixel ceiling. The encoder budget and KV capacity do not change the wire coordinate system. The legacy realtime adapter reuses only a successful push of the same observation.
 
-The [dual NF4 experiment](DECISIONS.md#d059--2026-12-17--allow-two-resident-nf4-models-on-one-gpu) keeps Omni in the gateway. Under [D062](DECISIONS.md#d062--2026-12-17--isolate-local-holo-in-the-desktop-daemon), the [real desktop daemon](../openskydive/client/holo.py) starts at most one [local Holo child](../openskydive/holo_worker.py) in the same Python environment. Startup does not wait for CUDA. Private pipes carry a bounded RGB image and label for one outstanding request, followed by a correlated point or failure and coarse diagnostics. No HTTP model port is opened. The child cannot propose actions. An unready worker receives no queued frames. Existing permission and target checks still apply to the original proposal. Parent loss, changes of model, manual release or an optional idle timer end the worker. Standalone CLI runs retain their in-process locator. See [local setup and rollback](V4_LOCAL.md#optional-dual-nf4-experiment).
+The [dual NF4 experiment](DECISIONS.md#d059--2026-12-17--allow-two-resident-nf4-models-on-one-gpu) kept Omni in the gateway. Under [D062](DECISIONS.md#d062--2026-12-17--isolate-local-holo-in-the-desktop-daemon), the real desktop daemon (`openskydive/client/holo.py` and `openskydive/holo_worker.py`, retired) previously isolated a local Holo child worker. See [local setup and rollback](V4_LOCAL.md#optional-dual-nf4-experiment).
 
 After an unexpected child exit, [D066](DECISIONS.md#d066--2026-12-17--recover-one-lost-holo-process) allows one delayed restart. The old observation expires without a locator result. The new worker takes only fresh requests. A configuration change or manual release cancels a pending restart. The local settings view distinguishes startup, completed lookups and the last failure using bounded diagnostics.
 
 ## 4. Planning and handoff
 
-The existing [Direct tier router](../openskydive/tiers.py) selects the
+The former Direct tier router (`openskydive/tiers.py`, retired) previously selected the
 action provider. [D125](DECISIONS.md#d125--2026-12-23--keep-cancellation-distinct-from-a-tier-timeout)
 separates caller cancellation from an expired first-content budget.
 Cancellation prevents fallback, even when the first service returns an

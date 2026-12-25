@@ -1792,7 +1792,7 @@ Test each preset separately. For image and text APIs record recognition, capture
 
 ## Native speech validation and training
 
-**E0 counterexample.** Run `python -m pytest tests/test_gateway_local_realtime.py -k next_turn_for_audio` to reproduce the [legacy HTTP adapter behavior](../tests/test_gateway_local_realtime.py). After five 20 ms PCM chunks, the mock endpoint has received no request. The first request contains 100 ms of audio. Three chunks received during generation enter only the second turn's 60 ms WAV. These times measure audio duration. They do not measure inference latency.
+**E0 counterexample.** In the retired legacy HTTP adapter (`tests/test_gateway_local_realtime.py`), after five 20 ms PCM chunks, the mock endpoint has received no request. The first request contains 100 ms of audio. Three chunks received during generation enter only the second turn's 60 ms WAV. These times measure audio duration. They do not measure inference latency.
 
 **Hypothesis.** A fast model consuming incremental audio with synchronized screen frames can locate the correct target early and withdraw it promptly after a correction. Release inputs at their original pace. Feed only the audio prefix, frames, and transcript available at each instant. Never expose the expected answer to the model. Compare whole-utterance ASR + 4B, incremental ASR + 4B precomputation, and a native audiovisual model. Where possible, test the same native model with a complete clip to separate model differences from incremental scheduling.
 

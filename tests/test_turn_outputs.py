@@ -155,44 +155,6 @@ def test_inclusive_coordinates_are_mapped_to_native_edges_without_intermediate_r
             _decode_inclusive(other, ctx)
 
 
-@pytest.mark.parametrize("mode,output,enabled,single,width", [
-    ("real", "normalized", True, True, 1920),
-    ("real", "normalized", False, True, 1440),
-    ("real", "normalized", True, False, 1440),
-    ("real", "normalized", False, False, 1440),
-    ("real", "norm1000", True, True, 1920),
-    ("real", "tools", True, True, 1920),
-    ("real", "tools", True, False, 1440),
-    ("real", "tools", False, False, 1440),
-    ("real", "pixel", True, True, 1280),
-    ("virtual", "normalized", True, True, 1440),
-])
-def test_hd_only_changes_a_requested_real_normalized_marker(mode, output, enabled, single, width):
-    from openskydive.providers.factory import create_provider
-    from openskydive.providers.openai_compat import _decode_inclusive
-
-    size = (3840, 2160)
-    ctx = PlanContext("Mark the editor", 1, Image.new("RGB", size), size, action_frame_size=(1280, 720),
-                      metadata={"mode": mode, "vision_only": True, "requires_annotation": single})
-    client = create_provider(Settings(
-        provider="openai", model="synthetic", openai_hd_points=enabled,
-        openai_tool_calling=output == "tools", openai_json_format="pixel" if output == "tools" else output,
-    ))
-    messages = client._build_tool_messages(ctx) if output == "tools" else client._payload(ctx)["messages"]
-    urls = [block["image_url"]["url"] for block in messages[-1]["content"] if block["type"] == "image_url"]
-    assert len(urls) == 1
-    with Image.open(BytesIO(base64.b64decode(urls[0].split(",")[1]))) as jpeg:
-        assert jpeg.size == ctx.request_frame_size == (width, width * 9 // 16)
-    if output == "normalized" and single:
-        prompt = messages[0]["content"]
-        assert f"{width}x{width * 9 // 16}" in prompt
-        assert '"type":"annotate"' in prompt and '"type":"click"' not in prompt
-        response = _decode_inclusive('{"action":{"type":"annotate","shape":"circle","x":500,"y":500}}', ctx)
-        marker = json.loads(response)["action"]
-        assert (marker["x"], marker["y"]) == (1920, 1080)
-        assert ctx.response_frame_size == size and ctx.action_frame_size == (1280, 720)
-
-
 def test_normalized_history_does_not_mix_native_and_model_coordinates():
     ctx = PlanContext("Choose", 2, Image.new("RGB", (1280, 720)), (3840, 2160), history=[{
         "action": {"type": "click", "label": "Center", "x": 1920, "y": 1080},

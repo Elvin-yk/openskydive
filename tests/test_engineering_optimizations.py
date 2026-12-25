@@ -24,7 +24,6 @@ from openskydive.gateway.adapters import SessionConfig, TurnRequest
 from openskydive.gateway.tlive_omni import _TLiveOmniSession, _history_feedback_note, _history_to_compact
 from openskydive.grounding import RefinementResult
 from openskydive.protocol import FramePacket
-from openskydive.providers import flash
 from openskydive.providers.base import NormalizedEnvelopeError, ParsedPlan, PlanContext, Provider, ProviderError, Usage, build_system_prompt, prepare_screen_jpeg
 from openskydive.providers.desktop_stream import validate_desktop_step
 from openskydive.providers.openai_compat import (
@@ -57,7 +56,6 @@ def test_scroll_prompt_and_schema_specify_notch_bounds():
     amount_schema = DESKTOP_TOOL_DEFINITION["function"]["parameters"]["properties"]["steps"]["items"]["properties"]["amount"]
     assert amount_schema["minimum"] == -50 and amount_schema["maximum"] == 50
     assert "NOT pixels" in amount_schema["description"]
-    assert "-50..50" in flash._ACTIONS["scroll"]
 
 
 @pytest.mark.parametrize("raw,expected", [
@@ -100,9 +98,6 @@ def test_open_app_prompt_guidance_is_restricted_to_unrestricted_non_vision():
         assert "open_app" not in build_system_prompt(ctx, normalized=True)
         assert "open_app" not in _normalized_prompt(ctx)
 
-    turn = flash.FlashTurn(view=flash.View((0, 0, 1280, 720)))
-    assert "open_app" not in flash._prompt(unrestricted, turn)
-
 
 # ----------------------------------------------------------------- Step 2: 4K clarity tiering
 def test_prepare_screen_jpeg_uses_444_subsampling_by_default():
@@ -119,10 +114,10 @@ def test_prepare_screen_jpeg_uses_444_subsampling_by_default():
     ([{"ok": True, "repeat_warning": True, "action": {"type": "click"}}], {"mode": "real"}),
     ([{"ok": True, "screen_changed": False, "action": {"type": "click"}}], {"mode": "real"}),
 ])
-def test_recovery_boost_upgrades_hd_points_false_to_1920(history, metadata):
+def test_recovery_boost_upgrades_to_1920(history, metadata):
     size = (3840, 2160)
     ctx = PlanContext("Click Save", 2, Image.new("RGB", size), size, history=history, metadata=metadata)
-    client = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="normalized", hd_points=False)
+    client = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="normalized")
     blocks = client._images(ctx)
     with Image.open(BytesIO(base64.b64decode(blocks[-1]["image_url"]["url"].split(",")[1]))) as jpeg:
         assert jpeg.size == ctx.request_frame_size == (1920, 1080)
@@ -300,25 +295,23 @@ def test_settle_observation_tiers_cap_by_action_type(action, expected_cap):
     asyncio.run(scenario())
 
 
-def test_low_confidence_overrides_local_holo_skip_and_tags_grounding_event():
+def test_low_confidence_tags_grounding_event():
     async def scenario():
         eng, events = _engine(settings=Settings(provider="mock", step_delay_ms=0, cursor_speed=0, vision_only=True))
         eng._safety = SafetyPolicy(eng.settings.policy, vision_only=eng.settings.vision_only)
         refined = Action(type="click", x=420, y=310)
         fake_grounder = SimpleNamespace(
-            base_url="local://holo",
+            base_url="http://127.0.0.1:8000/v1",
             anchor_enabled=False,
             has_visual_grounder=True,
             refine=AsyncMock(return_value=RefinementResult(
-                action=refined, refined=True, source="holo", original_xy=(400, 300), refined_xy=(420, 310), crop_box=(0, 0, 800, 600),
+                action=refined, refined=True, source="http", original_xy=(400, 300), refined_xy=(420, 310), crop_box=(0, 0, 800, 600),
             )),
         )
         eng._get_grounder = lambda: fake_grounder
         session = SessionInfo(id="s-low-conf", task="Click Save", started_at=0.0)
         img = Image.new("RGB", (1280, 720))
         ctx = PlanContext("Click Save", 1, img, (1280, 720))
-        ctx.flash = flash.FlashTurn(view=flash.View((0, 0, 1280, 720)))
-        ctx.flash.refine = False
         plan = ParsedPlan(action=Action(type="click", x=400, y=300), confidence=40.0)
         assert eng._plan_meta(plan)["low_confidence"] is True
 
@@ -332,23 +325,7 @@ def test_low_confidence_overrides_local_holo_skip_and_tags_grounding_event():
     asyncio.run(scenario())
 
 
-# ----------------------------------------------------------------- Step 5: flash fallback & tlive feedback
-def test_flash_choose_view_falls_back_on_empty_window_and_repeat_or_no_change():
-    img = Image.new("RGB", (1920, 1080))
-    bounds = (100, 100, 900, 700)
-    base = PlanContext("Click Save", 1, img, (1920, 1080), metadata={"mode": "real"})
-    assert flash.choose_view(base, bounds).kind == "window"
-
-    for ctx in (
-        PlanContext("Click Save", 1, img, (1920, 1080), metadata={"mode": "real", "active_window": ""}),
-        PlanContext("Click Save", 2, img, (1920, 1080), metadata={"mode": "real"},
-                    history=[{"ok": True, "repeat_warning": True, "action": {"type": "click"}}]),
-        PlanContext("Click Save", 2, img, (1920, 1080), metadata={"mode": "real"},
-                    history=[{"ok": True, "screen_changed": False, "action": {"type": "click"}}]),
-    ):
-        assert flash.choose_view(ctx, bounds).kind == "screen"
-
-
+# ----------------------------------------------------------------- Step 5: tlive feedback
 def test_tlive_history_feedback_note_appends_to_user_messages():
     assert _history_feedback_note([]) is None
     assert _history_feedback_note([{"ok": True, "screen_changed": False, "action": {"type": "wait"}}]) is None
@@ -449,7 +426,7 @@ def test_agent_recovers_from_qa_invalid_step_on_retry():
         eng, events = _engine(
             settings=Settings(provider="deepseek", model="deepseek-flash", api_key="test",
                               openai_tool_calling=False, openai_json_format="normalized",
-                              tier_mode="L3", monitor="off", step_delay_ms=0, cursor_speed=0),
+                              monitor="off", step_delay_ms=0, cursor_speed=0),
         )
         eng._provider = prov
         eng._provider_override = prov
@@ -491,7 +468,6 @@ def test_normalized_multiturn_frozen_prefix_hysteresis_d060_and_verify_reuse():
                 base_url=str(srv.make_url("/v1")),
                 api_key="test",
                 json_format="normalized",
-                hd_points=True,
                 reuse_connections=True,
             )
             img = Image.new("RGB", (3840, 2160), (240, 240, 240))
@@ -569,16 +545,15 @@ def test_normalized_multiturn_frozen_prefix_hysteresis_d060_and_verify_reuse():
     asyncio.run(scenario())
 
 
-def test_hd_points_normal_vs_single_marker_and_4k_crosshair():
+def test_normal_vs_recovery_resolution_and_4k_crosshair():
     size = (3840, 2160)
     src = Image.new("RGB", size, (255, 255, 255))
     client = OpenAICompatProvider(
-        model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="normalized", hd_points=True,
+        model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="normalized",
     )
     normal_ctx = PlanContext("Click button", 1, src, size, metadata={"mode": "real"})
-    marker_ctx = PlanContext("Mark button", 1, src, size, metadata={"mode": "real", "requires_annotation": True})
     recovery_ctx = PlanContext("Click button", 2, src, size, history=[{"ok": False, "action": {"type": "click"}}], metadata={"mode": "real"})
-    for ctx, expected in ((normal_ctx, (1440, 810)), (marker_ctx, (1920, 1080)), (recovery_ctx, (1920, 1080))):
+    for ctx, expected in ((normal_ctx, (1440, 810)), (recovery_ctx, (1920, 1080))):
         blocks = client._images(ctx)
         with Image.open(BytesIO(base64.b64decode(blocks[-1]["image_url"]["url"].split(",")[1]))) as jpeg:
             assert jpeg.size == ctx.request_frame_size == expected
@@ -701,7 +676,6 @@ def test_direct_compact_protocol_cross_task_memory_d060_and_system2_commit():
                 base_url=str(srv.make_url("/v1")),
                 api_key="test",
                 json_format="compact",
-                hd_points=True,
                 reuse_connections=True,
             )
             client._official_flash = True
@@ -815,6 +789,7 @@ def test_direct_compact_error_rollback_and_length_truncation_retry():
         replies = iter([
             ("stop", "click 960 540 Center"),
             ("stop", "click 100 100 BadClick"),
+            ("stop", "drag 100 100 200 200"),
             ("length", "click 500 500"),
             ("stop", "done recovered"),
         ])
@@ -852,6 +827,13 @@ def test_direct_compact_error_rollback_and_length_truncation_retry():
                 assert len(client._compact_messages) == good_len
                 assert "BadClick" not in json.dumps(client._compact_messages)
 
+                # Interrupted / stopped tasks also roll back so unexecuted proposals cannot poison the next task.
+                ctx_stop = PlanContext("Task Stopped", 1, img, (1920, 1080), metadata={"mode": "real"})
+                _ = [c async for c in client.stream_raw(ctx_stop)]
+                assert len(client._compact_messages) == good_len + 2
+                client.on_task_complete(status="stopped")
+                assert len(client._compact_messages) == good_len
+
                 # finish_reason="length" raises retryable NormalizedEnvelopeError("truncated").
                 with pytest.raises(NormalizedEnvelopeError) as trunc_exc:
                     _ = [c async for c in client.stream_raw(PlanContext("Task Retry", 1, img, (1920, 1080)))]
@@ -878,7 +860,7 @@ def test_direct_compact_error_rollback_and_length_truncation_retry():
                     settings=Settings(
                         provider="deepseek", model="deepseek-flash", api_key="test",
                         openai_tool_calling=False, openai_json_format="compact",
-                        tier_mode="L3", monitor="off", step_delay_ms=0, cursor_speed=0,
+                        monitor="off", step_delay_ms=0, cursor_speed=0,
                         local_fast_commands=False,
                     ),
                 )
@@ -892,32 +874,6 @@ def test_direct_compact_error_rollback_and_length_truncation_retry():
                 assert any(e["type"] == "model_format" and e["data"].get("reason") == "truncated" for e in events)
             finally:
                 await client.aclose()
-
-    asyncio.run(scenario())
-
-
-def test_tiered_provider_forwards_cache_tokens_verify_and_task_complete():
-    from openskydive.tiers import TierPolicy, TieredProvider
-
-    async def scenario():
-        l3 = SimpleNamespace(
-            name="deepseek",
-            last_usage=Usage(input_tokens=100, output_tokens=10, total_tokens=110, cached_input_tokens=80),
-            verify_completion=AsyncMock(return_value=(False, "still loading", "wait 1000")),
-            on_task_complete=SimpleNamespace(called=0),
-        )
-        calls = []
-        l3.on_task_complete = lambda: calls.append("done")
-        tiered = TieredProvider(l2=None, l3=l3, policy=TierPolicy(mode="L3"))
-        tiered._copy_usage(l3)
-        assert tiered.last_usage.cached_input_tokens == 80
-        res = await tiered.verify_completion(
-            PlanContext("t", 1, Image.new("RGB", (64, 64)), (64, 64)), "ok", trigger="loop", loop_note="repeat",
-        )
-        assert res == (False, "still loading", "wait 1000")
-        assert tiered.last_usage.cached_input_tokens == 80
-        tiered.on_task_complete()
-        assert calls == ["done"]
 
     asyncio.run(scenario())
 
@@ -1119,16 +1075,18 @@ def test_agent_warm_frame_reuse_expiry_mismatch_and_speech_wakeup():
 
 
 def test_local_commands_media_and_site_aliases():
+    import sys
     from openskydive.local_commands import LocalCommandRouter
 
     router = LocalCommandRouter()
+    pause_key = "media_play_pause" if sys.platform == "win32" else "space"
     for phrase, expected_key in (
-        ("暂停视频", "space"),
+        ("暂停视频", pause_key),
         ("快进", "right"),
         ("快进快进", "right"),
         ("全屏", "f"),
         ("退出全屏", "escape"),
-        ("pause video", "space"),
+        ("pause video", pause_key),
     ):
         plans = router.match(phrase, runtime_mode="real")
         assert plans is not None and plans[0].action.type == "key" and plans[0].action.keys == expected_key, phrase

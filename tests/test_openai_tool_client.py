@@ -636,7 +636,7 @@ def test_ambiguous_flash_response_gets_one_fresh_turn_and_never_replays_input(mo
         async with TestServer(app) as http:
             monkeypatch.setattr(openai_compat, "_chat_url", lambda _: str(http.make_url("/fixture")))
             cfg = Settings(provider="deepseek", model="deepseek-flash", base_url="https://api.deepseek.com/v1",
-                           api_key="test", openai_tool_calling=True, monitor="off", tier_mode="L3",
+                           api_key="test", openai_tool_calling=True, monitor="off",
                            vision_only=True, max_steps=5, step_delay_ms=0)
             rt, store = VirtualRuntime(), Store(":memory:")
             rt.execute = AsyncMock(return_value=ActionResult())

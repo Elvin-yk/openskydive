@@ -18,27 +18,20 @@ preserving OpenSkydive's safety-first architecture:
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import io
 import logging
-import math
-import os
 import re
 import unicodedata
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import aiohttp
 from PIL import Image
 
 from .actions import Action
-from .config import holo_pixel_limit
 from .protocol.actions_v2 import NORM_MAX, norm1000_to_pixel
 from .ui_elements import GENERIC_LABELS as _GENERIC_LABELS, taskbar_target
-
-if TYPE_CHECKING:
-    from .client.holo import HoloWorker
 
 logger = logging.getLogger("openskydive.grounding")
 
@@ -378,24 +371,6 @@ def _grounding_prompt(target: str) -> str:
     )
 
 
-def _default_timeout_s(base_url: str, *, nf4: bool, managed: bool) -> float:
-    if base_url != "local://holo":
-        return 8.0
-    # A cold request may need to merge an adapter or quantize the checkpoint.
-    cold_load = not managed and (nf4 or os.getenv("OPENSKYDIVE_HOLO_ADAPTER", "").strip())
-    default = 90.0 if cold_load else 8.0
-    value = os.getenv("OPENSKYDIVE_HOLO_TIMEOUT_S", "").strip()
-    if value:
-        try:
-            seconds = float(value)
-            if math.isfinite(seconds) and seconds > 0:
-                return seconds
-        except ValueError:
-            pass
-        logger.warning("Invalid OPENSKYDIVE_HOLO_TIMEOUT_S, using %gs", default)
-    return default
-
-
 class GroundingRefiner:
     """Precision coordinate refiner combining local anchors and an optional visual grounder."""
 
@@ -407,11 +382,6 @@ class GroundingRefiner:
         model: str = "",
         api_key: str = "",
         zoom_crop: bool = True,
-        offload_embeddings: bool = False,
-        prefill_graph: bool = False,
-        holo_max_pixels: int | None = None,
-        holo_worker: HoloWorker | None = None,
-        holo_nf4: bool | None = None,
         timeout_s: float | None = None,
     ) -> None:
         self.anchor_enabled = bool(anchor_enabled)
@@ -419,21 +389,8 @@ class GroundingRefiner:
         self.model = (model or "").strip()
         self.api_key = (api_key or "").strip()
         self.zoom_crop = bool(zoom_crop)
-        self.offload_embeddings = bool(offload_embeddings)
-        self.prefill_graph = bool(prefill_graph)
-        self.holo_worker = holo_worker
-        self.holo_4bit = self.base_url == "local://holo" and (
-            os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1" if holo_nf4 is None else holo_nf4
-        )
-        if holo_max_pixels is None:
-            holo_max_pixels = holo_pixel_limit(self.holo_4bit) if self.base_url == "local://holo" else 1_048_576
-        self.holo_max_pixels = max(65536, int(holo_max_pixels))
-        if timeout_s is None:
-            timeout_s = _default_timeout_s(self.base_url, nf4=self.holo_4bit, managed=holo_worker is not None)
-        self.timeout_s = max(1.0, float(timeout_s))
+        self.timeout_s = max(1.0, float(8.0 if timeout_s is None else timeout_s))
         self._session: aiohttp.ClientSession | None = None
-        self._holo: Any = None
-        self._holo_warmed = False
 
     @property
     def has_remote_grounder(self) -> bool:
@@ -441,10 +398,9 @@ class GroundingRefiner:
 
     @property
     def has_visual_grounder(self) -> bool:
-        return self.has_remote_grounder or (self.base_url == "local://holo" and bool(self.model))
+        return self.has_remote_grounder
 
     async def aclose(self) -> None:
-        self._holo = None
         session, self._session = self._session, None
         if session is not None and not session.closed:
             await session.close()
@@ -469,15 +425,6 @@ class GroundingRefiner:
         if action.type == "annotate" and action.shape == "arrow":
             return RefinementResult(action=action)
         target = self._target_label_for(action)
-        from_task = False
-        task_target, literal = single_click_request(first_click_task) if (
-            first_click_task and self.base_url == "local://holo" and action.type == "click"
-        ) else ("", False)
-        if task_target and (literal or not target):
-            # A user-named label is authoritative. A free description can
-            # supply missing context without overwriting the visual evidence.
-            target = task_target
-            from_task = True
         if not target:
             return RefinementResult(action=action)
 
@@ -486,7 +433,7 @@ class GroundingRefiner:
         # 1) Fast local exact-label anchor (zero latency, zero model calls).
         # Safe for annotate by default; for clicks only nudge if within a tight
         # neighborhood or when no coordinate was supplied.
-        if self.anchor_enabled and not from_task:
+        if self.anchor_enabled:
             anchor = find_local_anchor(target, runtime_metadata, allow_disabled=action.type == "annotate")
             if anchor is not None and 0 <= anchor[0] < screen_size[0] and 0 <= anchor[1] < screen_size[1]:
                 if anchor == orig_xy:
@@ -529,8 +476,6 @@ class GroundingRefiner:
         # 2) Optional high-res zoom-in visual grounder (e.g. Ollama qwen3-vl:2b-instruct).
         if not self.has_visual_grounder or screen is None:
             return RefinementResult(action=action)
-        if self.base_url == "local://holo" and self.holo_worker and not self.holo_worker.available():
-            return RefinementResult(action=action)
 
         img_w, img_h = screen.size
         if img_w <= 0 or img_h <= 0:
@@ -556,7 +501,7 @@ class GroundingRefiner:
         final_xy = map_crop_norm1000_to_screen(norm_pt, crop_box, screen_size, image_size=screen.size)
         if final_xy == orig_xy:
             return RefinementResult(action=action)
-        updated = replace(action, x=final_xy[0], y=final_xy[1], label=target if from_task else action.label)
+        updated = replace(action, x=final_xy[0], y=final_xy[1])
         return RefinementResult(
             action=updated,
             refined=True,
@@ -566,51 +511,7 @@ class GroundingRefiner:
             crop_box=crop_box,
         )
 
-    def _local_holo(self) -> Any:
-        if self._holo is None:
-            from .holo_grounding import HoloLocator
-
-            self._holo = HoloLocator(
-                self.model, offload_embeddings=self.offload_embeddings, load_in_4bit=self.holo_4bit,
-                prefill_graph=self.prefill_graph, image_max_pixels=self.holo_max_pixels,
-            )
-        return self._holo
-
-    def preload(self) -> None:
-        if self.holo_4bit and self.model and self.holo_worker is None:
-            self._local_holo().preload()
-
     async def _query_grounder(self, img: Image.Image, target: str) -> tuple[int, int] | None:
-        if self.base_url == "local://holo":
-            if self.holo_worker is not None:
-                return await self.holo_worker.locate(img, target)
-            try:
-                timeout_s = self.timeout_s
-                if not self._holo_warmed:
-                    # Cold 4B load + CUDA graph capture takes ~15-25 s; a short
-                    # per-request timeout would abandon the load mid-way and
-                    # leave queued background threads competing with the policy.
-                    import os
-
-                    timeout_s = max(
-                        timeout_s,
-                        float(os.environ.get("OPENSKYDIVE_HOLO_COLD_TIMEOUT_S", "45") or "45"),
-                    )
-                result = await asyncio.wait_for(
-                    asyncio.to_thread(self._local_holo().locate, img, target), timeout=timeout_s
-                )
-                self._holo_warmed = True
-                return result
-            except asyncio.TimeoutError:
-                logger.warning(
-                    "Local Holo refinement timed out after %gs, keeping the original coordinates. "
-                    "Increase OPENSKYDIVE_HOLO_TIMEOUT_S to allow for model loading and inference.",
-                    self.timeout_s,
-                )
-                return None
-            except Exception as exc:  # Local inference cannot fall through to the HTTP backend.
-                logger.warning("Local Holo refinement unavailable (%s)", type(exc).__name__)
-                return None
         prompt = _grounding_prompt(target)
         mime, image_b64 = _encode_grounder_image_b64(img)
         base = self.base_url

@@ -4,12 +4,11 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   CONNECTION_PRESETS, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, applyUiMode, architectureFor, changeProfile, connectionDraft,
-  connectionFields, canShareControls, draftVoice, editConnection, hasAdvancedConfig, initialWelcomeDraft, isFlashEndpoint,
+  connectionFields, canShareControls, draftVoice, editConnection, hasAdvancedConfig, initialWelcomeDraft,
   isLoopbackUrl, localAKindOf, profileOf, resolveRecordedInput, settingsPatch, uiModeOf, voiceInput, voiceRoute,
   catalogNotice, localAsrError, speechEndpoint, usesLocalAsr,
 } from "../src/shared/connection.ts";
 import { DaemonClient, plannerSummary, SpeechCapture, speechDisposition, validVoiceText } from "../src/shared/client.ts";
-import { holoFailure, holoSummary } from "../src/shared/holo.ts";
 import {
   FILE_TRANSCRIPTION_SILENCE_MS, isLikelyVoiceNoiseWhenIdle, isVoiceStopCommand,
   shouldAutoSendSpokenDraft, VoiceAudioPipeline,
@@ -225,7 +224,6 @@ test("partial and final speech distinguish a button from a stop request", () => 
   const compactPatch = settingsPatch(compactDraft, compactSaved);
   assert.equal(compactPatch.openai_json_format, "compact");
   assert.equal(compactPatch.openai_tool_calling, false);
-  assert.equal(compactPatch.openai_hd_points, false);
   // Voice stop keeps live microphone open while manual stop keeps full stop payload.
   const sentStops = [];
   const stopClient = new DaemonClient("http://localhost", "ws://localhost/ws", {
@@ -291,16 +289,6 @@ test("local shortcuts, planner selection, returned proposals and client refusals
   assert.equal(plannerSummary(status.planner, status.first_proposal), "");
 });
 
-test("HD pointing is opt-in and follows the direct normalized output selection", () => {
-  const draft = { ...connectionDraft(saved), provider: "openai", profile: null, output: "normalized" };
-  assert.equal(draft.hdPoints, false);
-  const patch = settingsPatch({ ...draft, hdPoints: true }, saved);
-  assert.equal(patch.openai_hd_points, true);
-  assert.equal(connectionDraft({ ...saved, ...patch }).hdPoints, true);
-  assert.equal(settingsPatch({ ...draft, hdPoints: true, output: "pixel" }, saved).openai_hd_points, false);
-  assert.ok(!("openai_hd_points" in settingsPatch({ ...draft, hdPoints: true, profile: "step" }, saved)));
-});
-
 test("Windows native clicks require an assisted A draft and an explicit opt-in", () => {
   const initial = { ...saved, windows_uia: { status: "idle", count: 0 } };
   const draft = { ...connectionDraft(initial), visionOnly: false, anchor: true, output: "normalized" };
@@ -310,7 +298,7 @@ test("Windows native clicks require an assisted A draft and an explicit opt-in",
   assert.equal(patch.windows_uia_actions, true);
   assert.equal(patch.openai_tool_calling, false);
   assert.equal(connectionDraft({ ...initial, ...patch }).output, "normalized");
-  for (const edits of [{ visionOnly: true }, { anchor: false }, { policy: "guide" }, { profile: "native-realtime" }]) {
+  for (const edits of [{ visionOnly: true }, { anchor: false }, { policy: "guide" }, { profile: "continuous", voice: "native" }]) {
     assert.equal(settingsPatch({ ...enabled, ...edits }, initial).windows_uia_actions, false);
   }
   assert.ok(!("windows_uia_actions" in settingsPatch(enabled, saved)));
@@ -319,7 +307,7 @@ test("Windows native clicks require an assisted A draft and an explicit opt-in",
 test("sharing is independent of local anchoring and bound to the saved action recipient", () => {
   const initial = {
     ...saved, windows_uia: { status: "idle", count: 0 }, vision_only: false, share_controls: false,
-    grounding_anchor: false, l2_base_url: "http://localhost:9001/v1", voice_input: "off",
+    grounding_anchor: false, voice_input: "off",
   };
   for (const profile of [null, "step", "continuous"]) {
     const config = { ...initial, gateway_profile: profile || "auto", gateway_url: profile ? LOCAL_GATEWAY : "",
@@ -335,7 +323,7 @@ test("sharing is independent of local anchoring and bound to the saved action re
     const reloaded = { ...config, ...patch };
     assert.equal(connectionDraft(reloaded).shareControls, true);
     assert.equal(changeProfile(enabled, profile === null ? "step" : null).shareControls, false);
-    const changed = profile === null ? [{ provider: "codex" }, { model: "other" }, { baseUrl: "https://example.test" }, { tier: "L3" }]
+    const changed = profile === null ? [{ provider: "codex" }, { model: "other" }, { baseUrl: "https://example.test" }]
       : [{ [profile === "continuous" ? "live" : "gateway"]: { url: "ws://localhost:8877", token: "" } }];
     for (const fields of [...changed, { visionOnly: true }]) {
       const next = editConnection(enabled, fields, reloaded);
@@ -583,37 +571,6 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   }
 });
 
-test("Flash desktop is an explicit direct output, isolated from other destinations and speech", () => {
-  const saved = {
-    provider: "deepseek", effective_base_url: "https://api.deepseek.com/v1", effective_model: "deepseek-flash",
-    openai_tool_calling: false, openai_json_format: "normalized", openai_hd_points: true, voice_input: "off",
-    l2_base_url: "http://localhost:8000", tier_mode: "auto", share_controls: true, windows_uia: { status: "ready" },
-  };
-  const prior = connectionDraft(saved);
-  assert.equal(prior.output, "normalized");
-  assert.equal(isFlashEndpoint(prior), true);
-  const draft = editConnection(prior, { output: "flash", flashThinking: "low" }, saved);
-  assert.equal(draft.shareControls, false);
-  const patch = settingsPatch(draft, saved);
-  assert.equal(patch.openai_tool_calling, false);
-  assert.equal(patch.openai_json_format, "flash");
-  assert.equal(patch.openai_hd_points, false);
-  assert.equal(patch.tier_mode, "L3");
-  assert.equal(patch.voice_input, "off");
-  const reloaded = connectionDraft({ ...saved, ...patch });
-  assert.equal(reloaded.output, "flash");
-  assert.equal(reloaded.flashThinking, "low");
-  for (const baseUrl of ["http://api.deepseek.com", "https://api.deepseek.com.proxy", "https://api.deepseek.com@other", "https://example.org"]) {
-    assert.equal(editConnection(reloaded, { baseUrl }, saved).output, "normalized");
-    assert.throws(() => settingsPatch({ ...draft, baseUrl }, saved), /DeepSeek/);
-  }
-  assert.equal(editConnection(draft, { model: "deepseek-chat" }, saved).output, "normalized");
-  assert.equal(settingsPatch({ ...draft, output: "normalized" }, saved).flash_thinking, undefined);
-  const gateway = settingsPatch({ ...draft, profile: "continuous" }, saved);
-  assert.equal(gateway.flash_thinking, undefined);
-  assert.equal(gateway.openai_json_format, undefined);
-});
-
 test("the daemon and the settings preview agree for current and legacy connections", () => {
   const cases = JSON.parse(readFileSync(new URL("../../tests/connection_cases.json", import.meta.url)));
   for (const [name, input, architecture, , voice] of cases) {
@@ -663,71 +620,14 @@ test("local ASR uses the same unkeyed destination for test, save and reload with
   assert.match(localAsrError("dependencies"), /pip install/);
 });
 
-test("Holo status distinguishes readiness, completed lookups and a failed cold start", () => {
-  assert.equal(holoSummary({ state: "ready", completed: 0 }), "Ready");
-  assert.equal(holoSummary({ state: "ready", completed: 2, points: 1 }), "Targeted 2 times");
-  assert.equal(holoSummary({ state: "loading", stage: "restarting" }), "Restarting");
-  assert.equal(holoSummary({ state: "loading", stage: "processor", recovery_attempted: true }), "Restarting");
-  const diagnostic = holoFailure({
-    state: "failed",
-    last_failure: { stage: "libraries", reason: "system_memory", os_error: 1455, exit_code: 1, raw: "private" },
-  });
-  assert.match(diagnostic, /Preparing the inference environment/);
-  assert.match(diagnostic, /system error 1455/);
-  assert.match(diagnostic, /exit code 1/);
-  assert.match(diagnostic, /virtual memory/);
-  assert.doesNotMatch(diagnostic, /private/);
-  assert.match(holoFailure({ state: "failed", reason: "out_of_memory" }), /Not enough GPU memory/);
-});
-
-test("Holo import failures identify the active interpreter, package and load step", () => {
-  const missing = holoFailure({
-    state: "failed", precision: "nf4",
-    last_failure: { stage: "torch", reason: "missing_dependency", dependency: "torch", python: "3.12", exit_code: 1 },
-  });
-  assert.match(missing, /Importing PyTorch · Python 3\.12 · torch · exit code 1/);
-  assert.match(missing, /dependency is missing/);
-  assert.doesNotMatch(missing, /quantization|bitsandbytes/);
-  const incompatible = holoFailure({
-    state: "failed", last_failure: { stage: "qwen", reason: "dependencies", dependency: "transformers" },
-  });
-  assert.match(incompatible, /Importing the Qwen3\.5 model/);
-  assert.match(incompatible, /Qwen3_5ForConditionalGeneration/);
-  const dll = holoFailure({
-    state: "failed", last_failure: { stage: "transformers", reason: "dll", dependency: "torchvision", os_error: 126 },
-  });
-  assert.match(dll, /torchvision · system error 126/);
-});
-
-test("Holo settings are local, explicit, reversible, and dormant on Codex", () => {
-  const original = { ...saved, holo_supported: true, grounder_base_url: "http://old", grounder_model: "remote" };
-  const empty = connectionDraft(original);
-  assert.equal(empty.holoEnabled, false);
-  assert.equal(empty.holoPath, "");
-  assert.ok(!("grounder_base_url" in settingsPatch(empty, original)));
-  const local = { ...empty, holoEnabled: true, holoPath: "model", holoPrecision: "nf4", holoLoad: "manual", holoIdle: "10" };
-  const patch = settingsPatch(local, original);
-  assert.equal(patch.grounder_base_url, "local://holo");
-  assert.equal(patch.holo_idle_minutes, 10);
-  const restored = { ...original, ...patch };
-  const reloaded = connectionDraft(restored);
-  assert.equal(reloaded.holoPath, "model");
-  assert.equal(reloaded.holoPrecision, "nf4");
-  assert.equal(reloaded.holoLoad, "manual");
-  assert.equal(settingsPatch({ ...reloaded, holoEnabled: false }, restored).grounder_base_url, "");
-  assert.ok(!("grounder_base_url" in settingsPatch({ ...local, provider: "codex" }, original)));
-  assert.throws(() => settingsPatch({ ...local, holoIdle: "1.5" }, original), /idle time/);
-  assert.throws(() => settingsPatch({ ...local, holoPath: "https://example.org" }, original), /model folder/);
-});
-
 test("Codex saves only a model override, priority and an explicit speech route", () => {
   const prior = { ...saved, provider: "codex", codex_fast: true, model: "", effective_model: "gpt-6.3-astra",
-    voice_input: "auto", l2_base_url: "http://localhost:8888/v1" };
+    voice_input: "auto" };
   const draft = { ...connectionDraft(prior), apiKey: "unused", sttKey: "unused" };
   const patch = settingsPatch(draft, prior);
   assert.equal(patch.model, "");
   assert.equal(patch.codex_fast, true);
-  for (const field of ["base_url", "api_key", "tier_mode", "monitor", "stt_api_key", "openai_tool_calling"]) {
+  for (const field of ["base_url", "api_key", "monitor", "stt_api_key", "openai_tool_calling"]) {
     assert.equal(field in patch, false, field);
   }
   assert.equal(voiceRoute(patch), "off");
@@ -742,17 +642,17 @@ test("Codex saves only a model override, priority and an explicit speech route",
 test("switching recipes keeps drafts separate and never submits inactive credentials", () => {
   const direct = { ...connectionDraft(saved), apiKey: "direct-key", sttKey: "stt-key" };
   const step = { ...changeProfile(direct, "step"), gateway: { url: "ws://localhost:8701", token: "step-key" } };
-  const live = { ...changeProfile(step, "native-realtime"), live: { url: "ws://localhost:8702", token: "live-key" } };
+  const live = { ...changeProfile(step, "continuous"), voice: "native", live: { url: "ws://localhost:8702", token: "live-key" } };
   const b = settingsPatch(live, saved);
   assert.equal(b.connection_revision, 7);
-  assert.equal(b.gateway_profile, "native-realtime");
+  assert.equal(b.gateway_profile, "continuous");
   assert.equal(b.gateway_token, "live-key");
   assert.equal(b.gateway_url, "ws://localhost:8702");
-  for (const name of ["api_key", "voice_input", "stt_base_url", "stt_api_key", "stt_model", "local_fast_commands"]) {
+  for (const name of ["api_key", "stt_base_url", "stt_api_key", "stt_model", "local_fast_commands"]) {
     assert.equal(name in b, false, name);
   }
   const back = changeProfile(live, "step");
-  assert.equal(draftVoice(back, saved), "whisper");
+  assert.equal(draftVoice(back, saved), "off");
   const a = settingsPatch({ ...back, voice: "gateway" }, saved);
   assert.equal(a.gateway_token, "step-key");
   assert.equal(a.gateway_url, "ws://localhost:8701");
@@ -762,27 +662,12 @@ test("switching recipes keeps drafts separate and never submits inactive credent
   assert.ok(!("api_key" in a || "stt_api_key" in a || "stt_base_url" in a));
   const restored = settingsPatch(changeProfile(back, null), saved);
   assert.equal(restored.api_key, "direct-key");
-  assert.equal(restored.stt_api_key, "stt-key");
   assert.equal(restored.gateway_url, "");
   assert.ok(!("gateway_token" in restored));
 });
 
-test("editor macros are explicit, survive reload and stay inactive in Guide and vision-only settings", () => {
-  const available = { ...saved, local_macros: false };
-  const draft = { ...connectionDraft(available), localFast: true, visionOnly: false, policy: "balanced" };
-  assert.equal(draft.localMacros, false);
-  const enabled = { ...draft, localMacros: true };
-  const patch = settingsPatch(enabled, available);
-  assert.equal(patch.local_macros, true);
-  assert.equal(connectionDraft({ ...available, ...patch }).localMacros, true);
-  for (const inactive of [{ visionOnly: true }, { policy: "guide" }, { localFast: false }]) {
-    assert.ok(!("local_macros" in settingsPatch({ ...enabled, ...inactive }, available)));
-  }
-  assert.ok(!("local_macros" in settingsPatch(enabled, { ...saved, local_macros: undefined })));
-});
-
 test("both drivers expose the same desktop controls without re-enabling shortcuts in vision-only mode", () => {
-  for (const profile of [null, "step", "continuous", "native-realtime"]) {
+  for (const profile of [null, "step", "continuous"]) {
     const draft = { ...changeProfile(connectionDraft(saved), profile),
       visionOnly: false, localFast: false, anchor: false, maxSteps: "12", stream: false };
     const patch = settingsPatch(draft, saved);
@@ -804,12 +689,12 @@ test("both drivers expose the same desktop controls without re-enabling shortcut
 test("invalid input combinations cannot be saved or silently changed to shared transcription", () => {
   const direct = connectionDraft(saved);
   assert.throws(() => settingsPatch({ ...direct, sttUrl: " " }, saved), /transcription service/);
-  assert.throws(() => settingsPatch({ ...direct, voice: "clip" }, saved), /voice input/);
+  assert.throws(() => settingsPatch({ ...direct, voice: "gateway" }, saved), /voice input/);
   assert.throws(() => settingsPatch({ ...direct, maxSteps: "0" }, saved), /steps/);
-  const clip = { ...changeProfile(direct, "step"), voice: "clip" };
-  assert.equal(changeProfile(clip, null).voice, "off");
-  assert.equal(settingsPatch(clip, saved).voice_input, "clip");
-  assert.throws(() => settingsPatch({ ...clip, gateway: { url: " ", token: "" } }, saved), /gateway address/);
+  const step = { ...changeProfile(direct, "step"), voice: "gateway" };
+  assert.equal(changeProfile(step, null).voice, "off");
+  assert.equal(settingsPatch(step, saved).voice_input, "gateway");
+  assert.throws(() => settingsPatch({ ...step, gateway: { url: " ", token: "" } }, saved), /gateway address/);
 });
 
 test("recipes resolve to existing connection fields and round trip without a preset flag", () => {
@@ -820,15 +705,12 @@ test("recipes resolve to existing connection fields and round trip without a pre
     { gateway_url: "", gateway_profile: "auto", realtime: false, temporal_context: false },
     { gateway_url: LOCAL_GATEWAY, gateway_profile: "step", realtime: false, temporal_context: false },
     { gateway_url: LOCAL_GATEWAY, gateway_profile: "qwen4", realtime: false, temporal_context: false },
-    { gateway_url: LOCAL_GATEWAY, gateway_profile: "holo4", realtime: false, temporal_context: false },
-    { gateway_url: LOCAL_GATEWAY, gateway_profile: "native-realtime", realtime: true, temporal_context: true },
     { gateway_url: LOCAL_GATEWAY, gateway_profile: "continuous", realtime: true, temporal_context: false },
   ]);
   for (const fields of modules) {
     assert.deepEqual(connectionFields(!!fields.gateway_url, fields.gateway_url, fields.gateway_profile, fields), fields);
   }
-  assert.deepEqual(modules.map(voiceInput), ["transcribe", "probe", "probe", "probe", "native", "off"]);
-  assert.equal(voiceInput({ ...modules[4], stt_base_url: "http://localhost:8178" }), "native");
+  assert.deepEqual(modules.map(voiceInput), ["transcribe", "probe", "probe", "off"]);
   assert.equal(voiceInput({ ...modules[1], stt_base_url: "http://localhost:8178" }), "transcribe");
 });
 
@@ -857,12 +739,9 @@ test("HTTP transcription and failed streaming probes never select raw PCM", () =
   assert.equal(resolveRecordedInput({ ...gateway, has_stt_api_key: true }, "off"), "unavailable");
 });
 
-test("a legacy STT probe only allows raw audio on explicit realtime profiles with STT off", () => {
-  for (const gateway_profile of ["auto", "step", "balanced"]) {
+test("a failed or off STT probe never falls back to raw PCM", () => {
+  for (const gateway_profile of ["auto", "step", "balanced", "realtime", "local-realtime"]) {
     assert.equal(resolveRecordedInput({ ...gateway, gateway_profile }, "off"), "unavailable");
-  }
-  for (const gateway_profile of ["realtime", "local-realtime"]) {
-    assert.equal(resolveRecordedInput({ ...gateway, gateway_profile }, "off"), "native");
   }
   assert.equal(resolveRecordedInput(null, "off"), "unavailable");
 });
@@ -891,7 +770,7 @@ test("the ASR probe chooses at most one pipeline, including a late ready event",
     start();
     send("ready");
     send("unavailable", "off");
-    assert.deepEqual(choices, ["native", "transcribe", "stream"]);
+    assert.deepEqual(choices, ["unavailable", "transcribe", "stream"]);
     const handle = client.openStreamingAudio({
       onFinal: text => choices.push(text), onClose: () => choices.push("closed"),
     }, 42);
@@ -901,7 +780,7 @@ test("the ASR probe chooses at most one pipeline, including a late ready event",
     send("final");
     socket.onclose();
     handle.close();
-    assert.deepEqual(choices, ["native", "transcribe", "stream", "closed"]);
+    assert.deepEqual(choices, ["unavailable", "transcribe", "stream", "closed"]);
     const failures = [];
     client.openStreamingAudio({ onClose: code => failures.push(code), onFinal: () => assert.fail("stale final") });
     send("ready");
@@ -1297,8 +1176,6 @@ test("failed, redirected or malformed clip responses cannot become speech comman
   }
   response = Response.json(result);
   assert.equal((await client.transcribeAudio(audio)).text, result.text);
-  response = Response.json({}, { status: 307 });
-  await assert.rejects(client.startVoiceClip(audio, 0), /307/);
 });
 
 test("shared voice route reports unavailable when direct base_url is blank", () => {
@@ -1379,7 +1256,6 @@ test("simplified 3-mode helpers derive state without persisting preset names", (
   assert.equal(hasAdvancedConfig(localA, fresh), false);
   assert.equal(hasAdvancedConfig(localB, fresh), false);
   assert.equal(hasAdvancedConfig({ ...welcome, provider: "codex" }, fresh), true);
-  assert.equal(hasAdvancedConfig({ ...welcome, output: "flash" }, fresh), true);
   assert.equal(hasAdvancedConfig({ ...welcome, visionOnly: true }, fresh), true);
   assert.equal(hasAdvancedConfig({ ...localA, profile: "step" }, fresh), true);
   assert.equal(hasAdvancedConfig({ ...localA, baseUrl: "http://127.0.0.1:8000/v1" }, fresh), true);

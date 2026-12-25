@@ -5,7 +5,6 @@ import {
   VoiceAudioPipeline,
 } from "../shared/audio";
 import { localAsrError, resolveRecordedInput, voiceInput } from "../shared/connection";
-import { holoFailure, holoSummary, useHoloWorker } from "../shared/holo";
 import {
   DaemonClient, interruptible, plannerSummary, SpeechCapture, speechDisposition, validVoiceText,
   type SpeechOrigin, type StreamingAudioHandle,
@@ -62,8 +61,6 @@ export function HudApp() {
   const [expanded, setExpanded] = useState(true);
   const [shareHud, setShareHud] = useState(false);
   const [demo, setDemo] = useState(false);
-  const [daemonHttp, setDaemonHttp] = useState("");
-  const [daemonToken, setDaemonToken] = useState("");
   const [input, setInput] = useState("");
   const [micOn, setMicOn] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
@@ -71,13 +68,10 @@ export function HudApp() {
   const [voiceHint, setVoiceHint] = useState("");
   const [toastText, setToastText] = useState("");
   const [dispatchError, setDispatchError] = useState("");
-  const showHolo = connected && expanded && settings?.holo_supported && settings.provider !== "codex" &&
-    settings.grounder_base_url?.replace(/\/+$/, "") === "local://holo";
-  const [holo] = useHoloWorker(showHolo ? daemonHttp : undefined, false, daemonToken);
 
   const clientRef = useRef<DaemonClient | null>(null);
   const audioRef = useRef<VoiceAudioPipeline | null>(null);
-  const audioKindRef = useRef<"native" | "clip" | "transcribe">("transcribe");
+  const audioKindRef = useRef<"native" | "transcribe">("transcribe");
   const inputController = useRef(new AbortController());
   const streamAsrRef = useRef<StreamingAudioHandle | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -521,36 +515,8 @@ export function HudApp() {
 
   const finishUtterance = useCallback(async (wav: Blob | null, kind: typeof audioKindRef.current) => {
     if (kind === "transcribe") return enqueueRecordedWav(wav);
-    if (kind === "clip") {
-      if (!wav) return;
-      const client = clientRef.current;
-      const revision = settingsRef.current?.connection_revision;
-      if (!client || revision === undefined || statusRef.current?.active) {
-        showBriefToast(t("Couldn't submit the recording. Check the connection and try again after the current task ends."));
-        return;
-      }
-      if (wav.size > 44 + 16000 * 2 * 6) {
-        invalidateCapture();
-        client.setVoiceState("idle");
-        showBriefToast(t("The recording passed 6 seconds, so the microphone is off. Try a shorter sentence."));
-        return;
-      }
-      await withTargetFocus(() => {
-        if (client !== clientRef.current || revision !== settingsRef.current?.connection_revision) return;
-        const signal = inputController.current.signal;
-        void client.startVoiceClip(wav, revision, signal).catch((err: Error) => {
-          if (signal.aborted) return;
-          setExpanded(true);
-          setDispatchError(err.message);
-        });
-      });
-      return;
-    }
     clientRef.current?.endAudio();
-    if (wav && !statusRef.current?.active) {
-      submitCommand("Listen to the spoken instruction in the audio clip and act on the screenshot.", "voice");
-    }
-  }, [enqueueRecordedWav, invalidateCapture, showBriefToast, submitCommand, withTargetFocus]);
+  }, [enqueueRecordedWav]);
 
   const toggleVoice = useCallback(async () => {
     const continuous = settingsRef.current?.gateway_profile === "continuous" && !!settingsRef.current?.gateway_url;
@@ -621,7 +587,7 @@ export function HudApp() {
       const native = input === "native";
       const transcribeFile = !continuous && input === "transcribe";
       audioKindRef.current = input;
-      setVoiceHint(native ? t("Native voice · Audio goes to the realtime gateway") : input === "clip" ? t("Whole clips · Sent after each sentence, up to 6 seconds") : t("Transcribed after each sentence"));
+      setVoiceHint(native ? t("Native voice · Audio goes to the realtime gateway") : t("Transcribed after each sentence"));
       const pipeline = new VoiceAudioPipeline({
         interruption: transcribeFile ? interruption : undefined,
         onPcmChunk: native ? (chunk) => {
@@ -675,7 +641,7 @@ export function HudApp() {
         continuous: true,
         utteranceSilenceMs: transcribeFile ? FILE_TRANSCRIPTION_SILENCE_MS : undefined,
         preRollMs: 350,
-        maxUtteranceMs: input === "clip" ? 6500 : 15000,
+        maxUtteranceMs: 15000,
       });
       if (capture.aborted || audioRef.current !== pipeline) {
         pipeline.stop();
@@ -849,8 +815,6 @@ export function HudApp() {
       setPinned(Boolean(cfg.alwaysOnTop ?? true));
       setShareHud(Boolean(cfg.shareHud));
       setDemo(cfg.runMode === "demo");
-      setDaemonHttp(cfg.daemonHttp.replace(/\/+$/, ""));
-      setDaemonToken(cfg.daemonToken || "");
 
       client = new DaemonClient(cfg.daemonHttp, cfg.daemonWs, {
         onConnectionChange: (ok) => {
@@ -1239,7 +1203,6 @@ export function HudApp() {
   const gatewayModel = status?.gateway_model;
   const gatewayIdentity = `${gatewayModel?.id ?? ""} ${gatewayModel?.repository ?? ""} ${gatewayModel?.fp8_repository ?? ""} ${status?.route ?? ""}`;
   const qwen4Gateway = /qwen4/i.test(gatewayIdentity);
-  const holo4Gateway = !qwen4Gateway && /holo4/i.test(gatewayIdentity);
   const gatewayReadiness = status?.gateway_readiness?.state === "ready" ? "ready"
     : status?.gateway_readiness?.state === "unavailable" ? "failed" : "";
   const gatewayReadinessLabel = gatewayReadiness === "ready" ? t("Ready")
@@ -1343,25 +1306,11 @@ export function HudApp() {
             </span>
             <span className="pop-spacer" />
 
-            {showHolo && holo && holo.connection_revision === settings?.connection_revision && (
-              <button className={`pop-pill holo ${holo.state}`} type="button"
-                      title={holo.state === "failed" ? holoFailure(holo) : t("View local precise targeting and GPU memory use")}
-                      onClick={() => window.skydiveShell?.openSettings()}>
-                Holo {holoSummary(holo)}
-              </button>
-            )}
             {connected && qwen4Gateway && (
               <button className={`pop-pill holo ${gatewayReadiness}`} type="button"
                       title={t("Qwen4 gateway model · {id} · {gatewayReadinessLabel}{value}", { id: gatewayModel?.id || "Qwen4-35B-A3B", gatewayReadinessLabel, value: status?.gateway_readiness?.detail ? " · " + status.gateway_readiness.detail : "" })}
                       onClick={() => window.skydiveShell?.openSettings()}>
                 Qwen4 · {gatewayReadinessLabel}
-              </button>
-            )}
-            {connected && holo4Gateway && (
-              <button className={`pop-pill holo ${gatewayReadiness}`} type="button"
-                      title={t("Holo4 gateway model · {id} · {gatewayReadinessLabel}{value}", { id: gatewayModel?.id || "Holo4-35B-A3B", gatewayReadinessLabel, value: status?.gateway_readiness?.detail ? " · " + status.gateway_readiness.detail : "" })}
-                      onClick={() => window.skydiveShell?.openSettings()}>
-                Holo4 · {gatewayReadinessLabel}
               </button>
             )}
             {status && status.runtime !== "real" && window.skydiveShell && (

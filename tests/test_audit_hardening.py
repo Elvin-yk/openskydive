@@ -22,7 +22,6 @@ from openskydive.backends.virtual import VirtualRuntime
 from openskydive.backends.windows_uia import WindowsControls
 from openskydive.cli import _run_gateway, build_parser
 from openskydive.client import GatewayClient
-from openskydive.client.holo import HoloWorker
 from openskydive.compact_v2 import ActionError, _parse_int
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
@@ -528,13 +527,6 @@ def test_store_get_events_returns_latest_chronological():
         assert [e["data"]["i"] for e in events] == [3, 4]
     finally:
         store.close()
-
-
-def test_holo_worker_unavailable_while_stopping():
-    worker = HoloWorker()
-    worker.state = "ready"
-    worker._stopping = True
-    assert worker.available() is False
 
 
 def test_local_commands_unquoted_type_and_zh_scroll_more():

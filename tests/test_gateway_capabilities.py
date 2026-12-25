@@ -23,7 +23,6 @@ from openskydive.gateway.adapters import (
 )
 from openskydive.gateway.deepseek_realtime import _coerce_norm1000_dict
 from openskydive.gateway.holo_visual import HoloVllmAdapter
-from openskydive.gateway.local_realtime import LocalVllmRealtimeAdapter
 from openskydive.gateway.qwen_stream import QwenStreamAdapter
 from openskydive.gateway.sglang_realtime import SGLangRealtimeAdapter
 from openskydive.gateway.tlive_omni import TLiveOmniAdapter
@@ -58,9 +57,6 @@ def test_adapter_capabilities_advertise_only_implemented_action_types():
     sglang = SGLangRealtimeAdapter(format="compact")
     assert sglang.capabilities().actions == V1_ACTION_TYPES
     assert "ink" not in sglang.capabilities().actions
-
-    local = LocalVllmRealtimeAdapter(format="compact")
-    assert local.capabilities().actions == V1_ACTION_TYPES
 
     tlive = TLiveOmniAdapter(model_id="dummy-local-model", checkpoint_dir=None, load_in_4bit=False)
     assert tlive.capabilities().actions == CANONICAL_ACTION_TYPES

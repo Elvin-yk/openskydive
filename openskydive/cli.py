@@ -36,14 +36,14 @@ def _add_common_provider_args(p: argparse.ArgumentParser, *, gateway: bool = Fal
 
 
 def _apply_overrides(settings: Settings, args: argparse.Namespace) -> None:
-    options = ("provider", "model", "base_url", "api_key", "api_key_env", "policy", "fps", "l2_base_url", "codex_fast")
+    options = ("provider", "model", "base_url", "api_key", "api_key_env", "policy", "fps", "codex_fast")
     patch = {k: getattr(args, k) for k in options if getattr(args, k, None) is not None}
     # An explicit direct endpoint wins over a previously saved gateway.
     if any(k in patch for k in ("provider", "base_url")) and not getattr(args, "gateway_url", None):
         patch["gateway_url"] = ""
         patch["gateway_profile"] = "auto"
         patch["realtime"] = False
-        if settings.voice_input in {"gateway", "clip"}:
+        if settings.voice_input == "gateway":
             patch["voice_input"] = "off"
     settings.update(patch)
 
@@ -65,9 +65,9 @@ async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
     if getattr(args, "provider", None) == "codex" and (args.demo or settings.gateway_url):
         raise ValueError("Codex CLI is direct only. Omit --demo and --gateway-url.")
     if settings.direct_codex and any(getattr(args, k, None) for k in (
-        "base_url", "api_key", "api_key_env", "l2_base_url", "l2_model", "realtime",
+        "base_url", "api_key", "api_key_env", "realtime",
     )):
-        raise ValueError("Codex CLI uses its own login. Omit HTTP, tier and realtime overrides.")
+        raise ValueError("Codex CLI uses its own login. Omit HTTP and realtime overrides.")
     if not settings.gateway_url and settings.provider not in DIRECT_PROVIDERS:
         raise ValueError(f"{settings.provider} requires 'openskydive gateway' and a client --gateway-url")
     if getattr(args, "virtual", False):
@@ -88,17 +88,15 @@ async def _runtime_for(args: argparse.Namespace, settings: Settings, mode: str):
 def _client_profile(args: argparse.Namespace, settings: Settings) -> None:
     """Use the same one-run overrides for daemon, serve and run."""
     requested = (getattr(args, "profile", None) or "").strip()
-    if requested in {"holo4", "qwen4", "native-realtime", "continuous"} and not settings.gateway_url:
+    if requested in {"qwen4", "continuous"} and not settings.gateway_url:
         raise ValueError(f"--profile {requested} requires a gateway URL.")
-    if requested in {"step", "holo4", "qwen4"} and getattr(args, "realtime", False):
+    if requested in {"step", "qwen4"} and getattr(args, "realtime", False):
         raise ValueError(f"--profile {requested} and --realtime cannot be combined.")
     if requested:
         previous = settings.gateway_profile
         settings.gateway_profile = requested
-        if requested in {"step", "holo4", "qwen4"}:
+        if requested in {"step", "qwen4"}:
             settings.realtime = settings.temporal_context = False
-        elif requested == "native-realtime":
-            settings.realtime = settings.temporal_context = True
         if requested == "continuous":
             settings.realtime = True
             settings.temporal_context = previous == "continuous" and settings.temporal_context
@@ -106,7 +104,7 @@ def _client_profile(args: argparse.Namespace, settings: Settings) -> None:
             if route.problem:
                 raise ValueError(f"{route.problem} Check the voice input in Settings.")
     if getattr(args, "realtime", False):
-        if settings.gateway_profile in {"step", "holo4", "qwen4"}:
+        if settings.gateway_profile in {"step", "qwen4"}:
             settings.gateway_profile = "auto"
         settings.realtime = True
         if settings.gateway_profile != "continuous":
@@ -120,7 +118,6 @@ def _client_overrides(args: argparse.Namespace, settings: Settings) -> None:
         settings.vision_only = False
         settings.gateway_url = ""
         settings.gateway_token = ""
-        settings.l2_base_url = ""
         settings.grounder_base_url = ""
         return
     if getattr(args, "vision_only", False):
@@ -152,7 +149,7 @@ def _add_control_args(p: argparse.ArgumentParser) -> None:
 def _add_client_args(p: argparse.ArgumentParser) -> None:
     _add_control_args(p)
     p.add_argument("--gateway-url", help="Inference gateway. Token via OPENSKYDIVE_GATEWAY_TOKEN")
-    p.add_argument("--profile", help="Override the gateway profile, e.g. step, continuous or native-realtime")
+    p.add_argument("--profile", help="Override the gateway profile, e.g. step, qwen4 or continuous")
     p.add_argument("--realtime", action="store_true", help="Enable continuous observation with a realtime gateway")
     p.add_argument("--max-steps", type=int, help="Task step budget (1–200)")
 
@@ -169,12 +166,6 @@ async def _run_server(args: argparse.Namespace) -> int:
         settings.cursor_speed = 0
         settings.step_delay_ms = 120
     _apply_overrides(settings, args)
-    if getattr(args, "l2_model", None):
-        settings.l2_model = args.l2_model.strip()
-    if getattr(args, "l2_format", None):
-        settings.l2_format = args.l2_format.strip()
-    if getattr(args, "l2_compact_thought", False):
-        settings.l2_compact_thought = True
     settings.normalize()
     if args.demo:
         settings.provider = "mock"
@@ -253,12 +244,6 @@ async def _run_headless(args: argparse.Namespace) -> int:
         settings.provider = "mock"
         settings.cursor_speed = 0
     _apply_overrides(settings, args)
-    if getattr(args, "l2_model", None):
-        settings.l2_model = args.l2_model.strip()
-    if getattr(args, "l2_format", None):
-        settings.l2_format = args.l2_format.strip()
-    if getattr(args, "l2_compact_thought", False):
-        settings.l2_compact_thought = True
     settings.normalize()
     if settings.provider == "mock":
         settings.cursor_speed = 0
@@ -467,25 +452,16 @@ async def _run_gateway(args: argparse.Namespace) -> int:
     def uses_holo(name: str | None) -> bool:
         return name == "vllm" or (name == "sglang" and sglang_format == "holo")
 
-    def uses_holo4(name: str | None) -> bool:
-        return name == "holo4"
-
     def uses_qwen4(name: str | None) -> bool:
         return name == "qwen4"
 
     # A local visual deployment must not inherit a saved cloud endpoint or keys.
     settings = Settings() if (
-        speech_only or uses_holo(provider) or uses_holo4(provider) or uses_qwen4(provider)
+        speech_only or uses_holo(provider) or uses_qwen4(provider)
     ) else load_settings()
     if args.demo and not getattr(args, "provider", None):
         settings.provider = "mock"
     _apply_overrides(settings, args)
-    if getattr(args, "l2_model", None):
-        settings.l2_model = args.l2_model.strip()
-    if getattr(args, "l2_format", None):
-        settings.l2_format = args.l2_format.strip()
-    if getattr(args, "l2_compact_thought", False):
-        settings.l2_compact_thought = True
     settings.normalize()
     if settings.provider == "codex":
         print("Codex CLI is direct only. Omit the gateway or select another provider.", file=sys.stderr)
@@ -496,8 +472,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
             settings.model = "holo-3.1-4b"
         incompatible = (
             "demo", "adapter", "compact", "no_4bit", "api_key", "api_key_env", "image_max_pixels",
-            "allowed_actions", "max_kv_turns", "swa_window", "l2_model", "l2_base_url", "l2_format",
-            "l2_compact_thought", "sglang_constrained", "sglang_coord_space",
+            "allowed_actions", "max_kv_turns", "swa_window", "sglang_constrained", "sglang_coord_space",
             "sglang_max_tokens", "stt_base_url", "stt_api_key", "stt_model", "stt_device",
         )
         if (any(getattr(args, name, None) for name in incompatible)
@@ -507,31 +482,13 @@ async def _run_gateway(args: argparse.Namespace) -> int:
             print(f"error: {settings.provider} uses a local merged Holo model, server-managed prefix caching "
                   "and separate ASR. Check the gateway options.", file=sys.stderr)
             return 2
-    visual_holo4 = not speech_only and uses_holo4(settings.provider)
-    if visual_holo4:
-        if not settings.model:
-            settings.model = "holo4-35b-a3b"
-        incompatible = (
-            "demo", "adapter", "compact", "no_4bit", "api_key", "api_key_env",
-            "allowed_actions", "max_kv_turns", "swa_window", "l2_model", "l2_base_url", "l2_format",
-            "l2_compact_thought", "sglang_constrained", "sglang_coord_space",
-            "sglang_max_tokens", "stt_base_url", "stt_api_key", "stt_model", "stt_device",
-        )
-        if (any(getattr(args, name, None) for name in incompatible)
-                or requested_format
-                or getattr(args, "kv_mode", None) not in {None, "auto"}
-                or getattr(args, "stt_backend", None) not in {None, "off"}):
-            print("error: holo4 uses an OpenAI-compatible local Holo4 server, canonical v2 output and "
-                  "separate ASR. Check the gateway options.", file=sys.stderr)
-            return 2
     visual_qwen4 = not speech_only and uses_qwen4(settings.provider)
     if visual_qwen4:
         if not settings.model:
             settings.model = "qwen4-35b-a3b"
         incompatible = (
             "demo", "adapter", "compact", "no_4bit", "api_key", "api_key_env",
-            "allowed_actions", "max_kv_turns", "swa_window", "l2_model", "l2_base_url", "l2_format",
-            "l2_compact_thought", "sglang_constrained", "sglang_coord_space",
+            "allowed_actions", "max_kv_turns", "swa_window", "sglang_constrained", "sglang_coord_space",
             "sglang_max_tokens", "stt_base_url", "stt_api_key", "stt_model", "stt_device",
         )
         if (any(getattr(args, name, None) for name in incompatible)
@@ -553,7 +510,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         load_4bit=False if getattr(args, "no_4bit", False) else None,
         compact=True if getattr(args, "compact", False) else None,
         image_max_pixels=int(args.image_max_pixels) if getattr(args, "image_max_pixels", None) else None,
-        kv_mode=args.kv_mode if getattr(args, "kv_mode", None) and not (visual_holo or visual_holo4 or visual_qwen4) else None,
+        kv_mode=args.kv_mode if getattr(args, "kv_mode", None) and not (visual_holo or visual_qwen4) else None,
         max_kv_turns=int(args.max_kv_turns) if getattr(args, "max_kv_turns", None) else None,
         swa_window=int(args.swa_window) if getattr(args, "swa_window", None) else None,
         allowed_actions=str(args.allowed_actions) if getattr(args, "allowed_actions", None) is not None else None,
@@ -584,7 +541,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
 
     raw_token = (getattr(args, "token", None) or os.environ.get("OPENSKYDIVE_GATEWAY_TOKEN") or "").strip()
     tokens = {raw_token} if raw_token else set()
-    visual_local = visual_holo or visual_holo4 or visual_qwen4
+    visual_local = visual_holo or visual_qwen4
     stt_backend = "off" if visual_local or getattr(args, "no_stt", False) else (
         getattr(args, "stt_backend", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_BACKEND") or "auto"
     )
@@ -638,12 +595,6 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         print(f"  backend route   : {settings.provider} ({settings.effective_model})")
     if visual_holo:
         print(f"  visual stream   : {settings.effective_base_url}, image prefix warmup, separate ASR")
-    elif visual_holo4:
-        adapter = registry.adapters[0]
-        print(f"  holo4           : {settings.effective_base_url}, {adapter.model}, "
-              f"format={adapter.output_format}, max_actions={adapter.max_actions}, "
-              f"visual_budget={adapter.max_pixels}px/{adapter.max_width}w, "
-              f"confidence={adapter.confidence}, separate ASR")
     elif visual_qwen4:
         adapter = registry.adapters[0]
         print(f"  qwen4           : {settings.effective_base_url}, {adapter.model}, "
@@ -673,11 +624,6 @@ async def _run_gateway(args: argparse.Namespace) -> int:
             f"constrained={adapter_opts.sglang_constrained if adapter_opts.sglang_constrained is not None else os.environ.get('OPENSKYDIVE_SGLANG_CONSTRAINED', '0') == '1'}, "
             f"coord_space={adapter_opts.sglang_coord_space or os.environ.get('OPENSKYDIVE_SGLANG_COORD_SPACE', 'auto')}, "
             f"json_max_tokens={adapter_opts.sglang_max_tokens or os.environ.get('OPENSKYDIVE_SGLANG_MAX_TOKENS', '128')}"
-        )
-    if settings.l2_base_url and any("l2" in (a.route or "").lower() for a in registry.adapters):
-        print(
-            f"  vllm l2 url     : {settings.l2_base_url} "
-            f"(model={settings.l2_model or 'local-omni'}, format={settings.l2_format}, audio=native)"
         )
     print(f"  stt             : {stt.backend_name}")
     print(f"  auth            : {'Bearer token required' if tokens else 'open (local dev)'}")
@@ -723,12 +669,6 @@ async def _run_daemon(args: argparse.Namespace) -> int:
     if args.demo:
         settings.cursor_speed = 0
     _apply_overrides(settings, args)
-    if getattr(args, "l2_model", None):
-        settings.l2_model = args.l2_model.strip()
-    if getattr(args, "l2_format", None):
-        settings.l2_format = args.l2_format.strip()
-    if getattr(args, "l2_compact_thought", False):
-        settings.l2_compact_thought = True
     settings.normalize()
 
     embedded = bool(getattr(args, "embedded_gateway", False))
@@ -896,10 +836,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Max output tokens for SGLang JSON actions (default: 128)",
     )
-    gw.add_argument("--l2-base-url", default=None, help="Local vLLM/L2 OpenAI-compatible URL with native audio (e.g. http://127.0.0.1:8000/v1)")
-    gw.add_argument("--l2-model", default=None, help="Model name served by --l2-base-url (default: local-omni)")
-    gw.add_argument("--l2-format", choices=["compact", "json"], default=None, help="Output format for local vLLM L2 (default: compact)")
-    gw.add_argument("--l2-compact-thought", action="store_true", help="Enable short 'think:' line in compact mode (Light CoT)")
     gw.add_argument(
         "--stt-backend",
         choices=["auto", "sensevoice", "paraformer", "sherpa", "whisper", "remote", "off"],

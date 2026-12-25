@@ -137,7 +137,7 @@ export interface DaemonClientHandlers {
 const plannerNames = new Map([
   ["flash", "DeepSeek Flash"], ["direct", t("Direct model")], ["step", t("Step gateway")],
   ["realtime", t("Realtime gateway")], ["continuous", t("B continuous session")], ["mock", t("Demo script")],
-  ["l0", t("L0 local shortcuts")], ["qwen4", "Qwen4-35B-A3B"], ["holo4", "Holo4-35B-A3B"],
+  ["l0", t("L0 local shortcuts")], ["qwen4", "Qwen4-35B-A3B"],
 ]);
 
 /** Protocol v2 response-level confidence: one finite scalar in 0..100. */
@@ -481,20 +481,6 @@ export class DaemonClient {
       return { ok: false, status: res.ok ? 502 : res.status, latency_ms: 0, text: "" };
     }
     return data;
-  }
-
-  async startVoiceClip(wav: Blob, revision: number, signal?: AbortSignal): Promise<void> {
-    const res = await fetch(`${this.httpUrl}/api/session/start?revision=${revision}`, {
-      method: "POST",
-      redirect: "error",
-      headers: daemonHeaders(this.token, { "Content-Type": "audio/wav" }),
-      body: wav,
-      signal,
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      throw new Error(data.error || t("Couldn't submit speech (HTTP {status})", { status: res.status }));
-    }
   }
 
   async fetchSettings(): Promise<ClientSettings> {

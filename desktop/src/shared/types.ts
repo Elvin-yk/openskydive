@@ -140,7 +140,7 @@ export interface DaemonStatus {
 
 export type SafetyPolicy = "strict" | "balanced" | "permissive" | "guide" | "off";
 
-export type VoiceInput = "auto" | "off" | "shared" | "whisper" | "gateway" | "clip" | "stream" | "native";
+export type VoiceInput = "auto" | "off" | "shared" | "whisper" | "gateway" | "stream" | "native";
 export type VoiceRoute = Exclude<VoiceInput, "auto"> | "native" | "unavailable";
 
 export type LocalAsrStatus = {
@@ -160,17 +160,9 @@ export interface ClientSettings {
   };
   voice_input?: VoiceInput;
   persist_settings?: boolean;
-  tier_mode?: string;
-  l2_base_url?: string;
-  skip_duplicate_l2?: boolean;
   grounder_base_url?: string;
   grounder_model?: string;
   grounder_zoom_crop?: boolean;
-  holo_supported?: boolean;
-  holo_nf4?: boolean;
-  holo_precision?: "auto" | "bf16" | "nf4";
-  holo_load?: "auto" | "startup" | "on_demand" | "manual";
-  holo_idle_minutes?: number;
   monitor?: "auto" | "off";
   gateway_monitor_origin?: string;
   grounding_anchor?: boolean;
@@ -186,9 +178,7 @@ export interface ClientSettings {
   has_api_key: boolean;
   codex_fast?: boolean;
   openai_tool_calling?: boolean;
-  openai_json_format?: "pixel" | "normalized" | "norm1000" | "flash" | "compact";
-  flash_thinking?: "auto" | "off" | "low";
-  openai_hd_points?: boolean;
+  openai_json_format?: "pixel" | "normalized" | "norm1000" | "compact";
   focus_guard?: boolean;
   focus_guard_windows?: string;
   voice_lang?: string;
@@ -206,7 +196,6 @@ export interface ClientSettings {
   gateway_frame_width?: number;
   vision_only?: boolean;
   local_fast_commands?: boolean;
-  local_macros?: boolean;
   safety_guards_enabled?: boolean;
   policy: SafetyPolicy;
   auto_overlay: boolean;
@@ -263,7 +252,7 @@ export interface GatewayCapabilities {
   [key: string]: unknown;
 }
 
-/** Additive adapter identity exposed by Qwen4, Holo4 and future gateway adapters. */
+/** Additive adapter identity exposed by Qwen4 and future gateway adapters. */
 export interface GatewayModelOutput {
   default_format?: string;
   formats?: string[];

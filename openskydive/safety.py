@@ -196,7 +196,7 @@ def downgrade_for_guide(action: Action, *, screen_size: tuple[int, int] = (1280,
 SENSITIVE_APP_PATTERN = re.compile(
     r"1password|bitwarden|dashlane|lastpass|nordpass|proton\s*pass|keychain|passwords"
     r"|regedit|\buac\b|credential manager"
-    r"|密码|注册表",
+    r"|密码管理|密码库|保存的密码|密码设置|登录密码|输入密码|凭据管理|钥匙串|注册表",
     re.I,
 )
 
@@ -264,17 +264,24 @@ class SafetyPolicy:
             return Verdict("confirm", "sensitive_app", f"Opening a sensitive app ({raw[:60]}) needs confirmation.")
         unquoted = raw.strip().strip("\"'")
         low = unquoted.lower()
+        is_web_url = False
+        if low.startswith(("http://", "https://")):
+            from urllib.parse import urlsplit
+            parsed = urlsplit(unquoted)
+            url_path = (parsed.path or "").lower()
+            is_web_url = bool(parsed.netloc) and not url_path.endswith(_RISKY_OPEN_APP_EXTS)
         is_path_or_flag = (
             raw.startswith("-")
-            or "/" in raw
-            or "\\" in raw
+            or (not is_web_url and ("/" in raw or "\\" in raw))
             or bool(_DRIVE_PREFIX_RE.match(unquoted))
         )
         base_name = low.rsplit("\\", 1)[-1].rsplit("/", 1)[-1]
         if (
             is_path_or_flag
-            or base_name in _RISKY_OPEN_APP_NAMES
-            or base_name.endswith(_RISKY_OPEN_APP_EXTS)
+            or (
+                not is_web_url
+                and (base_name in _RISKY_OPEN_APP_NAMES or base_name.endswith(_RISKY_OPEN_APP_EXTS))
+            )
         ):
             return Verdict(
                 "confirm",

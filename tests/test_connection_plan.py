@@ -67,7 +67,7 @@ def test_gateway_optional_review_discloses_origin_only(monkeypatch):
 @pytest.mark.parametrize("command", ["serve", "run", "daemon"])
 def test_cli_profile_flags_match_the_ui(command):
     flags = [command] + (["Inspect window"] if command == "run" else [])
-    settings = Settings(gateway_url="localhost:8780", gateway_profile="native-realtime", temporal_context=True)
+    settings = Settings(gateway_url="localhost:8780", gateway_profile="continuous", temporal_context=True)
     parser = cli.build_parser()
     cli._client_profile(parser.parse_args([*flags, "--profile", "step"]), settings)
     assert resolve_connection(settings).mode == "step"
@@ -85,11 +85,8 @@ def test_cli_profile_flags_match_the_ui(command):
     with pytest.raises(ValueError, match="voice input"):
         cli._client_profile(continuous, prior)
     assert prior.voice_input == "whisper"
-    cli._client_profile(parser.parse_args([*flags, "--profile", "native-realtime"]), settings)
-    assert resolve_connection(settings).architecture == "B"
-    assert settings.temporal_context and settings.realtime
     with pytest.raises(ValueError, match="gateway URL"):
-        cli._client_profile(parser.parse_args([*flags, "--profile", "native-realtime"]), Settings())
+        cli._client_profile(parser.parse_args([*flags, "--profile", "continuous"]), Settings())
     with pytest.raises(ValueError, match="cannot be combined"):
         cli._client_profile(parser.parse_args([*flags, "--realtime", "--profile", "step"]), settings)
 
@@ -182,10 +179,7 @@ def test_invalid_or_stale_selection_is_atomic_and_never_opens_an_audio_route():
 
             engine.realtime = RealtimeHook()
             await engine.send_audio(b"\x10\x00" * 320)
-            assert not engine._pending_audio
             r = await client.post("/api/audio/transcribe", data=b"unused")
-            assert r.status == 409
-            r = await client.post("/api/session/start", data=b"unused", headers={"Content-Type": "audio/wav"})
             assert r.status == 409
             r = await client.put("/api/settings", json={"connection_revision": 0, "voice_input": "shared"})
             assert (await r.json())["connection_revision"] == 1
@@ -229,39 +223,5 @@ def test_in_flight_transcription_expires_after_a_change_or_stop(monkeypatch, int
             assert stale.status == 409 and "old instruction" not in await stale.text()
             assert calls == ["http://localhost:8178/v1"]
             assert not engine.active
-
-    asyncio.run(scenario())
-
-
-def test_stop_before_a_task_drops_pending_pcm_until_explicit_reopen():
-    async def scenario():
-        settings = Settings(gateway_url="localhost:8780", gateway_profile="native-realtime")
-        client, engine = _app(settings)
-        async with client:
-            mic = await client.ws_connect("/ws?frames=0")
-            controls = await client.ws_connect("/ws?frames=0")
-
-            async def receive(kind):
-                while True:
-                    msg = await mic.receive_json(timeout=2)
-                    if msg["type"] == kind:
-                        return msg
-
-            async def send_pcm():
-                await mic.send_bytes(b"\x10\x00" * 128)
-                await mic.send_json({"type": "ping"})
-                await receive("pong")
-
-            await send_pcm()
-            assert engine._pending_audio
-            await controls.send_json({"type": "stop"})
-            assert (await receive("voice_state"))["data"] == {"client": False, "state": "stopped"}
-            await send_pcm()
-            assert not engine._pending_audio
-            await mic.send_json({"type": "voice_state", "state": "listening", "revision": 0})
-            await send_pcm()
-            assert len(engine._pending_audio) == 256
-            assert not await engine.stop()
-            assert not engine._pending_audio
 
     asyncio.run(scenario())

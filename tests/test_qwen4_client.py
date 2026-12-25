@@ -39,16 +39,6 @@ def _daemon(settings: Settings):
     return TestClient(TestServer(app)), engine
 
 
-def test_qwen4_routing_and_import_preview_stay_keyboard_safe():
-    from openskydive.settings_import import import_patch
-
-    patch = import_patch({"gateway_url": "http://localhost:8780", "gateway_profile": "qwen4", "realtime": False})
-    assert patch == {"gateway_url": "http://localhost:8780", "gateway_profile": "qwen4",
-                     "realtime": False, "voice_input": "off"}
-    resolved = resolve_connection(Settings(**patch))
-    assert resolved.architecture == "A" and resolved.mode == "step" and resolved.voice == "off"
-
-
 def test_qwen4_routing_is_step_with_external_stt_fallback_and_fail_closed_native():
     settings = Settings(gateway_url="http://localhost:8780", gateway_profile=QWEN4_PROFILE)
     plan = resolve_connection(settings)
@@ -82,12 +72,6 @@ def test_qwen4_routing_is_step_with_external_stt_fallback_and_fail_closed_native
         realtime=True, temporal_context=True,
     ))
     assert stale.mode == "step" and not stale.continuous
-
-    # Whole-clip Omni audio remains a step-profile-only compatibility path.
-    clip = resolve_connection(Settings(
-        gateway_url="http://localhost:8780", gateway_profile=QWEN4_PROFILE, voice_input="clip",
-    ))
-    assert clip.voice == "unavailable" and clip.problem
 
 
 def test_cli_qwen4_profile_requires_gateway_and_forces_step():

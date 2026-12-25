@@ -5,9 +5,6 @@ import type {
 } from "./types";
 
 // Recipes only. The saved connection fields remain the single source of truth.
-export const HOLO4_PROFILE = "holo4";
-export const HOLO4_MODEL = "Hcompany/Holo4-35B-A3B";
-export const HOLO4_LICENSE = "Apache-2.0";
 export const QWEN4_PROFILE = "qwen4";
 export const QWEN4_MODEL = "Qwen/Qwen4-35B-A3B";
 export const QWEN4_FP8_MODEL = "Qwen/Qwen4-35B-A3B-FP8";
@@ -30,8 +27,6 @@ export const CONNECTION_PRESETS = [
   { name: t("Direct API"), architecture: "A", profile: null },
   { name: t("Step gateway"), architecture: "A", profile: "step" },
   { name: t("Qwen4 gateway"), architecture: "A", profile: QWEN4_PROFILE },
-  { name: t("Holo4 gateway"), architecture: "A", profile: HOLO4_PROFILE },
-  { name: t("Realtime compatible"), architecture: "B", profile: "native-realtime" },
   { name: t("Continuous streaming"), architecture: "B", profile: "continuous" },
 ] as const;
 
@@ -79,9 +74,9 @@ export function serviceOf(d: { provider: string; baseUrl: string }): ApiService 
 
 /** What "Other" starts from: the user's own saved address, never the one of the service shown before. */
 export function ownApi(saved: ClientSettings): Partial<ConnectionDraft> & { baseUrl: string; model: string } {
-  const { provider, baseUrl, model, output, tier } = connectionDraft(saved);
+  const { provider, baseUrl, model, output } = connectionDraft(saved);
   const own = baseUrl && !["", "codex", "mock"].includes(provider) && !serviceOf({ provider, baseUrl });
-  return own ? { provider, baseUrl, model, output, tier } : { baseUrl: "", model: "" };
+  return own ? { provider, baseUrl, model, output } : { baseUrl: "", model: "" };
 }
 
 /** Name the service a pasted key belongs to. Only the draft changes and nothing is sent. */
@@ -100,22 +95,17 @@ export const LOCAL_GATEWAY = "ws://127.0.0.1:8780/gateway/v1/ws";
 export const LOCAL_CONTINUOUS = "ws://127.0.0.1:17880/gateway/v1/ws";
 export const LOCAL_ASR = "http://127.0.0.1:17881";
 
-export function isHolo4Profile(profile: string | null | undefined): boolean {
-  return profile === HOLO4_PROFILE;
-}
-
 export function isQwen4Profile(profile: string | null | undefined): boolean {
   return profile === QWEN4_PROFILE;
 }
 
-/** Explicit local visual A/step gateway profiles (Qwen4, Holo4). */
+/** Explicit local visual A/step gateway profiles (Qwen4). */
 export function isVisualGatewayProfile(profile: string | null | undefined): boolean {
-  return isQwen4Profile(profile) || isHolo4Profile(profile);
+  return isQwen4Profile(profile);
 }
 
 export function visualProfileLabel(profile: string | null | undefined): string {
   if (isQwen4Profile(profile)) return "Qwen4";
-  if (isHolo4Profile(profile)) return "Holo4";
   return "";
 }
 
@@ -128,7 +118,7 @@ export function connectionFields(
   const keepAdvanced = selected !== "step" && !visual && architectureFor(selected) === "A" &&
     saved?.gateway_profile === selected;
   const realtime = !visual && useGateway && (keepAdvanced ? saved.realtime :
-    ["realtime", "local-realtime", "native-realtime", "continuous"].includes(selected));
+    ["realtime", "local-realtime", "continuous"].includes(selected));
   return {
     gateway_url: useGateway ? url.trim() : "",
     gateway_profile: selected,
@@ -149,15 +139,15 @@ export function profileOf(s: Pick<ClientSettings, "gateway_url" | "gateway_profi
 }
 
 export function architectureFor(profile: string | null) {
-  return profile === "native-realtime" || profile === "continuous" ? "B" : "A";
+  return profile === "continuous" ? "B" : "A";
 }
 
 export function supportsSharedStt(provider?: string) {
   return provider === undefined || provider === "openai" || provider === "deepseek";
 }
 
-/** Holo4/Qwen4 CrossLink/native audio is opt-in metadata; missing fields fail closed. */
-export function holo4Crosslink(
+/** Qwen4 CrossLink/native audio is opt-in metadata; missing fields fail closed. */
+export function qwen4Crosslink(
   capabilities?: GatewayCapabilities | null,
   model?: GatewayModelIdentity | null,
 ): boolean {
@@ -166,35 +156,25 @@ export function holo4Crosslink(
   return capabilities?.audio === true && capabilities?.incremental_audio === true;
 }
 
-/** Qwen4 uses the same fail-closed CrossLink capability semantics as Holo4. */
-export function qwen4Crosslink(
-  capabilities?: GatewayCapabilities | null,
-  model?: GatewayModelIdentity | null,
-): boolean {
-  return holo4Crosslink(capabilities, model);
-}
-
 export function voiceChoices(
   profile: string | null, provider?: string, capabilities?: GatewayCapabilities | null,
 ): VoiceInput[] {
-  if (profile === "native-realtime") return [];
   if (profile === "continuous") return ["off", "native", "stream", "gateway"];
   if (isVisualGatewayProfile(profile)) {
     return [
       "off",
-      ...(holo4Crosslink(capabilities) ? ["native" as const] : []),
+      ...(qwen4Crosslink(capabilities) ? ["native" as const] : []),
       "gateway", "stream", "whisper",
     ];
   }
   if (profile === null) return supportsSharedStt(provider) ? ["off", "shared", "whisper", "stream"] : ["off", "whisper", "stream"];
-  return profile === "step" ? ["off", "gateway", "stream", "whisper", "clip"] : ["off", "gateway", "stream", "whisper"];
+  return ["off", "gateway", "stream", "whisper"];
 }
 
 /** Resolve drafts and older daemons locally. For a live connection prefer the daemon's decision. */
 export function voiceRoute(s: VoiceSettings): VoiceRoute {
   if (s.connection) return s.connection.voice;
   const profile = profileOf(s);
-  if (profile === "native-realtime") return "native";
   const selection = s.voice_input ?? "auto";
   if (selection !== "auto") {
     if (isVisualGatewayProfile(profile) && selection === "native") {
@@ -217,7 +197,7 @@ export function voiceRoute(s: VoiceSettings): VoiceRoute {
   return "shared";
 }
 
-/** Choose one recipient before opening the microphone. The native preset bypasses ASR altogether. */
+/** Choose one recipient before opening the microphone. */
 export function voiceInput(settings: VoiceSettings | null) {
   if (!settings) return "unavailable";
   const route = voiceRoute(settings);
@@ -226,14 +206,12 @@ export function voiceInput(settings: VoiceSettings | null) {
   return route;
 }
 
-/** Only legacy realtime profiles can use PCM when the gateway explicitly reports STT off. */
+/** Fail closed when gateway ASR is unavailable. */
 export function resolveRecordedInput(settings: VoiceSettings | null, backend?: string) {
   const input = voiceInput(settings);
   if (input !== "probe") return input;
   if (settings?.gateway_profile === "continuous" || (settings && voiceRoute(settings) === "stream")) return "unavailable";
-  if (backend !== "off") return "transcribe";
-  return (settings?.voice_input ?? "auto") === "auto" &&
-    ["realtime", "local-realtime"].includes(settings?.gateway_profile ?? "") ? "native" : "unavailable";
+  return backend !== "off" ? "transcribe" : "unavailable";
 }
 
 // Drafts live only in the settings window. In particular, inactive passwords
@@ -241,7 +219,6 @@ export function resolveRecordedInput(settings: VoiceSettings | null, backend?: s
 export function connectionDraft(s: ClientSettings) {
   const profile = profileOf(s);
   const native = architectureFor(profile) === "B";
-  const holoEnabled = s.grounder_base_url?.replace(/\/+$/, "") === "local://holo";
   return {
     profile,
     provider: s.gateway_url ? "" : s.provider,
@@ -250,20 +227,11 @@ export function connectionDraft(s: ClientSettings) {
     baseUrl: s.effective_base_url || s.base_url || "",
     apiKey: "",
     output: s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel",
-    flashThinking: s.flash_thinking || "auto",
-    hdPoints: s.openai_hd_points === true,
-    holoEnabled,
-    holoPath: holoEnabled || !s.grounder_base_url ? s.grounder_model || "" : "",
-    holoPrecision: s.holo_precision || "auto",
-    holoLoad: s.holo_load || "auto",
-    holoIdle: String(s.holo_idle_minutes ?? 0),
-    holoZoom: s.grounder_zoom_crop !== false,
-    tier: s.tier_mode || "auto",
     monitor: s.monitor !== "off",
     frameWidth: String(GATEWAY_FRAME_WIDTHS.includes((s.gateway_frame_width ?? 0) as 0 | 1280 | 1920)
       ? s.gateway_frame_width ?? 0 : 0),
     gateway: { url: !native && s.gateway_url ? s.gateway_url : LOCAL_GATEWAY, token: "" },
-    live: { url: native ? s.gateway_url : LOCAL_GATEWAY, token: "" },
+    live: { url: native ? s.gateway_url : LOCAL_CONTINUOUS, token: "" },
     voice: s.voice_input ?? "auto",
     sttUrl: s.stt_base_url || "",
     sttKey: "",
@@ -278,7 +246,6 @@ export function connectionDraft(s: ClientSettings) {
     shareControls: s.share_controls === true && !s.vision_only,
     nativeControls: s.windows_uia_actions === true,
     localFast: s.local_fast_commands !== false,
-    localMacros: s.local_macros === true,
     stream: s.stream_actions !== false,
     maxSteps: String(s.max_steps || 40),
     policy: s.policy,
@@ -305,7 +272,7 @@ export function catalogNotice(draft: ConnectionDraft, catalog: ProviderTestResul
   if (flags?.generation === false) issue = t("generateContent isn't listed, so it's unclear whether the model can produce actions.");
   else if (flags?.vision === false) issue = t("The selected model doesn't list image input. Choose a vision model.");
   else if (api && draft.output === "tools" && flags?.tools === false) issue = t("The selected model doesn't list tool calls.");
-  else if (api && ["normalized", "norm1000", "flash"].includes(draft.output) && flags?.response_format === false)
+  else if (api && ["normalized", "norm1000"].includes(draft.output) && flags?.response_format === false)
     issue = t("The selected model doesn't list structured output.");
   return {
     ok: !issue,
@@ -360,12 +327,12 @@ export async function checkApi(d: ConnectionDraft, saved: ClientSettings, post: 
   }
   const result = await post("provider/try", {
     ...connection, model: next.model, openai_tool_calling: d.output === "tools",
-    openai_json_format: d.output === "tools" ? "pixel" : d.output, flash_thinking: d.flashThinking,
+    openai_json_format: d.output === "tools" ? "pixel" : d.output,
   }) as ModelCheckResult;
   return { catalog, model: next.model, notice: modelCheckNotice(result, next) };
 }
 
-export interface Holo4CapabilityReport {
+export interface Qwen4CapabilityReport {
   ok: boolean;
   actions: string[];
   ignoredActions: string[];
@@ -397,8 +364,6 @@ function requestedWidth(value: number | string | undefined): number {
   return width === 1280 || width === 1920 ? width : 0;
 }
 
-export type Qwen4CapabilityReport = Holo4CapabilityReport;
-
 type CapabilityReportOptions = {
   model?: GatewayModelIdentity | null;
   readiness?: GatewayReadiness | null;
@@ -410,7 +375,7 @@ type CapabilityReportOptions = {
 function gatewayCapabilityReport(
   capabilities: GatewayCapabilities | undefined | null,
   options: CapabilityReportOptions = {},
-): Holo4CapabilityReport {
+): Qwen4CapabilityReport {
   const caps = capabilities ?? {};
   const model = options.model ?? undefined;
   const readiness = options.readiness ?? undefined;
@@ -470,7 +435,7 @@ function gatewayCapabilityReport(
     notes.push(t("The gateway declares a maximum width of {maxFrameWidth}px, below the 720p request. The negotiated limit will be used.", { maxFrameWidth }));
   }
 
-  const crosslink = holo4Crosslink(caps, model);
+  const crosslink = qwen4Crosslink(caps, model);
   if (!crosslink) notes.push(t("The gateway doesn't declare CrossLink or native audio. Voice uses external STT (gateway ASR, separate streaming ASR or Whisper)."));
   if (options.voice === "native") {
     if (crosslink) notes.push(t("The gateway declares CrossLink native audio. After saving, the session still has to negotiate audio/incremental_audio."));
@@ -504,13 +469,6 @@ function gatewayCapabilityReport(
   };
 }
 
-export function holo4CapabilityReport(
-  capabilities: GatewayCapabilities | undefined | null,
-  options: CapabilityReportOptions = {},
-): Holo4CapabilityReport {
-  return gatewayCapabilityReport(capabilities, options);
-}
-
 export function qwen4CapabilityReport(
   capabilities: GatewayCapabilities | undefined | null,
   options: CapabilityReportOptions = {},
@@ -531,13 +489,6 @@ function probeIdentityFor(
   return { adapter, model, readiness };
 }
 
-/** Pick the Holo4 adapter identity/readiness from a gateway probe. */
-export function holo4ProbeIdentity(result: GatewayTestResult): {
-  adapter?: GatewayAdapterStatus; model?: GatewayModelIdentity; readiness?: GatewayReadiness;
-} {
-  return probeIdentityFor(result, HOLO4_PROFILE, /holo4/i);
-}
-
 /** Pick the Qwen4 adapter identity/readiness from a gateway probe. */
 export function qwen4ProbeIdentity(result: GatewayTestResult): {
   adapter?: GatewayAdapterStatus; model?: GatewayModelIdentity; readiness?: GatewayReadiness;
@@ -545,20 +496,18 @@ export function qwen4ProbeIdentity(result: GatewayTestResult): {
   return probeIdentityFor(result, QWEN4_PROFILE, /qwen4/i);
 }
 
-export interface Holo4ProbeNotice {
+export interface Qwen4ProbeNotice {
   ok: boolean;
   text: string;
-  report: Holo4CapabilityReport;
+  report: Qwen4CapabilityReport;
 }
-
-export type Qwen4ProbeNotice = Holo4ProbeNotice;
 
 function gatewayProbeNotice(
   result: GatewayTestResult,
   draft: Pick<ConnectionDraft, "frameWidth" | "voice">,
   label: string,
   identity: (value: GatewayTestResult) => { model?: GatewayModelIdentity; readiness?: GatewayReadiness },
-): Holo4ProbeNotice {
+): Qwen4ProbeNotice {
   const { model, readiness } = identity(result);
   const report = gatewayCapabilityReport(result.capabilities, {
     model, readiness, frameWidth: draft.frameWidth, voice: draft.voice,
@@ -575,13 +524,6 @@ function gatewayProbeNotice(
     readiness?.state ? t("readiness {state}", { state: readiness.state }) : "",
   ].filter(Boolean);
   return { ok: true, text: t("{parts}. No screen, task or audio was sent.", { parts: parts.join(" · ") }), report };
-}
-
-export function holo4ProbeNotice(
-  result: GatewayTestResult,
-  draft: Pick<ConnectionDraft, "frameWidth" | "voice">,
-): Holo4ProbeNotice {
-  return gatewayProbeNotice(result, draft, "Holo4", holo4ProbeIdentity);
 }
 
 export function qwen4ProbeNotice(
@@ -601,26 +543,17 @@ export function canShareControls(d: ConnectionDraft, saved: ClientSettings) {
       typeof saved.share_controls !== "boolean" || d.profile !== profileOf(saved)) return false;
   const prior = connectionDraft(saved);
   if (d.profile !== null) {
-    return (d.profile === "continuous" || (d.profile !== "native-realtime" && saved.connection?.mode === "step")) &&
+    return (d.profile === "continuous" || saved.connection?.mode === "step") &&
       activeGateway(d).url.trim() === activeGateway(prior).url.trim();
   }
   if (!d.provider || d.provider === "mock" || d.provider !== prior.provider || d.model.trim() !== prior.model.trim()) return false;
   if (d.provider === "codex") return d.codexFast === prior.codexFast;
-  return d.baseUrl.trim().replace(/\/+$/, "") === prior.baseUrl.trim().replace(/\/+$/, "") &&
-    (!saved.l2_base_url || d.tier === prior.tier);
-}
-
-export function isFlashEndpoint(d: ConnectionDraft) {
-  return d.profile === null && ["openai", "deepseek"].includes(d.provider) &&
-    /^https:\/\/api\.deepseek\.com(?:\/v1)?(?:\/chat\/completions)?\/*$/.test(d.baseUrl.trim());
+  return d.baseUrl.trim().replace(/\/+$/, "") === prior.baseUrl.trim().replace(/\/+$/, "");
 }
 
 export function editConnection(d: ConnectionDraft, fields: Partial<ConnectionDraft>, saved: ClientSettings) {
   const next = { ...d, ...fields };
   if ("sttUrl" in fields && !fields.clearSttKey) next.clearSttKey = false;
-  if (fields.output === "flash") next.tier = "L3";
-  if (next.output === "flash" && next.profile === null &&
-      (!isFlashEndpoint(next) || next.model.trim() !== "deepseek-flash")) next.output = "normalized";
   return next.shareControls && !canShareControls(next, saved) ? { ...next, shareControls: false } : next;
 }
 
@@ -663,12 +596,11 @@ export function localAsrError(reason: string): string {
 }
 
 export function draftVoice(draft: ConnectionDraft, saved: ClientSettings, capabilities?: GatewayCapabilities | null): VoiceRoute {
-  if (draft.profile === "native-realtime") return "native";
   if (isVisualGatewayProfile(draft.profile) && draft.voice === "native") {
     // ``undefined`` means the draft has not been probed in this session, so
     // preserve an explicit saved choice; after a probe, missing CrossLink
     // capability disables native audio (fail closed).
-    if (capabilities !== undefined && !holo4Crosslink(capabilities)) return "unavailable";
+    if (capabilities !== undefined && !qwen4Crosslink(capabilities)) return "unavailable";
     return "native";
   }
   if (draft.voice !== "auto") return draft.voice;
@@ -685,14 +617,13 @@ export function draftVoice(draft: ConnectionDraft, saved: ClientSettings, capabi
 /** Keep the selected voice module if compatible. Do not revive an unrelated saved credential. */
 export function changeProfile(draft: ConnectionDraft, profile: string | null): ConnectionDraft {
   const voice = draft.voice;
-  const keep = profile === "native-realtime" || voice === "auto" || voiceChoices(profile, draft.provider).includes(voice);
+  const keep = voice === "auto" || voiceChoices(profile, draft.provider).includes(voice);
   const live = draft.live;
-  const defaultUrl = draft.profile === "continuous" ? LOCAL_CONTINUOUS : LOCAL_GATEWAY;
-  const useDefault = !live.token && live.url === defaultUrl && architectureFor(profile) === "B";
+  const useDefault = !live.token && (!live.url.trim() || live.url === LOCAL_GATEWAY) && architectureFor(profile) === "B";
   return {
     ...draft, profile, voice: keep ? voice : "off",
     shareControls: profile === draft.profile && draft.shareControls,
-    live: useDefault ? { url: profile === "continuous" ? LOCAL_CONTINUOUS : LOCAL_GATEWAY, token: "" } : live,
+    live: useDefault ? { url: LOCAL_CONTINUOUS, token: "" } : live,
   };
 }
 
@@ -752,11 +683,8 @@ export function applyUiMode(
       baseUrl: prior.baseUrl,
       model: prior.model,
       output: prior.output,
-      flashThinking: prior.flashThinking,
-      hdPoints: prior.hdPoints,
       codexFast: prior.codexFast,
       apiKey: remembered ? prior.apiKey : "",
-      tier: prior.tier,
     } : {
       ...base,
       provider: deepseek.provider,
@@ -764,7 +692,6 @@ export function applyUiMode(
       model: deepseek.models[0],
       output: deepseek.output || "compact",
       apiKey: "",
-      tier: "L3",
     };
     return editConnection(candidate, autoVoiceForMode({ ...candidate, voice: draft.voice }, "cloud_a", saved), saved);
   }
@@ -779,11 +706,8 @@ export function applyUiMode(
       baseUrl: prior.baseUrl,
       model: prior.model,
       output: prior.output,
-      flashThinking: prior.flashThinking,
-      hdPoints: prior.hdPoints,
       codexFast: prior.codexFast,
       apiKey: remembered ? prior.apiKey : "",
-      tier: prior.tier,
       gateway: prior.gateway,
       frameWidth: prior.frameWidth,
     } : {
@@ -793,7 +717,6 @@ export function applyUiMode(
       model: ollama.models[0],
       output: "tools",
       apiKey: "",
-      tier: "L3",
     };
     return editConnection(candidate, autoVoiceForMode({ ...candidate, voice: draft.voice }, "local_a", saved), saved);
   }
@@ -818,7 +741,6 @@ export function initialWelcomeDraft(saved: ClientSettings): ConnectionDraft {
       baseUrl: deepseek.url,
       model: deepseek.models[0],
       output: deepseek.output || "compact",
-      tier: "L3",
     } : {}),
     ...localAsrFields(),
   };
@@ -826,13 +748,12 @@ export function initialWelcomeDraft(saved: ClientSettings): ConnectionDraft {
 
 export function hasAdvancedConfig(d: ConnectionDraft, saved: ClientSettings): boolean {
   if (d.profile === null && ["codex", "mock"].includes(d.provider)) return true;
-  if (d.profile === "native-realtime" || isVisualGatewayProfile(d.profile) || d.profile === "step") return true;
+  if (isVisualGatewayProfile(d.profile) || d.profile === "step") return true;
   if (d.profile !== null && architectureFor(d.profile) === "A") return true;
   if (d.profile === null && uiModeOf(d) === "local_a" && localAKindOf(d) === "local_http") return true;
-  if (d.output === "flash" || d.hdPoints) return true;
-  if (d.holoEnabled || d.visionOnly || d.shareControls || d.record || Boolean(saved.l2_base_url)) return true;
+  if (d.visionOnly || d.shareControls || d.record) return true;
   const voice = draftVoice(d, saved);
-  if (d.voice === "whisper" || d.voice === "clip" || d.voice === "shared") return true;
+  if (d.voice === "whisper" || d.voice === "shared") return true;
   if (d.voice === "stream" && !usesLocalAsr(d, saved)) return true;
   if (d.profile === "continuous" && (voice === "stream" || voice === "gateway")) return true;
   return false;
@@ -862,22 +783,6 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
   };
   if (isVisualGatewayProfile(d.profile)) patch.gateway_frame_width = frameWidth;
   else if (saved.gateway_frame_width) patch.gateway_frame_width = 0;
-  if (saved.holo_supported && !codex) {
-    if (d.holoEnabled) {
-      if (!d.holoPath.trim() || /:\/\/|^(?:\\\\|\/\/)/.test(d.holoPath.trim())) {
-        throw new Error(t("Enter the local Holo model folder."));
-      }
-      if (!/^\d+$/.test(d.holoIdle) || Number(d.holoIdle) > 1440) {
-        throw new Error(t("Holo idle time must be a whole number of minutes from 0 to 1440."));
-      }
-      Object.assign(patch, {
-        grounder_base_url: "local://holo", grounder_model: d.holoPath.trim(), grounder_zoom_crop: d.holoZoom,
-        holo_precision: d.holoPrecision, holo_load: d.holoLoad, holo_idle_minutes: Number(d.holoIdle),
-      });
-    } else if (connectionDraft(saved).holoEnabled) {
-      patch.grounder_base_url = "";
-    }
-  }
   if (useGateway && gw.token.trim()) patch.gateway_token = gw.token.trim();
   if (d.profile === "continuous") patch.temporal_context = d.previousFrame;
   if (saved.windows_uia) {
@@ -890,9 +795,6 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
   // still includes keyboard instructions when using the native gateway.
   if (!d.visionOnly) {
     patch.local_fast_commands = d.localFast;
-    if (d.localFast && d.policy !== "guide" && typeof saved.local_macros === "boolean") {
-      patch.local_macros = d.localMacros;
-    }
     patch.grounding_anchor = d.anchor;
   }
   if (!/^\d+$/.test(d.maxSteps) || Number(d.maxSteps) < 1 || Number(d.maxSteps) > 200) {
@@ -900,9 +802,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
   }
   patch.max_steps = Number(d.maxSteps);
   patch.stream_actions = d.stream;
-  if (d.profile === "native-realtime") return patch;
 
-  if (!useGateway && !codex && saved.l2_base_url && d.provider && d.provider !== "mock") patch.tier_mode = d.tier;
   if (!useGateway && d.provider) {
     patch.provider = d.provider;
     if (codex) {
@@ -916,14 +816,6 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
       if (["openai", "deepseek"].includes(d.provider)) {
         patch.openai_tool_calling = d.output === "tools";
         patch.openai_json_format = d.output === "tools" ? "pixel" : d.output;
-        patch.openai_hd_points = !["pixel", "flash", "compact"].includes(d.output) && d.hdPoints;
-        if (d.output === "flash") {
-          if (!isFlashEndpoint(d) || d.model.trim() !== "deepseek-flash") {
-            throw new Error(t("Flash computer use needs the official DeepSeek HTTPS address and the deepseek-flash model."));
-          }
-          patch.tier_mode = "L3";
-          patch.flash_thinking = d.flashThinking;
-        }
       }
     }
   }

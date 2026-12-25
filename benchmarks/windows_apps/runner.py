@@ -37,10 +37,10 @@ def check_connection(settings: Settings, speech: bool, *, local_controls: bool =
     if (settings.vision_only == local_controls or (local_controls and not settings.grounding_anchor)
             or settings.share_controls or settings.record_trajectory
             or any(option is not local_shortcuts for option in (
-                settings.windows_uia_actions, settings.local_macros, settings.local_fast_commands))
+                settings.windows_uia_actions, settings.local_fast_commands))
             or settings.memory_enabled or settings.monitor != "off" or settings.policy != "balanced"
             or not settings.focus_guard or not settings.takeover_guard or settings.gateway_profile != "step"
-            or settings.provider != "openai" or settings.l2_base_url or settings.grounder_base_url
+            or settings.provider != "openai" or settings.grounder_base_url
             or settings.voice_input not in (voices if speech else {"off"})
             or (settings.voice_lang and settings.voice_input != "whisper")):
         raise ValueError("Use the isolated A trial configuration")

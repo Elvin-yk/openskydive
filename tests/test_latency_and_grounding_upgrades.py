@@ -20,7 +20,6 @@ from openskydive.backends.base import ActionResult, Runtime
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
 from openskydive.gateway.adapters import SessionConfig, TurnRequest
-from openskydive.gateway.local_realtime import LocalVllmRealtimeSession
 from openskydive.grounding import (
     GroundingRefiner,
     compute_zoom_crop,
@@ -365,87 +364,6 @@ def test_openai_compat_light_cot_and_stateful_apc() -> None:
     assert p2["messages"][2]["role"] == "assistant"
 
 
-def test_vllm_realtime_silence_gating_and_frame_dedup() -> None:
-    async def run() -> None:
-        seen_audio: list[bool] = []
-
-        async def handle_chat(request: web.Request) -> web.Response:
-            body = await request.json()
-            user_content = body["messages"][-1]["content"]
-            has_audio = any(isinstance(p, dict) and p.get("type") == "input_audio" for p in user_content)
-            seen_audio.append(has_audio)
-            return web.json_response({"choices": [{"message": {"content": "done ok"}}]})
-
-        app = web.Application()
-        app.router.add_post("/v1/chat/completions", handle_chat)
-        runner = web.AppRunner(app)
-        await runner.setup()
-        site = web.TCPSite(runner, "127.0.0.1", 0)
-        await site.start()
-        port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
-        try:
-            cfg = SessionConfig(session_id="s1", task="Check screen", mode="realtime")
-            sess = LocalVllmRealtimeSession(
-                cfg,
-                base_url=f"http://127.0.0.1:{port}/v1",
-                fmt="compact",
-                kv_mode="single",
-            )
-            # Frame deduplication: two identical JPEGs count as 1 received + 1 deduped.
-            from io import BytesIO
-
-            buf = BytesIO()
-            Image.new("RGB", (320, 200), (10, 20, 30)).save(buf, format="JPEG")
-            jpeg = buf.getvalue()
-            f1 = FramePacket(
-                session_id="s1",
-                frame_seq=1,
-                capture_ts_ms=1,
-                mime="image/jpeg",
-                width=320,
-                height=200,
-                screen_width=320,
-                screen_height=200,
-                data=jpeg,
-            )
-            f2 = FramePacket(
-                session_id="s1",
-                frame_seq=2,
-                capture_ts_ms=2,
-                mime="image/jpeg",
-                width=320,
-                height=200,
-                screen_width=320,
-                screen_height=200,
-                data=jpeg,
-            )
-            await sess.push_frame(f1)
-            await sess.push_frame(f2)
-            assert sess._frames_received == 1
-            assert sess._frames_deduped == 1
-
-            try:
-                # Turn 1: pure silence PCM16 should be dropped by silence gating.
-                await sess.push_audio(b"\x00\x00" * 1600)
-                evs1 = [ev async for ev in sess.infer(TurnRequest(turn_id="t1", session_id="s1", step=1, obs_seq=2, frame=f2))]
-                assert any(ev.kind == "turn_completed" for ev in evs1)
-                assert seen_audio[-1] is False
-                assert sess._audio_silence_dropped == 1
-
-                # Turn 2: audible tone PCM16 must pass through as WAV input_audio.
-                loud = struct.pack("<" + "h" * 800, *([6000, -6000] * 400))
-                await sess.push_audio(loud)
-                evs2 = [ev async for ev in sess.infer(TurnRequest(turn_id="t2", session_id="s1", step=2, obs_seq=2, frame=f2))]
-                assert any(ev.kind == "turn_completed" for ev in evs2)
-                assert seen_audio[-1] is True
-            finally:
-                await sess.close()
-        finally:
-            await runner.cleanup()
-
-    asyncio.run(run())
-
-
 # ---------------------------------------------- Windows gamepad VK filter
 def test_windows_typing_ignores_gamepad_vks(monkeypatch: pytest.MonkeyPatch) -> None:
     from openskydive.backends import real as real_mod
@@ -536,71 +454,6 @@ def test_client_set_only_gateway_url_and_probe(tmp_path: Path) -> None:
                     if detail["session"]["status"] != "running":
                         break
                 assert detail["session"]["status"] == "done"
-
-    asyncio.run(run())
-
-
-def test_pre_session_native_audio_flushes_to_vllm_gateway(tmp_path: Path) -> None:
-    from aiohttp.test_utils import TestClient, TestServer
-
-    from openskydive.gateway.adapters import AdapterRegistry
-    from openskydive.gateway.local_realtime import LocalVllmRealtimeAdapter
-    from openskydive.gateway.server import create_gateway_app
-    from openskydive.server import create_app
-
-    async def run() -> None:
-        received_audio_wav: list[bool] = []
-
-        async def fake_vllm(request: web.Request) -> web.Response:
-            body = await request.json()
-            user_content = body["messages"][-1]["content"]
-            has_audio = any(isinstance(p, dict) and p.get("type") == "input_audio" for p in user_content)
-            received_audio_wav.append(has_audio)
-            return web.json_response({"choices": [{"message": {"content": "done audio received"}}]})
-
-        vllm_app = web.Application()
-        vllm_app.router.add_post("/v1/chat/completions", fake_vllm)
-
-        async with TestServer(vllm_app) as vllm_srv:
-            reg = AdapterRegistry()
-            reg.register(LocalVllmRealtimeAdapter(base_url=str(vllm_srv.make_url("/v1")), format="compact"))
-            gw_app = create_gateway_app(registry=reg, auth_tokens=set())
-
-            async with TestServer(gw_app) as gw_srv:
-                settings = Settings(
-                    gateway_url=f"127.0.0.1:{gw_srv.port}",
-                    gateway_profile="local-realtime",
-                    local_fast_commands=False,
-                )
-                app = create_app(
-                    settings=settings,
-                    runtime=VirtualRuntime(),
-                    store=Store(tmp_path / "native_voice.db"),
-                    persist_settings=False,
-                )
-                async with TestClient(TestServer(app)) as cli:
-                    # 1) Stream raw PCM16 voice over WS BEFORE starting a task (exact HUD flow).
-                    async with cli.ws_connect("/ws") as ws:
-                        _snap = await ws.receive_json()
-                        loud = struct.pack("<" + "h" * 800, *([5000, -5000] * 400))
-                        await ws.send_bytes(loud)
-                        await asyncio.sleep(0.05)
-
-                    # 2) Start voice task without calling /api/audio/transcribe.
-                    start = await cli.post(
-                        "/api/session/start",
-                        json={"text": "Listen to the spoken instruction in the audio clip and act on the screenshot.", "source": "voice"},
-                    )
-                    assert start.status == 200
-                    sid = (await start.json())["session_id"]
-
-                    for _ in range(80):
-                        await asyncio.sleep(0.05)
-                        detail = await (await cli.get(f"/api/sessions/{sid}")).json()
-                        if detail["session"]["status"] != "running":
-                            break
-                    assert detail["session"]["status"] == "done"
-                    assert received_audio_wav and received_audio_wav[0] is True
 
     asyncio.run(run())
 

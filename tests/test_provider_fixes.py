@@ -98,10 +98,7 @@ def test_managed_openai_reuses_http_and_negotiates_stream_options_per_session(lo
     async def main():
         async with local_app([("POST", "/v1/chat/completions", handler)]) as port:
             url = f"http://127.0.0.1:{port}/v1"
-            settings = (
-                Settings(provider="mock", tier_mode="L1", l2_format="json", l2_base_url=url, l2_api_key="test")
-                if local else Settings(provider="openai", tier_mode="L3", base_url=url, api_key="test")
-            )
+            settings = Settings(provider="openai", base_url=url, api_key="test")
             provider = create_provider(settings)
             ctx = make_ctx()
             ctx.prev_screen = Image.new("RGB", ctx.screen.size, "green")
@@ -118,10 +115,7 @@ def test_managed_openai_reuses_http_and_negotiates_stream_options_per_session(lo
                 assert ["stream_options" in body for body in requests] == [True, False, False]
                 assert len(set(transports)) == 1
                 blocks = requests[1]["messages"][1]["content"]
-                if local:
-                    assert [b["type"] for b in blocks] == ["image_url", "image_url", "input_audio", "text"]
-                else:
-                    assert all(b["type"] != "input_audio" for b in blocks)
+                assert all(b["type"] != "input_audio" for b in blocks)
                 assert len(requests[2]["messages"][1]["content"]) == 2
                 await provider.aclose()
                 await provider.aclose()
@@ -155,7 +149,6 @@ def test_failed_stream_options_retry_does_not_disable_usage(partial):
         async with local_app([("POST", "/v1/chat/completions", handler)]) as port:
             settings = Settings(
                 provider="openai",
-                tier_mode="L3",
                 base_url=f"http://127.0.0.1:{port}",
                 api_key="test",
                 openai_tool_calling=False,

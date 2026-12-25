@@ -47,7 +47,7 @@ def test_gateway_consent_is_pinned_to_the_saved_destination(tmp_path, change):
 
 @pytest.mark.parametrize("change", [
     {"base_url": "https://elsewhere.test"}, {"model": "other"}, {"provider": "codex"},
-    {"l2_base_url": "http://localhost:8080/v1", "l2_model": "action"}, {"gateway_url": "localhost:8780"},
+    {"gateway_url": "localhost:8780"},
 ])
 def test_direct_consent_and_overrides(change):
     settings = Settings(share_controls=True)
@@ -62,7 +62,6 @@ def test_direct_consent_and_overrides(change):
     assert not settings.controls_shared and not settings.public_dict()["share_controls"]
     assert not Settings(share_controls="true").share_controls
     assert not Settings(share_controls=True, vision_only=True).share_controls
-    assert not Settings(share_controls=True, gateway_url="localhost:1", gateway_profile="native-realtime").share_controls
 
 
 def test_only_visible_actionable_centers_leave_the_apartment():

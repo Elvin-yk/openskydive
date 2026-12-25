@@ -469,7 +469,7 @@ function renderStatus() {
   const settings = state.settings;
   if (settings) {
     for (const button of [$("task-mic"), $("voice-toggle-btn")]) {
-      button.disabled = !voiceAvailable() || (settings.connection.voice === "clip" && st.active);
+      button.disabled = !voiceAvailable();
       button.title = button.disabled ? "Select an available A voice input. B audio requires the desktop client."
         : "Record or send voice input (Ctrl/⌘+D)";
     }
@@ -715,7 +715,7 @@ function controlRoute() {
   const route = $("set-connection").value;
   const fields = route === "direct"
     ? ($("set-provider").value === "codex" ? ["provider", "model", "codex-fast"]
-      : ["provider", "model", "base-url", "tier-mode", "l2-url", "l2-model"])
+      : ["provider", "model", "base-url"])
     : route === "legacy" ? ["gateway-url", "gateway-profile"] : ["gateway-url"];
   return JSON.stringify([route, ...fields.map(field => {
     const input = $("set-" + field);
@@ -772,37 +772,26 @@ function updateConnection(event) {
   const openai = model && ["openai", "deepseek"].includes(provider);
   const d = directChoices[provider] || {};
   const base = ($("set-base-url").value.trim() || d.base_url || "").replace(/\/+$/, "");
-  const output = $("set-output");
-  const supportsFlash = openai && ($("set-model").value.trim() || d.model) === "deepseek-flash" &&
-    /^https:\/\/api\.deepseek\.com(?:\/v1)?(?:\/chat\/completions)?$/.test(base);
-  $("output-flash").hidden = $("output-flash").disabled = !supportsFlash;
-  if (!gateway && !supportsFlash && output.value === "flash") output.value = "normalized";
-  const flash = supportsFlash && output.value === "flash";
-  if (flash) $("set-tier-mode").value = "L3";
   const audio = $("set-voice-input");
   for (const opt of audio.options) {
     opt.hidden = opt.disabled = (opt.value === "shared" && !openai)
       || (opt.value === "native" && !continuous)
       || (opt.value === "whisper" && continuous)
-      || (opt.value === "clip" && route !== "gateway")
       || (opt.value === "gateway" && !gateway);
   }
   if (turn && audio.selectedOptions[0]?.disabled) audio.value = "off";
   const whisper = turn && ["whisper", "stream"].includes(audio.value);
   const transcriber = turn && ["whisper", "shared"].includes(audio.value);
-  $("set-local-macros").disabled = typeof state.settings?.local_macros !== "boolean" ||
-    $("set-vision-only").checked || !$("set-local-fast").checked || $("set-policy").value === "guide";
   $("set-stt-url").placeholder = audio.value === "stream" ? "http://127.0.0.1:17881" : "http://127.0.0.1:8178/v1";
   $("set-gateway-url").placeholder = continuous ? "127.0.0.1:17880" : "127.0.0.1:8780 or wss://team.example.com";
   const uia = !!state.settings?.windows_uia && state.settings.windows_uia.status !== "unavailable"
     && (route === "direct" || route === "gateway") && !$("set-vision-only").checked
     && $("set-anchor").checked && $("set-policy").value !== "guide";
   const visible = { gateway, direct: !gateway, model, openai, turn, continuous, legacy: route === "legacy",
-    codex, modelId: codex || model, tiers: !gateway && !codex && !flash, monitor: !codex,
+    codex, modelId: codex || model, monitor: !codex,
     controlHints: !!state.settings?.windows_uia && state.settings.windows_uia.status !== "unavailable"
       && typeof state.settings.share_controls === "boolean" && !$("set-vision-only").checked,
-    uia, flash, hdPoints: openai && !flash && output.value !== "pixel",
-    whisper, transcriber, localAsr: turn && audio.value === "stream",
+    uia, whisper, transcriber, localAsr: turn && audio.value === "stream",
     asr: transcriber || (turn && ["gateway", "stream"].includes(audio.value)) };
   for (const el of document.querySelectorAll("[data-route]")) {
     el.classList.toggle("hidden", !visible[el.dataset.route]);
@@ -918,8 +907,6 @@ function renderSettingsForm(fill = true) {
   $("clear-gateway-token").checked = false;
   $("set-provider").value = s.provider === "gateway" ? "" : s.provider;
   $("set-output").value = s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel";
-  $("set-flash-thinking").value = s.flash_thinking || "auto";
-  $("set-hd-points").checked = s.openai_hd_points === true;
   selectProtocol();
   $("set-policy").value = s.policy || "balanced";
   const monitorEl = $("set-monitor");
@@ -928,12 +915,6 @@ function renderSettingsForm(fill = true) {
   $("set-speed").value = speeds.includes(String(s.cursor_speed)) ? String(s.cursor_speed) : "1800";
   $("set-fps").value = s.fps ?? 4;
   $("set-max-steps").value = s.max_steps ?? 40;
-  $("set-tier-mode").value = s.tier_mode || "auto";
-  $("l2-duplicate").hidden = !s.skip_duplicate_l2;
-  $("set-tier-budget").value = s.tier_latency_budget_ms ?? 500;
-  $("set-l2-url").value = s.l2_base_url || "";
-  $("set-l2-model").value = s.l2_model || "";
-  $("set-l2-format").value = s.l2_format || "compact";
   $("set-budget").value = s.budget_tokens ?? 0;
   $("set-instructions").value = s.custom_instructions || "";
   $("set-stream-actions").checked = s.stream_actions !== false;
@@ -941,7 +922,6 @@ function renderSettingsForm(fill = true) {
   $("set-takeover").checked = s.takeover_guard !== false;
   $("set-vision-only").checked = s.vision_only === true;
   $("set-local-fast").checked = s.local_fast_commands !== false;
-  $("set-local-macros").checked = s.local_macros === true;
   $("set-local-fast").disabled = $("set-vision-only").checked;
   $("set-anchor").checked = s.grounding_anchor !== false;
   $("set-uia").checked = s.windows_uia_actions === true;
@@ -1019,7 +999,7 @@ async function testGateway() {
 async function saveSettings() {
   const route = $("set-connection").value;
   const gateway = route !== "direct";
-  const profile = { direct: "auto", gateway: "step", continuous: "continuous", native: "native-realtime" }[route] || $("set-gateway-profile").value;
+  const profile = { direct: "auto", gateway: "step", continuous: "continuous" }[route] || $("set-gateway-profile").value;
   const sameLegacy = route === "legacy" && profile === state.settings.gateway_profile;
   const codex = !gateway && $("set-provider").value === "codex";
   const gwUrl = gateway ? $("set-gateway-url").value.trim() : "";
@@ -1033,7 +1013,7 @@ async function saveSettings() {
     cursor_speed: Number($("set-speed").value),
     fps: Number($("set-fps").value),
     max_steps: Number($("set-max-steps").value),
-    realtime: sameLegacy ? state.settings.realtime : ["realtime", "local-realtime", "native-realtime", "continuous"].includes(profile),
+    realtime: sameLegacy ? state.settings.realtime : ["realtime", "local-realtime", "continuous"].includes(profile),
     budget_tokens: Number($("set-budget").value),
     custom_instructions: $("set-instructions").value,
     memory_enabled: $("set-memory").checked,
@@ -1041,7 +1021,7 @@ async function saveSettings() {
     vision_only: $("set-vision-only").checked,
     stream_actions: $("set-stream-actions").checked,
     temporal_context: route === "continuous" ? $("set-previous-frame").checked
-      : route === "legacy" ? $("set-temporal").checked : route === "native",
+      : route === "legacy" ? $("set-temporal").checked : false,
   };
   if (state.settings.windows_uia) {
     updateControlSharing();
@@ -1050,33 +1030,19 @@ async function saveSettings() {
   }
   if (!patch.vision_only) {
     patch.local_fast_commands = $("set-local-fast").checked;
-    if (!$("set-local-macros").disabled) patch.local_macros = $("set-local-macros").checked;
     patch.grounding_anchor = $("set-anchor").checked;
   }
-  if (route !== "native") {
-    const voice = $("set-voice-input").value;
-    patch.voice_input = sameLegacy && voice === state.settings.connection.voice && state.settings.voice_input === "auto"
-      ? "auto" : voice;
-    if (voice === "whisper" || voice === "stream") {
-      patch.stt_base_url = $("set-stt-url").value.trim();
-      if (!patch.stt_base_url) return toast("Enter the independent transcription URL.", "err");
-      const key = $("set-stt-key").value.trim();
-      if (key) patch.stt_api_key = key;
-    }
-    if (["whisper", "shared"].includes(voice)) patch.stt_model = $("set-stt-model").value.trim();
-    if (["whisper", "shared", "gateway", "stream"].includes(voice)) patch.voice_auto_send = $("set-auto-send").checked;
+  const voice = $("set-voice-input").value;
+  patch.voice_input = sameLegacy && voice === state.settings.connection.voice && state.settings.voice_input === "auto"
+    ? "auto" : voice;
+  if (voice === "whisper" || voice === "stream") {
+    patch.stt_base_url = $("set-stt-url").value.trim();
+    if (!patch.stt_base_url) return toast("Enter the independent transcription URL.", "err");
+    const key = $("set-stt-key").value.trim();
+    if (key) patch.stt_api_key = key;
   }
-  const flash = !gateway && ["openai", "deepseek"].includes($("set-provider").value) && $("set-output").value === "flash";
-  if (flash) {
-    patch.tier_mode = "L3";
-    patch.flash_thinking = $("set-flash-thinking").value;
-  } else if (!gateway && !codex) {
-    patch.tier_mode = $("set-tier-mode").value;
-    patch.tier_latency_budget_ms = Number($("set-tier-budget").value);
-    patch.l2_base_url = $("set-l2-url").value.trim();
-    patch.l2_model = $("set-l2-model").value.trim();
-    patch.l2_format = $("set-l2-format").value;
-  }
+  if (["whisper", "shared"].includes(voice)) patch.stt_model = $("set-stt-model").value.trim();
+  if (["whisper", "shared", "gateway", "stream"].includes(voice)) patch.voice_auto_send = $("set-auto-send").checked;
   if (codex) {
     patch.provider = "codex";
     patch.model = $("set-model").value.trim();
@@ -1088,7 +1054,6 @@ async function saveSettings() {
       const output = $("set-output").value;
       patch.openai_tool_calling = output === "tools";
       patch.openai_json_format = output === "tools" ? "pixel" : output;
-      patch.openai_hd_points = !flash && output !== "pixel" && $("set-hd-points").checked;
     }
     patch.model = $("set-model").value.trim();
     patch.base_url = $("set-base-url").value.trim();
@@ -1149,7 +1114,7 @@ function renderMemories() {
 // Never open an additional, browser-managed transcription service.
 function voiceAvailable() {
   return state.settings?.connection?.architecture === "A" &&
-    ["shared", "whisper", "gateway", "clip"].includes(state.settings.connection.voice);
+    ["shared", "whisper", "gateway"].includes(state.settings.connection.voice);
 }
 
 function wavBlob(chunks, bytes) {
@@ -1174,11 +1139,9 @@ function wavBlob(chunks, bytes) {
 async function toggleVoice() {
   if (state.voice) return finishVoice();
   if (!state.connected || !voiceAvailable()) return toast("Choose a supported A voice input in Settings.", "warn");
-  const clip = state.settings.connection.voice === "clip";
-  if (clip && state.status.active) return toast("Use the keyboard to guide a running audio task.", "warn");
   const rec = state.voice = {
     revision: state.settings.connection_revision, controller: new AbortController(),
-    target: state.status.active ? state.liveSessionId : null, clip, chunks: [], bytes: 0,
+    target: state.status.active ? state.liveSessionId : null, chunks: [], bytes: 0,
   };
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true } });
@@ -1190,7 +1153,7 @@ async function toggleVoice() {
     const ctx = rec.ctx = new AudioContext({ sampleRate: 16000 });
     if (ctx.sampleRate !== 16000) throw new Error("This browser cannot capture at 16 kHz.");
     const processor = rec.processor = ctx.createScriptProcessor(1024, 1, 1);
-    const limit = rec.clip ? 6 : 60;
+    const limit = 60;
     processor.onaudioprocess = e => {
       if (rec !== state.voice || rec.sending) return;
       const input = e.inputBuffer.getChannelData(0);
@@ -1251,7 +1214,7 @@ async function finishVoice() {
   releaseMic(rec);
   const valid = () => rec === state.voice && rec.revision === state.settings?.connection_revision &&
     rec.target === (state.status.active ? state.liveSessionId : null);
-  const path = rec.clip ? "/api/session/start" : "/api/audio/transcribe";
+  const path = "/api/audio/transcribe";
   try {
     if (!valid()) return;
     const r = await apiFetch(path + "?revision=" + rec.revision, {
@@ -1259,7 +1222,7 @@ async function finishVoice() {
     });
     const data = await r.json();
     if (!r.ok || data.ok === false) throw new Error(data.error || "Voice request failed");
-    if (rec.clip || !valid()) return;
+    if (!valid()) return;
     const text = (data.text || "").trim();
     if (!text) throw new Error("No speech detected");
     if (state.settings.voice_auto_send) submitTask(text, "voice");
@@ -1512,9 +1475,6 @@ function bindEvents() {
   $("set-anchor").addEventListener("change", updateConnection);
   $("set-local-fast").addEventListener("change", updateConnection);
   $("set-model").addEventListener("input", updateConnection);
-  for (const field of ["set-l2-url", "set-l2-model", "set-tier-mode"]) {
-    $(field).addEventListener("input", updateControlSharing);
-  }
   $("set-output").addEventListener("change", updateConnection);
   $("set-policy").addEventListener("change", updateConnection);
   $("set-connection").addEventListener("change", () => {

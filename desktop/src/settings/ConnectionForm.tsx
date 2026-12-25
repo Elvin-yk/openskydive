@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { daemonHeaders } from "../shared/client";
 import {
-  activeGateway, API_SERVICES, architectureFor, canShareControls, catalogNotice, changeProfile, checkApi, connectionDraft, draftVoice,
-  holo4Crosslink, isFlashEndpoint, isLoopbackUrl, isQwen4Profile, isVisualGatewayProfile, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY,
+  activeGateway, API_SERVICES, architectureFor, catalogNotice, changeProfile, checkApi, connectionDraft, draftVoice,
+  isLoopbackUrl, isVisualGatewayProfile, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY,
   localAKindOf, localAsrFields, ownApi, savedApiKey, savedSpeechKey, serviceForKey, serviceOf, supportsSharedStt, uiModeOf, usesLocalAsr,
   visualProfileLabel, voiceChoices, type ApiService, type ConnectionDraft, type LocalAKind, type UiMode,
 } from "../shared/connection";
@@ -28,7 +28,6 @@ export const voiceLabels: Record<VoiceRoute, string> = {
   whisper: t("Separate Whisper-compatible service"),
   stream: t("Separate streaming ASR · OpenSkydive"),
   gateway: t("Gateway ASR"),
-  clip: t("Whole clips to Omni (experimental)"),
   native: t("Native audio"),
   unavailable: t("Choose a voice input again"),
 };
@@ -133,85 +132,21 @@ function ModelField({ service, draft: d, update, models }: Pick<Editor, "draft" 
 
 const LOCAL_OPENAI_DEFAULT = "http://127.0.0.1:8000/v1";
 
-export function ModeCards({ mode, onSelect, compact = false }: {
-  mode: UiMode; onSelect: (mode: UiMode) => void; compact?: boolean;
-}) {
-  const items: { id: UiMode; letter: string; title: string; subtitle: string; experimental?: boolean }[] = [
-    { id: "cloud_a", letter: "A", title: t("Cloud vision API"), subtitle: t("Paste an API key · Turn-based") },
-    { id: "local_a", letter: "A", title: t("Local vision model"), subtitle: t("Local ASR + local LLM · Turn-based") },
-    { id: "local_b", letter: "B", title: t("Local full-duplex"), subtitle: t("Continuous video and native voice"), experimental: true },
-  ];
+export function ApiAdvancedFields({ draft: d, update }: Editor) {
+  if (!["openai", "deepseek"].includes(d.provider)) return null;
+  const standard = ["compact", "tools", "normalized"].includes(d.output);
   return (
-    <div className={compact ? "modes compact" : "modes"} role="group" aria-label={t("Connection mode")}>
-      {items.map(item => (
-        <button key={item.id} type="button" aria-pressed={mode === item.id} onClick={() => onSelect(item.id)}>
-          <span className="letter">{item.letter}</span>
-          <span>
-            <strong>{item.title}{item.experimental && <em>{t("Experimental")}</em>}</strong>
-            <small>{item.subtitle}</small>
-          </span>
-          <i />
-        </button>
-      ))}
-    </div>
-  );
-}
-
-export function ApiAdvancedFields({ saved, draft: d, update }: Editor) {
-  return (
-    <>
-      {["openai", "deepseek"].includes(d.provider) && (
-        <div className="stack">
-          {isFlashEndpoint(d) && d.output !== "flash" && <div className="shortcuts">
-            <button type="button" onClick={() => update({ model: "deepseek-flash", output: "flash" })}>
-              {d.model.trim() === "deepseek-flash" ? t("Turn on Flash computer use (experimental)") : t("Switch to deepseek-flash · Computer use (experimental)")}
-            </button>
-          </div>}
-          <label className="field">
-            {t("Action output")}
-            <select value={d.output} onChange={e => update({ output: e.target.value })}>
-              <option value="tools">{t("Prefer tool calls · Normalized 0–1000")}</option>
-              <option value="compact">{t("Compact fast-action · Screenshot pixels")}</option>
-              <option value="normalized">{t("JSON · Normalized 0–1000")}</option>
-              {isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
-                <option value="flash">{t("Flash computer use · Experimental")}</option>}
-              <option value="pixel">{t("JSON · Screenshot pixels")}</option>
-              <option value="norm1000">{t("JSON Schema · Normalized 0–1000")}</option>
-            </select>
-            {d.output === "compact" && <small>{t("One compact command per turn at 1920×1080 pixels. Lowest latency and best accuracy for DeepSeek Flash.")}</small>}
-            {d.output === "tools" && isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
-              <small>{t("Using standard tool calls. Choose “Flash computer use” for cropping on demand and selective precise targeting.")}</small>}
-            {d.output === "norm1000" && <small>{t("One action per turn. The service must support JSON Schema. It stops on failure.")}</small>}
-            {d.output === "normalized" && <small>{t("One action per turn. Needs a vision model that supports JSON Object. Works with DeepSeek Flash.")}</small>}
-          </label>
-          {d.output === "flash" && isFlashEndpoint(d) && <label className="field">
-            {t("Flash thinking")}
-            <select value={d.flashThinking} onChange={e => update({ flashThinking: e.target.value as ConnectionDraft["flashThinking"] })}>
-              <option value="auto">{t("Auto · Light thinking for hard tasks or unexpected results")}</option>
-              <option value="off">{t("Off · Fastest response")}</option>
-              <option value="low">{t("Light thinking on every step")}</option>
-            </select>
-            <small>{t("Connects only to the vision API above, with one action per request. Sends the full screen, a window or a crop depending on the task. Thinking can add time and cost.")}</small>
-            {!d.visionOnly && saved.windows_uia && <small>{t("To use control numbers, save the connection first, then turn on control assistance and control summary sharing.")}</small>}
-          </label>}
-          {!["pixel", "flash", "compact"].includes(d.output) && <>
-            <Toggle label={t("High-resolution single-target marking")} checked={d.hdPoints} change={hdPoints => update({ hdPoints })} />
-            <small>{t("Only for marking one target on the real desktop. Sends the current screenshot, up to 1920 pixels wide, to the vision API above. Can add time and cost.")}</small>
-          </>}
-        </div>
-      )}
-      {saved.l2_base_url && d.output !== "flash" && <label className="field">
-        {t("Existing tier setup")}
-        <select value={d.tier} onChange={e => update({ tier: e.target.value })}>
-          <option value="L3">{t("Use only the vision API above")}</option>
-          <option value="L1">{t("Use only the configured local L2 to act")}</option>
-          {["auto", "L2"].map(id => <option key={id} value={id}>{t("Compatible {id} · May fall back to the main vision API", { id })}</option>)}
-        </select>
-        <small>L2 · {saved.l2_base_url}</small>
-        {saved.skip_duplicate_l2 && d.tier === "auto" &&
-          <small>{t("The saved L2 has the same address and model as the vision API and no key of its own. Auto mode skips the duplicate request.")}</small>}
-      </label>}
-    </>
+    <label className="field">
+      {t("Action output")}
+      <select value={d.output} onChange={e => update({ output: e.target.value })}>
+        <option value="compact">{t("Compact fast-action · Screenshot pixels")}</option>
+        <option value="tools">{t("Prefer tool calls · Normalized 0–1000")}</option>
+        <option value="normalized">{t("JSON · Normalized 0–1000")}</option>
+        {!standard && <option value={d.output}>{d.output}</option>}
+      </select>
+      {d.output === "compact" && <small>{t("One compact command per turn at 1920×1080 pixels. Lowest latency and best accuracy for DeepSeek Flash.")}</small>}
+      {d.output === "normalized" && <small>{t("One action per turn. Needs a vision model that supports JSON Object. Works with DeepSeek Flash.")}</small>}
+    </label>
   );
 }
 
@@ -237,7 +172,6 @@ export function ApiFields({ saved, draft: d, update, protocols, models, cloudOnl
       output: prior?.output || next?.output || "tools",
       codexFast: prior?.codexFast === true,
       ...voicePatch,
-      tier: prior?.tier || "L3",
     });
   };
   const pick = (action: () => void) => () => { setRecognized(""); action(); };
@@ -262,7 +196,7 @@ export function ApiFields({ saved, draft: d, update, protocols, models, cloudOnl
           {!cloudOnly && protocols.codex && <button type="button" aria-pressed={d.provider === "codex"} onClick={pick(() => select("codex"))}>{t("Codex CLI · Experimental")}</button>}
           {!cloudOnly && protocols.mock && <button type="button" aria-pressed={d.provider === "mock"} onClick={pick(() => select("mock"))}>{t("Scripted demo")}</button>}
           <button type="button" aria-pressed={!!d.provider && !service && !special} onClick={pick(() => {
-            if (!d.provider || service || special) update({ provider: "openai", apiKey: "", output: "tools", tier: "L3", ...ownApi(saved) });
+            if (!d.provider || service || special) update({ provider: "openai", apiKey: "", output: "tools", ...ownApi(saved) });
             setCustom(true);
           })}>{t("Other")}</button>
         </div>
@@ -289,7 +223,7 @@ export function ApiFields({ saved, draft: d, update, protocols, models, cloudOnl
             <label className="field">
               {t("API address")}
               <input type="text" spellCheck={false} value={d.baseUrl} placeholder={protocols[d.provider]?.base_url}
-                onChange={e => { setCustom(true); update({ baseUrl: e.target.value, apiKey: "", tier: "L3" }); }} />
+                onChange={e => { setCustom(true); update({ baseUrl: e.target.value, apiKey: "" }); }} />
             </label>
           </div>}
           {service?.intl && <label className="field">
@@ -311,8 +245,8 @@ export function ApiFields({ saved, draft: d, update, protocols, models, cloudOnl
                 : !minimal && service && <small>{t("Saved on this computer and sent only to {service}.", { service: service.name })}</small>}
             </div>}
           <ModelField key={`${d.provider} ${service?.id}`} service={service} draft={d} update={update} models={models} />
-          {!cloudOnly && (["openai", "deepseek"].includes(d.provider) || saved.l2_base_url) && (
-            <details open={d.output === "flash" || d.hdPoints}>
+          {!cloudOnly && ["openai", "deepseek"].includes(d.provider) && (
+            <details>
               <summary>{t("Output and compatibility · {value}", { value: d.output === "tools" ? t("Tool calls") : d.output })}</summary>
               <ApiAdvancedFields saved={saved} draft={d} update={update} />
             </details>
@@ -342,7 +276,6 @@ export function LocalAFields({ saved, draft: d, update, protocols, models, minim
         model: ollama.models[0],
         output: "tools",
         apiKey: "",
-        tier: "L3",
         ...voicePatch,
       });
       return;
@@ -364,7 +297,6 @@ export function LocalAFields({ saved, draft: d, update, protocols, models, minim
         model: keepDirect ? d.model : (priorLocal?.model || ""),
         output: keepDirect ? d.output : "tools",
         apiKey: "",
-        tier: "L3",
         ...voicePatch,
       });
       return;
@@ -404,7 +336,7 @@ export function LocalAFields({ saved, draft: d, update, protocols, models, minim
           <label className="field">
             {t("API address")}
             <input type="text" spellCheck={false} value={d.baseUrl} placeholder={LOCAL_OPENAI_DEFAULT}
-              onChange={e => update({ baseUrl: e.target.value, apiKey: "", tier: "L3" })} />
+              onChange={e => update({ baseUrl: e.target.value, apiKey: "" })} />
           </label>
         </div>
         <Secret label={t("API key")} value={d.apiKey} saved={savedApiKey(d, saved)} change={apiKey => update({ apiKey })} />
@@ -418,58 +350,6 @@ export function LocalAFields({ saved, draft: d, update, protocols, models, minim
         )}
         <GatewayFields saved={saved} draft={d} update={update} />
       </>}
-    </>
-  );
-}
-
-export function SimpleVoiceFields({ draft: d, saved, update, mode, capabilities, minimal = false }: Editor & {
-  mode: UiMode; capabilities?: GatewayCapabilities | null; minimal?: boolean;
-}) {
-  const voice = draftVoice(d, saved, capabilities);
-  const local = usesLocalAsr(d, saved);
-  if (mode === "local_b") {
-    if (d.profile === "native-realtime") {
-      return <p>{t("Speech goes straight to the model behind the gateway above without transcription. Keyboard instructions still work.")}</p>;
-    }
-    const fallbackAsr = voice === "stream" || voice === "gateway";
-    return (
-      <>
-        <div className="segments" role="group" aria-label={t("Voice input")}>
-          <button type="button" aria-pressed={voice === "native"} onClick={() => update({ voice: "native" })}>
-            {t("Native full-duplex voice")}
-          </button>
-          <button type="button" aria-pressed={voice === "off"} onClick={() => update({ voice: "off" })}>
-            {t("Keyboard only")}
-          </button>
-        </div>
-        {!minimal && voice === "native" && <p>{t("Speech goes straight to the model behind the gateway above without transcription. Keyboard instructions still work.")}</p>}
-        {!minimal && voice === "off" && <p>{t("The microphone is off. Your transcription setup is kept.")}</p>}
-        {minimal && voice === "native" && <p>{t("Audio shares the full-duplex model above.")}</p>}
-        {fallbackAsr && <p>{t("Currently using {label}. Adjust external speech options in Advanced settings.", { label: voiceLabels[voice] })}</p>}
-      </>
-    );
-  }
-  const gatewayA = mode === "local_a" && d.profile !== null;
-  const advancedVoice = !local && voice !== "off" && !(gatewayA && voice === "gateway");
-  return (
-    <>
-      <div className={gatewayA ? "segments three" : "segments"} role="group" aria-label={t("Voice input")}>
-        <button type="button" aria-pressed={local} onClick={() => update(localAsrFields())}>
-          {t("Local voice (SenseVoice)")}
-        </button>
-        {gatewayA && (
-          <button type="button" aria-pressed={voice === "gateway"} onClick={() => update({ voice: "gateway" })}>
-            {t("Gateway ASR")}
-          </button>
-        )}
-        <button type="button" aria-pressed={voice === "off"} onClick={() => update({ voice: "off" })}>
-          {t("Keyboard only")}
-        </button>
-      </div>
-      {!minimal && local && <p>{t("Runs SenseVoice + Silero VAD on this computer (CPU). No cloud speech API key is needed.")}</p>}
-      {!minimal && voice === "off" && <p>{t("The microphone is off. Your transcription setup is kept.")}</p>}
-      {!minimal && gatewayA && voice === "gateway" && <p>{t("Uses the gateway's streaming recognition when available, otherwise transcribes sentence by sentence on the same gateway. The server chooses the recognition model.")}</p>}
-      {advancedVoice && <p>{t("Currently using {label}. Adjust external speech options in Advanced settings.", { label: voiceLabels[voice] })}</p>}
     </>
   );
 }
@@ -490,9 +370,8 @@ export function GatewayFields({ saved, draft, update }: Editor) {
       </div>
       <Secret label={t("Gateway token")} value={gw.token} saved={gw.url.trim() === saved.gateway_url && saved.has_gateway_token}
         change={token => change(gw.url, token)} />
-      <p>{visual ? t("Enter the {label}-35B-A3B gateway address. The gateway negotiates compact_v2 output, action chunks and confidence under protocol v2. Anything it does not declare stays off.", { label })
-        : draft.profile === "continuous" ? t("While the microphone is on, the desktop is streamed to this gateway, including before you speak and between tasks. Turn off the microphone or use emergency stop to end the stream. With keyboard input only, it streams during tasks.")
-        : live ? t("The server needs OpenAI Realtime or Gemini Live. The first audio still starts with a task, and inference during a sentence is not verified yet.")
+      <p>{draft.profile === "continuous"
+        ? t("While the microphone is on, the desktop is streamed to this gateway, including before you speak and between tasks. Turn off the microphone or use emergency stop to end the stream. With keyboard input only, it streams during tasks.")
         : t("Enter the OpenSkydive gateway address. The gateway sets the model, Compact or JSON output, and caching.")}</p>
     </>
   );
@@ -500,47 +379,24 @@ export function GatewayFields({ saved, draft, update }: Editor) {
 
 export function VoiceFields({ draft: d, saved, update, capabilities }: Editor & { capabilities?: GatewayCapabilities | null }) {
   const voice = draftVoice(d, saved, capabilities);
-  const visual = isVisualGatewayProfile(d.profile);
-  const crosslink = visual && holo4Crosslink(capabilities);
-  const choices = voiceChoices(d.profile, d.provider, capabilities);
+  const choices = voiceChoices(d.profile, d.provider, capabilities)
+    .filter((id): id is Exclude<VoiceInput, "auto"> => id !== "auto");
   const transcribes = ["shared", "whisper", "gateway", "stream"].includes(voice);
   const streaming = voice === "stream" || (d.profile === "continuous" && voice === "gateway");
   const local = usesLocalAsr(d, saved);
-  const legacy = d.voice === "auto" && ["local-realtime", "realtime"].includes(d.profile || "") && voice === "gateway";
   return (
     <>
-      {visual && (crosslink ? <>
-        <Toggle label={t("CrossLink native audio (declared by the gateway)")} checked={voice === "native"}
-          change={enabled => update({ voice: enabled ? "native" : (d.sttUrl.trim() ? "stream" : "gateway") })} />
-        <p>{t("The gateway declares native audio. Speech goes straight to its CrossLink input without transcription. After saving, the session still has to negotiate audio/incremental_audio.")}</p>
-      </> : <p>{capabilities ? t("The gateway does not declare CrossLink native audio. Voice input uses external STT (gateway ASR, separate streaming ASR or Whisper).")
-        : t("The gateway hasn't been checked yet. Test it to confirm CrossLink native audio. Until then, voice uses external STT (gateway ASR, separate streaming ASR or Whisper).")}</p>)}
-      {d.profile !== "native-realtime" &&
-        <div className="field">
-          <div className="row">
-            <label htmlFor="voice-input">{t("Voice input")}</label>
-            <button type="button" className="link"
-              onClick={() => update({ voice: "stream", sttUrl: LOCAL_ASR, sttKey: "", clearSttKey: true })}>{t("Use local ASR")}</button>
-          </div>
-          <select id="voice-input" value={voice} onChange={e => update({ voice: e.target.value as VoiceInput })}>
-            {voice === "unavailable" && <option value="unavailable" disabled>{voiceLabels.unavailable}</option>}
-            {voice === "native" && !choices.includes("native") &&
-              <option value="native" disabled>{t("Native audio · CrossLink not declared by the gateway")}</option>}
-            {choices.map(id => id !== "auto" &&
-              <option value={id} key={id}>{voiceLabels[id]}</option>)}
-          </select>
-        </div>}
-      {visual && voice === "native" && !crosslink &&
-        <p className="error" role="alert">{t("The gateway hasn't confirmed CrossLink native audio. The session may reject it after you save. Test the gateway first or choose external STT.")}</p>}
-      {voice === "native" && <p>{visual ? t("Speech goes straight to the gateway's CrossLink native audio input without transcription. Keyboard instructions still work.") : t("Speech goes straight to the model behind the gateway above without transcription. Keyboard instructions still work.")}</p>}
-      {d.profile === "continuous" && voice === "native" &&
-        <p>{t("Voice instructions can last up to 15 seconds. On the real desktop every input needs confirmation, so start with Guide only.")}</p>}
-      {voice === "off" && <p>{t("The microphone is off. Your transcription setup is kept.")}</p>}
-      {voice === "clip" && <p>{t("Uploads each recording after you finish a sentence, up to 6 seconds. Needs a model that accepts audio. Type corrections while a task runs.")}</p>}
-      {streaming && <p>{t("Speech goes only to the selected streaming recognizer. The final text then goes to the vision model. Recording stops if the recognizer is unavailable.")}</p>}
-      {voice === "gateway" && !streaming && <p>{legacy ? t("In compatibility mode, raw audio is used when the gateway explicitly turns transcription off.") :
-        t("Uses the gateway's streaming recognition when available, otherwise transcribes sentence by sentence on the same gateway. The server chooses the recognition model.")}</p>}
-      {voice === "shared" && <p>{t("The same address must support audio transcription. If the service only accepts images, choose a separate transcription service.")}</p>}
+      <div className="field">
+        <div className="row">
+          <label htmlFor="voice-input">{t("Voice input")}</label>
+          <button type="button" className="link"
+            onClick={() => update({ voice: "stream", sttUrl: LOCAL_ASR, sttKey: "", clearSttKey: true })}>{t("Use local ASR")}</button>
+        </div>
+        <select id="voice-input" value={voice} onChange={e => update({ voice: e.target.value as VoiceInput })}>
+          {voice === "unavailable" && <option value="unavailable" disabled>{voiceLabels.unavailable}</option>}
+          {choices.map(id => <option value={id} key={id}>{voiceLabels[id]}</option>)}
+        </select>
+      </div>
       {(voice === "whisper" || voice === "stream") && <>
         <div className="field">
           <label htmlFor="asr-url">{t("Separate transcription address")}</label>
@@ -616,9 +472,6 @@ export function SimpleVoiceToggle({ draft: d, saved, update, mode, capabilities 
   const voice = draftVoice(d, saved, capabilities);
   const local = usesLocalAsr(d, saved);
   const isB = mode === "local_b";
-  if (d.profile === "native-realtime") {
-    return <p>{t("Voice and screen are processed together by the local model.")}</p>;
-  }
   const customVoice = isB
     ? voice === "stream" || voice === "gateway"
     : !local && voice !== "off";
@@ -669,47 +522,5 @@ export function CompactDestinations({ draft: d, saved }: Editor) {
     <p className="privacy-strip" aria-live="polite">
       {t("Data destination: Screen → {screen} · Voice → {voice}", { screen, voice: audio })}
     </p>
-  );
-}
-
-export function Destinations({ draft: d, saved, compact = false }: Editor & { compact?: boolean }) {
-  const voice = draftVoice(d, saved);
-  const gw = activeGateway(d);
-  const visual = isVisualGatewayProfile(d.profile);
-  const label = visualProfileLabel(d.profile);
-  const qwen4 = isQwen4Profile(d.profile);
-  const codex = d.profile === null && d.provider === "codex";
-  const target = d.profile !== null ? (gw.url.trim() || t("Gateway address needed"))
-    : codex ? "Codex CLI → OpenAI" : d.provider === "mock" ? t("Virtual script") : d.baseUrl.trim() || t("Last direct setup");
-  const local = !codex && d.profile === null && d.provider !== "mock" && d.tier !== "L3" && saved.l2_base_url;
-  const screenTarget = local ? d.tier === "L1" ? local : t("{local} or {target}", { local, target }) : target;
-  const monitor = d.profile === null ? (d.provider === "mock" ? "" : target) : saved.gateway_monitor_origin;
-  const frameWidth = d.frameWidth === "1280" ? "720p · 1280px" : d.frameWidth === "1920" ? "1080p · 1920px" : t("Auto · Follow the gateway limit");
-  const audioTarget = voice === "off" ? t("Off") : voice === "whisper" || voice === "stream" ? d.sttUrl.trim() || t("Transcription address needed")
-    : voice === "shared" ? t("Same vision API") : voice === "clip" ? t("Whole clips → gateway")
-    : voice === "native" ? (visual ? t("CrossLink native audio → gateway") : t("Raw audio → gateway"))
-    : voice === "gateway" ? t("Gateway ASR") : t("Not set up");
-  return (
-    <section className={compact ? "destinations compact" : "destinations"} aria-live="polite">
-      <h3>{t("Where your data goes")}</h3>
-      <dl>
-        <dt>{t("Screenshots and instructions")}</dt><dd>{screenTarget}
-          {d.output === "flash" && isFlashEndpoint(d) && (d.visionOnly ? t(" · Full screen") : t(" · Full screen or crop"))}</dd>
-        {visual && <><dt>{t("{label} screen", { label })}</dt><dd>{t("{frameWidth} · The negotiated gateway limit applies first", { frameWidth })}</dd>
-          <dt>{t("Preset output")}</dt><dd>{t("compact_v2 · Up to 3 actions per chunk · Response confidence 0–100{value}", { value: qwen4 ? t(" · Thinking off by default") : "" })}</dd></>}
-        {saved.windows_uia && typeof saved.share_controls === "boolean" &&
-          <><dt>{t("Control summary")}</dt><dd>{d.shareControls && canShareControls(d, saved) ? screenTarget : t("Not shared")}</dd></>}
-        <dt>{t("Microphone")}</dt><dd>{audioTarget}</dd>
-        {!codex && d.holoEnabled && <><dt>{t("Targeting screenshots")}</dt><dd>{t("Holo 3.1 on this computer · Only when precise targeting is needed")}</dd></>}
-        {!codex && !d.holoEnabled && saved.grounder_base_url && saved.grounder_model &&
-          !saved.grounder_base_url.startsWith("local://") && <>
-            <dt>{t("Targeting screenshots")}</dt><dd>{saved.grounder_base_url}</dd>
-          </>}
-        {d.monitor && monitor && (d.profile !== null || local) && <>
-          <dt>{t("Text review")}</dt><dd>{monitor}</dd>
-        </>}
-      </dl>
-      {!compact && d.profile !== null && <p>{t("The gateway may call outside services. Ask whoever runs it where data really goes.")}</p>}
-    </section>
   );
 }

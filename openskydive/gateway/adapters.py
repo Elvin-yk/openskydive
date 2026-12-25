@@ -848,29 +848,6 @@ def build_default_registry(
         registry.register(HoloVllmAdapter(settings.effective_base_url, settings.effective_model))
         return registry
 
-    if settings.provider == "holo4":
-        from .holo4 import Holo4Adapter
-
-        registry.register(
-            Holo4Adapter(
-                settings.effective_base_url,
-                settings.effective_model,
-                api_key=settings.effective_api_key,
-                output_format=os.environ.get("OPENSKYDIVE_HOLO4_FORMAT", "compact").strip().lower() or "compact",
-                max_actions=_env_int("OPENSKYDIVE_HOLO4_MAX_ACTIONS", 3),
-                confidence=_env_flag("OPENSKYDIVE_HOLO4_CONFIDENCE", True),
-                max_pixels=(opts.image_max_pixels if opts.image_max_pixels is not None else _env_int("OPENSKYDIVE_HOLO4_MAX_PIXELS", 1280 * 720)),
-                max_width=_env_int("OPENSKYDIVE_HOLO4_MAX_WIDTH", 1280),
-                max_tokens=(opts.max_new_tokens if opts.max_new_tokens is not None else _env_int("OPENSKYDIVE_HOLO4_MAX_TOKENS", 512)),
-                timeout=_env_float("OPENSKYDIVE_HOLO4_TIMEOUT", 120.0),
-                image_quality=_env_int("OPENSKYDIVE_HOLO4_IMAGE_QUALITY", 85),
-                high_res_crop=_env_flag("OPENSKYDIVE_HOLO4_HIGH_RES_CROP", False),
-                chat_template_kwargs=_env_flag("OPENSKYDIVE_HOLO4_CHAT_TEMPLATE_KWARGS", True),
-                max_fps=max(1, min(30, int(settings.fps or 4))),
-            )
-        )
-        return registry
-
     if settings.provider == "qwen4":
         from .qwen4 import Qwen4Adapter
 
@@ -1090,23 +1067,6 @@ def build_default_registry(
             )
         return registry
 
-    if settings.l2_base_url:
-        from .local_realtime import LocalVllmRealtimeAdapter
-
-        registry.register(
-            LocalVllmRealtimeAdapter(
-                model=settings.l2_model or "local-omni",
-                base_url=settings.l2_base_url,
-                api_key=settings.effective_l2_api_key or "local",
-                format=settings.l2_format,
-                compact_thought=bool(getattr(settings, "l2_compact_thought", False)),
-                kv_mode=str(getattr(settings, "l2_kv_mode", "auto") or "auto"),
-                max_fps=max(2, min(10, int(settings.fps or 4))),
-                profiles=("auto", "realtime", "low-latency", "balanced", "local-realtime", "vllm"),
-                priority=12,
-            )
-        )
-
     # A custom HTTP-compatible API key must never be reused for a vendor's
     # default realtime service. A separate websocket URL is an explicit opt-in.
     native_url = (settings.effective_base_url == settings.defaults["base_url"].rstrip("/")
@@ -1152,7 +1112,7 @@ def build_default_registry(
             RealtimeProviderAdapter(
                 route=f"native-{provider_name}-realtime",
                 session_factory=_native_factory,
-                profiles=("realtime", "native-realtime"),
+                profiles=("realtime",),
                 priority=8,
                 max_fps=8,
             )

@@ -17,7 +17,6 @@ from PIL import Image, ImageDraw
 
 from ..actions import ActionError, MODEL_SCREEN_MAX_WIDTH, model_screen_size
 from ..compact import parse_compact_plans
-from ..config import flash_endpoint
 from ..protocol import ProtocolError, action_norm1000_to_pixel, norm1000_to_pixel, validate_norm1000_action
 from ..control_hints import control_context
 from ..diagnostics import redact
@@ -30,7 +29,6 @@ from .catalog import probe_provider
 from .context_window import (
     _has_image, compact_hysteresis, estimate_messages_tokens, prune_old_images, scrub_unimaged_turn_coords,
 )
-from . import flash
 from .desktop_stream import (
     MAX_ARGUMENT_CHARS, DesktopCall, UnexpectedDesktopFields, load_desktop_json, validate_desktop_step,
 )
@@ -280,7 +278,7 @@ def _build_direct_compact_system_prompt(ctx: PlanContext) -> str:
     if not ctx.vision_only and not ctx.response_types and not ctx.metadata.get("review_only") and not ctx.metadata.get("requires_annotation"):
         lines.append("   - open_app TEXT  (app name, folder, or https:// URL; open_url URL is also accepted)")
     lines.extend([
-        "   - annotate shape X Y TO_X TO_Y TEXT  (use -1 -1 for TO_X TO_Y on a single circle)",
+        "   - annotate shape X Y TO_X TO_Y TEXT  (draws a visible on-screen overlay; use annotate circle X Y -1 -1 TEXT when asked to draw a circle, highlight, or mark on screen instead of drag)",
         "   - ask TEXT",
         "   - done TEXT",
         "   Rules:",
@@ -302,7 +300,7 @@ def _build_direct_compact_system_prompt(ctx: PlanContext) -> str:
         lines.append("   - Prefer open_app for apps/folders/https:// URLs instead of hunting desktop icons; use ctrl+l in a browser for web search.")
     lines.extend([
         "   - Press ctrl+a before replacing existing text in a focused field; skip typing if it already matches.",
-        "   - Use wait 1000 once if a page, tab, or video player just opened and looks blank or still loading.",
+        "   - Use wait 1000 at most once if a page, tab, or video player just opened and looks blank or still loading; once the requested page, app, or video is visible or playing, emit done immediately.",
         "   - Emit done <answer> directly to answer a visual question without changing the desktop.",
         "   - Aim at the center of the visible target. Omit labels when uncertain.",
         "",
@@ -620,8 +618,6 @@ def _decode_inclusive(raw: str, ctx: PlanContext, *, tool_reply: bool = False) -
         data = {"action": data}
     if not isinstance(data.get("action"), dict):
         raise NormalizedEnvelopeError("missing_action")
-    if ctx.flash is not None:
-        return flash.decode(data, ctx)
     if set(data) - {"thought", "message", "action"}:
         raise NormalizedEnvelopeError("extra_fields")
     try:
@@ -728,8 +724,7 @@ class OpenAICompatProvider(Provider):
         timeout: float = 120.0, compact: bool = False, training_prompt: bool = False,
         compact_thought: bool = False, kv_mode: str = "single", max_prefix_turns: int = 8,
         reuse_connections: bool = False, temperature: float | None = None, max_tokens: int | None = None,
-        tool_calling: bool = False, json_format: str = "pixel", hd_points: bool = False,
-        flash_thinking: str = "auto",
+        tool_calling: bool = False, json_format: str = "pixel",
     ) -> None:
         super().__init__()
         self.model = model
@@ -743,18 +738,21 @@ class OpenAICompatProvider(Provider):
         self.max_prefix_turns = max(2, int(max_prefix_turns))
         self.tool_calling = bool(tool_calling) and not (self.compact or self.training_prompt)
         self._tools_supported = self.tool_calling
-        self.hd_points = hd_points
-        if json_format not in {"pixel", "norm1000", "normalized", "flash", "compact"}:
+        if json_format not in {"pixel", "norm1000", "normalized", "compact"}:
             raise ProviderError("Unknown JSON coordinate format.")
-        self._flash = json_format == "flash" and not (self.tool_calling or self.compact or self.training_prompt)
         self._direct_compact = json_format == "compact" and not (self.tool_calling or self.compact or self.training_prompt)
-        self.flash_thinking = flash_thinking
-        if self._flash and (self.model != "deepseek-flash" or not flash_endpoint(self.base_url)
-                            or flash_thinking not in {"auto", "off", "low"}):
-            raise ProviderError("Choose the official deepseek-flash endpoint and a supported thinking mode.")
         self._normalized_json = json_format == "norm1000" and not (self.tool_calling or self.compact or self.training_prompt)
         self._inclusive_json = json_format == "normalized" and not (self.tool_calling or self.compact or self.training_prompt)
-        self._official_flash = (self.model == "deepseek-flash" and urlsplit(self.base_url).hostname == "api.deepseek.com")
+        parsed_base = urlsplit(self.base_url)
+        self._official_flash = (
+            self.model == "deepseek-flash"
+            and parsed_base.scheme == "https"
+            and parsed_base.hostname == "api.deepseek.com"
+            and parsed_base.port is None
+            and parsed_base.path.rstrip("/") in {"", "/v1"}
+            and not parsed_base.query
+            and not parsed_base.fragment
+        )
         self.temperature = None if temperature is None else float(temperature)
         if max_tokens is not None and max_tokens < 1:
             raise ValueError("max_tokens must be positive")
@@ -865,7 +863,9 @@ class OpenAICompatProvider(Provider):
         """Prune stale frames only after a task ends so mid-task KV cache stays untouched."""
         if not self._compact_messages:
             return
-        if status == "error":
+        if status != "done":
+            # Roll back failed or interrupted tasks so unexecuted/aborted proposals
+            # never leak into the next task and cause hallucinated completions.
             if 1 <= self._compact_task_start_len <= len(self._compact_messages):
                 self._compact_messages = self._compact_messages[: self._compact_task_start_len]
             else:
@@ -914,14 +914,13 @@ class OpenAICompatProvider(Provider):
         return marked
 
     def _images(self, ctx: PlanContext, *, tools: bool = False, include_prev: bool = True) -> list[dict[str, Any]]:
-        single_marker = ctx.metadata.get("requires_annotation") is True
         if self._direct_compact:
             width, quality, subsampling = 1920, 72, 2
         else:
             enhanced = tools or self._normalized_json or self._inclusive_json
             width, quality = (1440, 82) if enhanced else (MODEL_SCREEN_MAX_WIDTH, 72)
             subsampling = 0
-            if enhanced and ctx.mode == "real" and ((self.hd_points and single_marker) or self._needs_recovery_boost(ctx)):
+            if enhanced and ctx.mode == "real" and self._needs_recovery_boost(ctx):
                 width, quality = 1920, 85
         blocks = []
         if include_prev and ctx.prev_screen is not None:
@@ -1258,13 +1257,6 @@ class OpenAICompatProvider(Provider):
         return payload, base_msgs, committed_user_msg, mode_key
 
     def _payload(self, ctx: PlanContext, *, stream: bool = True, stream_options: bool = True) -> dict[str, Any]:
-        if self._flash:
-            return {
-                "model": self.model, "stream": stream,
-                **flash.payload(ctx, self.flash_thinking),
-                **({"stream_options": {"include_usage": True}} if stream and stream_options else {}),
-                **({"max_tokens": self.max_tokens} if self.max_tokens else {}),
-            }
         if self._direct_compact:
             return self._direct_compact_payload(ctx, stream=stream, stream_options=stream_options)[0]
         if self._inclusive_json:
@@ -1496,19 +1488,8 @@ class OpenAICompatProvider(Provider):
             nonlocal call, finish_reason, text_size, reasoning_size
             if event.get("error"):
                 raise ProviderError("The provider reported a desktop response error.")
-            if self._flash and ctx.flash and event.get("model"):
-                name = event["model"]
-                if (not isinstance(name, str) or len(name) > 80 or not name.lower().startswith("deepseek-")
-                        or "flash" not in name.lower() or "1017" in name
-                        or not all(c.isascii() and (c.isalnum() or c in "._-") for c in name)):
-                    raise ProviderError("The API reported an unexpected model for Flash desktop.")
-                ctx.flash.metrics["reported_model"] = name
             usage = event.get("usage")
             if isinstance(usage, dict):
-                if self._flash and ctx.flash:
-                    for key in ("prompt_cache_hit_tokens", "prompt_tokens", "completion_tokens"):
-                        if type(usage.get(key)) is int:
-                            ctx.flash.metrics[key] = usage[key]
                 self.last_usage = Usage(
                     input_tokens=_to_int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
                     output_tokens=_to_int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
@@ -1528,7 +1509,6 @@ class OpenAICompatProvider(Provider):
                 self._direct_compact
                 or self._inclusive_json
                 or self._normalized_json
-                or (self._flash and ctx.flash is not None)
             )
             if reason not in (None, "tool_calls", "stop") and not truncated:
                 raise ProviderError(f"Incomplete or rejected desktop response (finish_reason={reason!r}).")
@@ -1542,11 +1522,6 @@ class OpenAICompatProvider(Provider):
                 keep = reasoning_chunk[: MAX_ARGUMENT_CHARS - reasoning_size]
                 reasoning_parts.append(keep)
                 reasoning_size += len(keep)
-            if self._flash and ctx.flash and ctx.flash.request_start:
-                if content or message.get("reasoning_content"):
-                    ctx.flash.metrics.setdefault("first_token_ms", flash.elapsed(ctx.flash.request_start))
-                if content:
-                    ctx.flash.metrics.setdefault("first_content_ms", flash.elapsed(ctx.flash.request_start))
             if content is not None:
                 for part in content if isinstance(content, list) else [content]:
                     if isinstance(part, dict):
@@ -1580,14 +1555,12 @@ class OpenAICompatProvider(Provider):
             else:
                 if finish_reason is None:
                     raise ProviderError("Incomplete desktop response stream.")
-        if self._flash and finish_reason is None:
-            raise ProviderError("Incomplete Flash desktop response.")
         if finish_reason == "length":
             # Even syntactically complete prefixes are unsafe to execute.
             raise NormalizedEnvelopeError("truncated")
         text = "".join(text_parts).strip()
         if call is not None and text:
-            if not (self._official_flash and flash_endpoint(self.base_url)):
+            if not self._official_flash:
                 raise ProviderError("Unexpected text alongside a desktop tool call.")
             # A second serialized proposal is ambiguous. Reject it before any
             # input. Only the existing bounded fresh-observation retry applies.
@@ -1669,7 +1642,7 @@ class OpenAICompatProvider(Provider):
                             try:
                                 parsed_args = tool.finish()
                             except UnexpectedDesktopFields as exc:
-                                if not (self._official_flash and flash_endpoint(self.base_url)):
+                                if not self._official_flash:
                                     raise
                                 raise NormalizedEnvelopeError("extra_fields") from exc
                             call_id = tool.call_id or f"call_{ctx.step}"
@@ -1746,12 +1719,7 @@ class OpenAICompatProvider(Provider):
                 inclusive_state = (base_msgs, committed_user_msg, mode_key)
             else:
                 payload = self._payload(ctx, stream_options=self._without_stream_options != endpoint)
-            if self._flash and ctx.flash:
-                ctx.flash.request_start = time.perf_counter()
-                ctx.flash.metrics["before_request_ms"] = flash.elapsed(ctx.flash.started)
             while True:
-                if self._flash and ctx.flash:
-                    ctx.flash.metrics["requests"] = ctx.flash.metrics.get("requests", 0) + 1
                 async with session.post(url, allow_redirects=False, headers=self._headers(), json=payload) as resp:
                     if resp.status in (400, 422) and ("stream_options" in payload or "reasoning_effort" in payload):
                         body = await resp.text(errors="replace")
@@ -1764,10 +1732,8 @@ class OpenAICompatProvider(Provider):
                             del payload["reasoning_effort"]
                             continue
                     await raise_for_status(resp, "OpenAI-compatible")
-                    if self._normalized_json or self._inclusive_json or self._flash or self._direct_compact:
+                    if self._normalized_json or self._inclusive_json or self._direct_compact:
                         raw, _ = await self._read_desktop_response(resp, ctx, allow_tools=False)
-                        if self._flash and ctx.flash:
-                            ctx.flash.metrics["model_ms"] = flash.elapsed(ctx.flash.request_start)
                         received_content = bool(raw)
                         if self._direct_compact:
                             result = _decode_direct_compact(raw, ctx)
@@ -1794,8 +1760,6 @@ class OpenAICompatProvider(Provider):
                             self._json_context = mode_key
                             self._json_history_len = len(ctx.history)
                             self._json_last_corrections = tuple(ctx.corrections)
-                        if self._flash and ctx.flash:
-                            ctx.flash.metrics["proposal_ms"] = flash.elapsed(ctx.flash.started)
                         yield result
                     else:
                         received_content = False

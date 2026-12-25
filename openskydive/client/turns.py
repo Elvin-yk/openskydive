@@ -145,7 +145,7 @@ class GatewayTurns:
             await self.client.connect()
         # Voice provenance alone does not imply raw PCM. Never request native
         # audio from an A/step model when the input is text.
-        want_audio = has_audio or self.plan.voice == "native" or (self.plan.legacy_pcm and not transcript)
+        want_audio = has_audio or self.plan.voice == "native"
         options = dict(
             task=task,
             mode=self.plan.mode,
@@ -156,15 +156,7 @@ class GatewayTurns:
             audio=want_audio,
             metadata=metadata,
         )
-        try:
-            created = await self.client.create_session(**options)
-        except ProtocolError as exc:
-            # Only legacy screen-streaming clients requested an *optional*
-            # microphone on a keyboard turn. Submitted audio is mandatory.
-            if exc.code != UNSUPPORTED_CAPABILITY or has_audio or not (want_audio and self.plan.legacy_pcm):
-                raise
-            options["audio"] = False
-            created = await self.client.create_session(**options)
+        created = await self.client.create_session(**options)
         caps = dict(created.get("capabilities") or {})
         self.mode = created.get("mode") or self.plan.mode
         if self.mode != self.plan.mode or (options["audio"] and not caps.get("audio")):
@@ -175,8 +167,8 @@ class GatewayTurns:
             "route": created.get("route"),
             "capabilities": caps,
         }
-        # Additive adapter identity/readiness metadata (Qwen4, Holo4 and
-        # future adapters). Omit when the gateway does not provide it.
+        # Additive adapter identity/readiness metadata (Qwen4 and future adapters).
+        # Omit when the gateway does not provide it.
         if created.get("model") is not None:
             result["model"] = created["model"]
         if created.get("readiness") is not None:

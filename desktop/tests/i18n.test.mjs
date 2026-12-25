@@ -31,7 +31,7 @@ test("every language offered in Settings has a catalog", () => {
 
 test("every message is translated with the same values", () => {
   const used = usedMessages();
-  assert.ok(used.size > 800);
+  assert.ok(used.size > 500);
   for (const id of catalogs) {
     const catalog = JSON.parse(read(`locales/${id}.json`));
     assert.deepEqual([...used].filter(text => !catalog[text]), [], `${id} lacks messages`);

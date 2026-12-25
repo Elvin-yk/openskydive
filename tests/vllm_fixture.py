@@ -44,7 +44,6 @@ async def engine(*answers, model=MODEL, provider="vllm", respond=None):
     app.router.add_get("/v1/models", models)
     app.router.add_post("/v1/chat/completions", generate)
     async with TestServer(app) as server:
-        settings = Settings(provider=provider, base_url=str(server.make_url("/v1")),
-                            api_key="unused", l2_base_url="https://unused.invalid/v1")
+        settings = Settings(provider=provider, base_url=str(server.make_url("/v1")), api_key="unused")
         adapter, = build_default_registry(settings, sglang_format="holo" if provider == "sglang" else None).adapters
         yield adapter, calls

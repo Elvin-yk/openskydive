@@ -304,7 +304,7 @@ def test_local_controls_are_explicit_native_only_with_no_control_or_answer_shari
     with pytest.raises(ValueError):
         asyncio.run(run_case(APPEND, settings))
     for change in ({"vision_only": True}, {"share_controls": True}, {"windows_uia_actions": True},
-                   {"local_macros": True}, {"grounding_anchor": False}):
+                   {"grounding_anchor": False}):
         with pytest.raises(ValueError):
             asyncio.run(run_case(APPEND, replace(settings, **change), local_controls=True))
 
@@ -1272,13 +1272,13 @@ def test_local_shortcut_comparison_requires_explicit_private_control_trials(monk
                 cli.options(params)
         args, cases, _ = cli.options(["--isolated", "--local-controls", *native])
     settings = cli.connection(args, False)
-    assert cases == [APPEND] and settings.local_fast_commands and settings.local_macros
+    assert cases == [APPEND] and settings.local_fast_commands
     assert settings.windows_uia_actions and not settings.share_controls
     for kw in ({}, {"local_shortcuts": True}, {"local_shortcuts": True, "local_controls": True},
                {"private_desktop": 1, "local_controls": True}):
         with pytest.raises(ValueError):
             asyncio.run(run_case(APPEND, settings, **kw))
-    for key in ("local_fast_commands", "local_macros", "windows_uia_actions", "grounding_anchor", "focus_guard"):
+    for key in ("local_fast_commands", "windows_uia_actions", "grounding_anchor", "focus_guard"):
         with pytest.raises(ValueError):
             asyncio.run(run_case(APPEND, replace(settings, **{key: False}), local_controls=True,
                                  local_shortcuts=True, private_desktop=1))

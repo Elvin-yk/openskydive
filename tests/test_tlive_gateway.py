@@ -275,7 +275,7 @@ def test_run_gateway_skips_vllm_l2_banner_without_l2_adapter(monkeypatch, capsys
     monkeypatch.setattr(web, "AppRunner", FakeRunner)
     monkeypatch.setattr(web, "TCPSite", FakeSite)
     monkeypatch.setattr(asyncio, "Event", FakeEvent)
-    monkeypatch.setattr(cli, "load_settings", lambda: Settings(provider="mock", l2_base_url="http://127.0.0.1:9999/v1"))
+    monkeypatch.setattr(cli, "load_settings", lambda: Settings(provider="mock"))
     monkeypatch.setattr("openskydive.gateway.create_gateway_app", lambda *a, **kw: object())
 
     parser = cli.build_parser()

@@ -137,7 +137,7 @@ def connection(args, speech: bool) -> Settings:
         voice_input=args.asr_mode if speech else "off", stt_base_url=args.asr if speech else "",
         voice_lang=args.asr_language if speech else "",
         voice_auto_send=not args.hud, stt_api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", "") if speech and args.hud else "",
-        policy="balanced", local_fast_commands=args.local_shortcuts, local_macros=args.local_shortcuts,
+        policy="balanced", local_fast_commands=args.local_shortcuts,
         auto_overlay=False, vision_only=not (args.local_controls or args.browser_form_checks),
         grounding_anchor=True, windows_uia_actions=args.local_shortcuts, share_controls=False,
         memory_enabled=False, monitor="off", max_steps=6, record_trajectory=False,
@@ -187,7 +187,7 @@ async def evaluate(args, cases: list[Case], recordings: dict, *, checkpoint=None
                       vision_only=settings.vision_only, max_steps=settings.max_steps,
                       local_fast_commands=settings.local_fast_commands, local_controls=args.local_controls)
         if args.local_shortcuts:
-            report.update(local_macros=settings.local_macros, windows_uia_actions=settings.windows_uia_actions)
+            report.update(local_macros=settings.local_fast_commands, windows_uia_actions=settings.windows_uia_actions)
         if args.browser_form_checks:
             report["browser_form_checks"] = True
         if args.direct:

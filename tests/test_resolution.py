@@ -22,7 +22,6 @@ from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
 from openskydive.gateway import (
     LocalOmniAdapter,
-    LocalVllmRealtimeAdapter,
     SessionConfig,
     TurnRequest,
 )
@@ -204,43 +203,6 @@ def test_native_realtime_adapter_parses_4k_frame_in_encoded_frame():
         actions = [ev.data["action"] for ev in events if ev.kind == "action"]
         assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 501
         await sess.close()
-
-    asyncio.run(scenario())
-
-
-def test_local_realtime_adapter_4k_frame_prompt_and_norm1000():
-    async def scenario():
-        seen = []
-
-        async def fake_vllm(request: web.Request) -> web.StreamResponse:
-            body = await request.json()
-            seen.append(body)
-            resp = web.StreamResponse(status=200, headers={"Content-Type": "text/event-stream"})
-            await resp.prepare(request)
-            ev = {"choices": [{"delta": {"content": "click 640 360 Save button\n"}}]}
-            await resp.write(f"data: {json.dumps(ev)}\n\n".encode())
-            await resp.write(b"data: [DONE]\n\n")
-            await resp.write_eof()
-            return resp
-
-        app = web.Application()
-        app.router.add_post("/v1/chat/completions", fake_vllm)
-        async with TestServer(app) as server:
-            adapter = LocalVllmRealtimeAdapter(base_url=str(server.make_url("/v1")))
-            sess = await adapter.open(SessionConfig(session_id="s_lrt4k", mode="realtime", task="Click Save"))
-            frame = _frame_4k("s_lrt4k")
-            await sess.push_frame(frame)
-            req = TurnRequest(session_id="s_lrt4k", turn_id="t_lrt", obs_seq=1, step=1, frame=frame)
-            events = [ev async for ev in sess.infer(req)]
-            actions = [ev.data["action"] for ev in events if ev.kind == "action"]
-            assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 501
-            await sess.close()
-        text = "".join(
-            b.get("text", "")
-            for b in seen[0]["messages"][1]["content"]
-            if b.get("type") == "text"
-        )
-        assert "Screen size: 1280x720 pixels." in text
 
     asyncio.run(scenario())
 

@@ -59,12 +59,6 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
         "api_key_env": "",
         "label": "Local Holo 3.1 4B on vLLM (visual gateway)",
     },
-    "holo4": {
-        "model": "holo4-35b-a3b",
-        "base_url": "http://127.0.0.1:8000/v1",
-        "api_key_env": "",
-        "label": "Local Holo4-35B-A3B (OpenAI-compatible vLLM/SGLang/HF)",
-    },
     "qwen4": {
         "model": "qwen4-35b-a3b",
         "base_url": "http://127.0.0.1:8000/v1",
@@ -212,18 +206,6 @@ def _safe_bool(value: Any) -> bool:
     return bool(value)
 
 
-def flash_endpoint(url: str) -> bool:
-    return url.rstrip("/") in {
-        "https://api.deepseek.com", "https://api.deepseek.com/v1",
-        "https://api.deepseek.com/chat/completions", "https://api.deepseek.com/v1/chat/completions",
-    }
-
-
-def holo_pixel_limit(nf4: bool) -> int:
-    default = 2_097_152 if nf4 else 1_048_576
-    return max(65536, _safe_int(os.getenv("OPENSKYDIVE_HOLO_MAX_PIXELS") or default, default))
-
-
 def default_home() -> Path:
     env = os.environ.get("OPENSKYDIVE_HOME")
     home = Path(env).expanduser() if env else Path.home() / ".openskydive"
@@ -250,9 +232,7 @@ class Settings:
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
     openai_tool_calling: bool = True  # use native OpenAI function calling + norm1000 multi-turn context
     codex_fast: bool = False  # Explicit opt-in to priority service.
-    openai_json_format: str = "pixel"  # pixel, normalized, norm1000 schema or opt-in Flash desktop
-    flash_thinking: str = "auto"  # auto, off, low. Only for the direct Flash desktop format.
-    openai_hd_points: bool = False  # larger current frame only for single-target, normalized markers
+    openai_json_format: str = "pixel"  # pixel, normalized, compact, or norm1000 schema
     voice_lang: str = ""
     voice_input: str = "auto"  # Resolved independently from the policy by resolve_connection.
     stt_base_url: str = ""  # Dedicated file transcription or OpenSkydive streaming ASR URL.
@@ -272,7 +252,7 @@ class Settings:
     gateway_url: str = ""  # e.g. ws://127.0.0.1:8780/gateway/v1/ws (empty = legacy direct provider)
     gateway_token: str = ""
     gateway_profile: str = "auto"
-    # Client-side frame width request for gateway presets (Holo4):
+    # Client-side frame width request for gateway presets (Qwen4):
     # 0 keeps existing behavior (loopback step/continuous up to 1920, remote
     # 1280), 1280 selects 720p and 1920 selects 1080p. The negotiated gateway
     # max_frame_width still caps the transmitted frame.
@@ -282,20 +262,9 @@ class Settings:
     # Confidence routing (protocol v2: one scalar per response; calibrated per length).
     confidence_calibration_path: str = ""  # optional JSON LengthCalibrator table (off by default)
     confidence_target_per_step: float = 0.90  # L1->L2 target on equivalent per-step success
-    # Three-tier latency routing (L1 fast gate, L2 local action, L3 external) --
-    tier_mode: str = "auto"  # auto | L1 | L2 | L3
-    tier_latency_budget_ms: int = 500  # L2 first-token / end-to-end budget
-    l2_model: str = ""  # local L2 model name served by an OpenAI-compatible endpoint
-    l2_base_url: str = ""  # e.g. http://127.0.0.1:8000/v1 (empty = L2 unavailable)
-    l2_api_key: str = ""
-    l2_api_key_env: str = "OPENSKYDIVE_L2_API_KEY"
-    l2_format: str = "compact"  # "compact" DSL or "json" (training-aligned JSON omni-VLA)
-    l2_compact_thought: bool = False  # prepend a short `think:` line in compact mode (Light CoT)
-    l2_kv_mode: str = "single"  # "single" (system APC, respects vLLM mm limits) | "stateful" (multi-turn APC) | "auto"
     # L0 fast commands & precision grounding --------------------------------
     vision_only: bool = False  # pixels + user context, no launch API, label anchors or hidden desktop state
     local_fast_commands: bool = True  # L0 local proposals, including opt-in native controls
-    local_macros: bool = False  # opt-in L0 editor macros (launch, pinned insertion, confirmed short edits)
     grounding_anchor: bool = False  # opt-in local UIA/label anchor calibration
     share_controls: bool = False  # bounded foreground hints for the selected action model only
     windows_uia_actions: bool = False  # deprecated/disabled native UIA click dispatch
@@ -303,12 +272,7 @@ class Settings:
     grounder_model: str = ""  # e.g. qwen3-vl:2b-instruct
     grounder_api_key: str = ""
     grounder_api_key_env: str = "OPENSKYDIVE_GROUNDER_API_KEY"
-    grounder_zoom_crop: bool = True  # crop around coarse L2 coordinates before calling grounder
-    grounder_offload_embeddings: bool = False  # local Holo graph only
-    grounder_prefill_graph: bool = False  # optional Holo 0.8B language prefill
-    holo_precision: str = "auto"  # auto follows the existing NF4 environment flag
-    holo_load: str = "auto"  # background startup for NF4, on demand for BF16
-    holo_idle_minutes: int = 0  # 0 keeps the saved locator resident
+    grounder_zoom_crop: bool = True  # crop around coarse coordinates before calling grounder
     # Real-desktop L1 observation gate & anti-loop guard ----------------------
     ui_settle: bool = True  # wait for the screen to settle after an action before re-observing
     ui_settle_timeout_ms: int = 400  # cap settle wait; use last frame when it expires
@@ -338,9 +302,6 @@ class Settings:
         self.focus_guard_windows = str(self.focus_guard_windows or "").strip()
         self.openai_tool_calling = _safe_bool(self.openai_tool_calling)
         self.openai_json_format = str(self.openai_json_format or "").strip()
-        if self.flash_thinking not in ("auto", "off", "low"):
-            self.flash_thinking = "auto"
-        self.openai_hd_points = self.openai_hd_points is True
         self.voice_lang = str(self.voice_lang or "").strip()
         # Keep invalid saved values visible. Resolving them must fail closed.
         self.voice_input = str(self.voice_input or "").strip()
@@ -373,32 +334,11 @@ class Settings:
         if not math.isfinite(target) or not 0.0 <= target <= 1.0:
             target = 0.90
         self.confidence_target_per_step = target
-        if not isinstance(self.tier_mode, str) or self.tier_mode not in {"auto", "L1", "L2", "L3"}:
-            self.tier_mode = "auto"
-        self.tier_latency_budget_ms = max(50, min(60000, _safe_int(self.tier_latency_budget_ms or 500, 500)))
-        for attr in ("l2_model", "l2_base_url", "l2_api_key", "l2_api_key_env"):
-            val = getattr(self, attr)
-            setattr(self, attr, val.strip() if isinstance(val, str) else ("" if val is None else str(val).strip()))
-        if not self.l2_base_url:
-            self.l2_base_url = ""
-        if not isinstance(self.l2_format, str) or self.l2_format not in {"compact", "json"}:
-            self.l2_format = "compact"
-        self.l2_compact_thought = _safe_bool(self.l2_compact_thought)
-        if not isinstance(self.l2_kv_mode, str) or self.l2_kv_mode not in {"auto", "stateful", "single"}:
-            self.l2_kv_mode = "auto"
         self.vision_only = _safe_bool(self.vision_only)
         self.local_fast_commands = _safe_bool(self.local_fast_commands)
-        self.local_macros = _safe_bool(self.local_macros)
         self.grounding_anchor = _safe_bool(self.grounding_anchor)
         self.windows_uia_actions = self.windows_uia_actions is True
         self.grounder_zoom_crop = _safe_bool(self.grounder_zoom_crop)
-        self.grounder_offload_embeddings = _safe_bool(self.grounder_offload_embeddings)
-        self.grounder_prefill_graph = _safe_bool(self.grounder_prefill_graph)
-        if self.holo_precision not in ("auto", "nf4", "bf16"):
-            self.holo_precision = "auto"
-        if self.holo_load not in ("auto", "startup", "on_demand", "manual"):
-            self.holo_load = "auto"
-        self.holo_idle_minutes = max(0, min(1440, _safe_int(self.holo_idle_minutes, 0)))
         for attr in ("grounder_base_url", "grounder_model", "grounder_api_key", "grounder_api_key_env"):
             val = getattr(self, attr)
             setattr(self, attr, val.strip() if isinstance(val, str) else ("" if val is None else str(val).strip()))
@@ -423,10 +363,7 @@ class Settings:
         else:
             if self.provider == "mock":
                 return ""
-            tiers = () if self.direct_codex or self.tier_mode == "L3" or not self.l2_base_url else (
-                self.tier_mode, self.l2_base_url.rstrip("/"), self.l2_model,
-            )
-            route = ("direct", self.provider, self.effective_base_url, self.effective_model, *tiers)
+            route = ("direct", self.provider, self.effective_base_url, self.effective_model)
         return hashlib.sha256(json.dumps(route).encode()).hexdigest()
 
     def _bind_control_consent(self) -> None:
@@ -462,12 +399,6 @@ class Settings:
         return self.safety_guards_enabled and self.loop_guard
 
     @property
-    def holo_nf4(self) -> bool:
-        if self.holo_precision == "auto":
-            return os.getenv("OPENSKYDIVE_HOLO_4BIT") == "1"
-        return self.holo_precision == "nf4"
-
-    @property
     def controls_shared(self) -> bool:
         """Check again at the observation boundary, including one-run overrides."""
         return bool(self.share_controls is True and not self.vision_only and self._control_destination
@@ -481,19 +412,6 @@ class Settings:
     @property
     def direct_codex(self) -> bool:
         return self.provider == "codex" and not self.gateway_url
-
-    @property
-    def flash_desktop(self) -> bool:
-        return (not self.gateway_url and self.provider in {"openai", "deepseek"}
-                and not self.openai_tool_calling and self.openai_json_format == "flash")
-
-    def check_flash_route(self) -> None:
-        if not self.flash_desktop:
-            return
-        if self.effective_model != "deepseek-flash" or not flash_endpoint(self.effective_base_url):
-            raise ValueError("Flash desktop requires deepseek-flash at the official HTTPS endpoint.")
-        if self.tier_mode == "L1" or (self.tier_mode != "L3" and self.l2_base_url):
-            raise ValueError("Choose only the direct vision API for Flash desktop.")
 
     @property
     def effective_model(self) -> str:
@@ -519,23 +437,6 @@ class Settings:
             return self.api_key.strip()
         env_name = self.effective_api_key_env
         return os.environ.get(env_name, "").strip() if env_name else ""
-
-    @property
-    def effective_l2_api_key(self) -> str:
-        if self.l2_api_key.strip():
-            return self.l2_api_key.strip()
-        env_name = self.l2_api_key_env.strip()
-        return os.environ.get(env_name, "").strip() if env_name else ""
-
-    @property
-    def skip_duplicate_l2(self) -> bool:
-        """Avoid retrying a keyless copy of the selected authenticated API."""
-        return bool(
-            self.tier_mode == "auto" and self.provider in {"openai", "deepseek"}
-            and self.l2_base_url and self.l2_base_url.rstrip("/") == self.effective_base_url
-            and self.l2_model == self.effective_model
-            and not self.effective_l2_api_key and self.effective_api_key
-        )
 
     @property
     def effective_grounder_api_key(self) -> str:
@@ -571,13 +472,10 @@ class Settings:
         data["safety_guards_enabled"] = self.safety_guards_enabled
         data["share_controls"] = self.controls_shared
         data["api_key"] = ""
-        data["l2_api_key"] = ""
         data["grounder_api_key"] = ""
         data["gateway_token"] = ""
         data["stt_api_key"] = ""
         data["has_gateway_token"] = bool(self.gateway_token.strip())
-        data["has_l2_api_key"] = bool(self.effective_l2_api_key)
-        data["skip_duplicate_l2"] = self.skip_duplicate_l2
         data["has_grounder_api_key"] = bool(self.effective_grounder_api_key)
         data["has_stt_api_key"] = bool(self.stt_api_key.strip())
         data["effective_stt_base_url"] = self.effective_stt_base_url
@@ -614,13 +512,13 @@ class Settings:
         old_provider, old_url = self.provider, self.effective_base_url
         # A dormant independent STT credential stays bound to its own URL.
         old_gateway, old_stt = self.gateway_url, (self.stt_base_url or self.effective_base_url).rstrip("/")
-        old_aux = {name: getattr(self, name + "_base_url") for name in ("l2", "grounder")}
+        old_grounder = self.grounder_base_url
         supplied: set[str] = set()
         allowed = {f.name for f in fields(self)}
         for key, value in patch.items():
             if key not in allowed or value is None:
                 continue
-            if key in {"windows_uia_actions", "openai_hd_points", "codex_fast", "share_controls"}:
+            if key in {"windows_uia_actions", "codex_fast", "share_controls"}:
                 value = value is True
             current = getattr(self, key)
             if isinstance(current, bool):
@@ -641,7 +539,7 @@ class Settings:
             else:
                 value = str(value)
                 stripped = value.strip()
-                if key in {"api_key", "l2_api_key", "grounder_api_key", "gateway_token", "stt_api_key"} and stripped and set(stripped) <= {"*", "•"}:
+                if key in {"api_key", "grounder_api_key", "gateway_token", "stt_api_key"} and stripped and set(stripped) <= {"*", "•"}:
                     # Masked value echoed back from the UI: keep the existing secret.
                     continue
             supplied.add(key)
@@ -664,9 +562,8 @@ class Settings:
             clear_unless_supplied("gateway_token")
         if (self.stt_base_url or self.effective_base_url).rstrip("/") != old_stt:
             clear_unless_supplied("stt_api_key")
-        for name, old in old_aux.items():
-            if old and old.rstrip("/") != getattr(self, name + "_base_url").rstrip("/"):
-                clear_unless_supplied(name + "_api_key", name + "_api_key_env")
+        if old_grounder and old_grounder.rstrip("/") != self.grounder_base_url.rstrip("/"):
+            clear_unless_supplied("grounder_api_key", "grounder_api_key_env")
         self._bind_control_consent()
 
     def to_file_dict(self) -> dict[str, Any]:

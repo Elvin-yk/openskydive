@@ -192,13 +192,13 @@ def test_custom_http_credentials_do_not_enable_vendor_realtime():
 
 def test_scope_each_saved_secret_and_preserve_explicit_replacements(tmp_path):
     s = Settings(api_key="direct", gateway_token="gw", gateway_url="localhost:8780",
-                 l2_base_url="http://old", l2_api_key="two", grounder_base_url="http://old",
+                 grounder_base_url="http://old",
                  grounder_api_key="three", stt_api_key="transcribe")
     s.update({"gateway_url": "http://localhost:8780/gateway/v1/", "api_key": "•••"})
     assert s.gateway_token == "gw" and s.api_key == "direct"
-    s.update({"gateway_url": "localhost:8781", "l2_base_url": "http://new", "l2_api_key": "***",
+    s.update({"gateway_url": "localhost:8781",
               "grounder_base_url": "http://next", "stt_base_url": "http://stt"})
-    assert not any([s.gateway_token, s.l2_api_key, s.grounder_api_key, s.effective_stt_api_key])
+    assert not any([s.gateway_token, s.grounder_api_key, s.effective_stt_api_key])
     assert s.effective_api_key == "direct"
     s.update({"provider": "anthropic", "api_key": "new", "base_url": "http://server", "model": "new-model"})
     path = save_settings(s, tmp_path / "settings.json")

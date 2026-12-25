@@ -319,7 +319,6 @@ export function WelcomeApp() {
       model: ollama.models[0],
       output: "tools",
       apiKey: "",
-      tier: "L3",
       ...voicePatch,
     }, saved));
   };

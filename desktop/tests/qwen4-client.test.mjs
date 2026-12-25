@@ -4,7 +4,7 @@ import test from "node:test";
 import {
   CANONICAL_ACTIONS_V3, CONNECTION_PRESETS, QWEN4_ENGINE, QWEN4_FP8_MODEL, QWEN4_MODEL, QWEN4_PROFILE,
   LOCAL_GATEWAY, architectureFor, changeProfile, connectionDraft, connectionFields, draftVoice,
-  isHolo4Profile, isQwen4Profile, qwen4CapabilityReport, qwen4Crosslink, qwen4ProbeIdentity, qwen4ProbeNotice,
+  isQwen4Profile, qwen4CapabilityReport, qwen4Crosslink, qwen4ProbeIdentity, qwen4ProbeNotice,
   settingsPatch, voiceChoices, voiceInput, voiceRoute,
 } from "../src/shared/connection.ts";
 import {
@@ -59,9 +59,6 @@ test("Qwen4 is an explicit A-step gateway preset that composes existing fields",
   assert.deepEqual(preset, { name: "Qwen4 gateway", architecture: "A", profile: QWEN4_PROFILE });
   assert.equal(isQwen4Profile(QWEN4_PROFILE), true);
   assert.equal(isQwen4Profile("step"), false);
-  assert.equal(isQwen4Profile("holo4"), false);
-  assert.equal(isHolo4Profile("holo4"), true);
-  assert.ok(CONNECTION_PRESETS.find(item => item.profile === "holo4"));
   assert.equal(architectureFor(QWEN4_PROFILE), "A");
   assert.equal(QWEN4_MODEL, "Qwen/Qwen4-35B-A3B");
   assert.equal(QWEN4_FP8_MODEL, "Qwen/Qwen4-35B-A3B-FP8");

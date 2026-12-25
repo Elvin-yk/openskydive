@@ -630,7 +630,6 @@ def test_casual_voice_instructions_reach_model_without_pre_model_rejection(phras
         settings = Settings(
             provider="mock",
             local_fast_commands=False,
-            local_macros=False,
             step_delay_ms=0,
             ui_settle=False,
             gateway_profile="step",
@@ -710,7 +709,6 @@ def test_uia_partial_snapshot_click_passes_through():
         settings = Settings(
             provider="mock",
             local_fast_commands=False,
-            local_macros=False,
             grounding_anchor=False,
             monitor="off",
             step_delay_ms=0,
@@ -773,7 +771,6 @@ def test_blinking_patch_under_pointer_passes_through():
         settings = Settings(
             provider="mock",
             local_fast_commands=False,
-            local_macros=False,
             grounding_anchor=False,
             monitor="off",
             step_delay_ms=0,
@@ -849,7 +846,6 @@ def test_type_followed_by_enter_not_blocked_by_scope():
         settings = Settings(
             provider="mock",
             local_fast_commands=False,
-            local_macros=False,
             grounding_anchor=False,
             monitor="off",
             step_delay_ms=0,
@@ -901,14 +897,12 @@ def test_server_frame_loop_skips_capture_with_zero_subscribers(tmp_path):
     asyncio.run(scenario())
 
 
-def test_create_provider_returns_direct_openai_without_tiered_wrapper():
+def test_create_provider_returns_direct_openai():
     from openskydive.providers.factory import create_provider
     from openskydive.providers.openai_compat import OpenAICompatProvider
-    from openskydive.tiers import TieredProvider
 
     p = create_provider(Settings(provider="openai", base_url="http://127.0.0.1:1/v1", model="m", api_key="k"))
     assert isinstance(p, OpenAICompatProvider)
-    assert not isinstance(p, TieredProvider)
 
 
 def test_format_retry_resets_after_successful_step():

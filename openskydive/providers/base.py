@@ -8,7 +8,7 @@ from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from io import BytesIO
-from typing import TYPE_CHECKING, Any, AsyncIterator
+from typing import Any, AsyncIterator
 
 from PIL import Image
 
@@ -22,9 +22,6 @@ from ..actions import (
 from ..control_hints import control_context
 from ..json_stream import JsonObjectStream
 from ..safety import GUIDE_BLOCKED_INPUTS
-
-if TYPE_CHECKING:
-    from .flash import FlashTurn
 
 # Usage can arrive in a final event after the model has emitted a terminal action.
 USAGE_DRAIN_TIMEOUT_S = 0.25
@@ -60,7 +57,7 @@ class NormalizedEnvelopeError(ProviderError):
         for reason in ("batch", "non_object", "duplicate_field", "syntax", "missing_action", "extra_fields", "invalid_step", "premature_done")
     }
     diagnostics["mixed_tool_output"] = "Ambiguous desktop tool response. Return only one desktop call."
-    diagnostics["truncated"] = "Flash desktop response reached its generation limit."
+    diagnostics["truncated"] = "Model response reached its generation limit."
 
     def __init__(self, reason: str) -> None:
         super().__init__(self.diagnostics[reason])
@@ -139,7 +136,6 @@ class PlanContext:
     response_frame_size: tuple[int, int] | None = None
     coordinate_source: str = ""
     request_frame_size: tuple[int, int] | None = None
-    flash: FlashTurn | None = field(default=None, repr=False)
     accept_norm1000: bool = False
     response_is_norm1000: bool = False
 

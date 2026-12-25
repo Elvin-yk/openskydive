@@ -80,10 +80,23 @@ def test_sensitive_app_escalates():
     p = SafetyPolicy("balanced")
     v = p.assess(Action(type="click", x=1, y=1, label="Button"), active_window="1Password")
     assert v.decision == "confirm" and v.category == "sensitive_app"
+    assert p.assess(Action(type="click", x=1, y=1, label="Button"), active_window="密码管理器 - Chrome").decision == "confirm"
+    # Video/article titles mentioning "摩斯密码" must not trigger password-manager confirmation.
+    assert p.assess(Action(type="click", x=1, y=1, label="Button"), active_window="蜂群AI私发摩斯密码求救 - YouTube - Google Chrome").decision == "allow"
     assert p.assess(Action(type="click", x=1, y=1, label="Button"), active_window="Notepad").decision == "allow"
     assert p.assess(Action(type="move", x=1, y=1), active_window="Terminal").decision == "allow"
     perm = SafetyPolicy("permissive")
     assert perm.assess(Action(type="click", x=1, y=1, label="Button"), active_window="1Password").decision == "allow"
+
+
+def test_open_app_allows_standard_https_urls_in_balanced():
+    p = SafetyPolicy("balanced")
+    assert p.assess(Action(type="open_app", text="https://www.youtube.com")).decision == "allow"
+    assert p.assess(Action(type="open_app", text="https://www.google.com")).decision == "allow"
+    # Risky executable URLs and local paths still require confirmation.
+    assert p.assess(Action(type="open_app", text="https://example.com/setup.exe")).decision == "confirm"
+    assert p.assess(Action(type="open_app", text="C:\\Windows\\System32\\cmd.exe")).decision == "confirm"
+    assert SafetyPolicy("strict").assess(Action(type="open_app", text="https://www.youtube.com")).decision == "confirm"
 
 
 class FakeMonitor:

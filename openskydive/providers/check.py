@@ -59,8 +59,8 @@ async def try_model(settings: Settings, *, timeout: float = 60.0) -> dict[str, A
     started = time.perf_counter()
     result: dict[str, Any] = {"model": settings.effective_model}
     try:
-        # Check the selected service itself, never a tier that could answer in its place.
-        provider = create_provider(replace(settings, gateway_url="", tier_mode="L3", l2_base_url=""))
+        # Check the selected service directly.
+        provider = create_provider(replace(settings, gateway_url=""))
         plan = await asyncio.wait_for(
             provider.plan(PlanContext(task=TASK, step=1, screen=screen, screen_size=screen.size,
                                       metadata={"connection_check": True})), timeout)

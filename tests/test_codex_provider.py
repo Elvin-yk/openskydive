@@ -111,7 +111,7 @@ async def _collect(provider, ctx):
 
 def test_codex_private_stdio_uses_images_in_memory_and_sends_only_final_answer(monkeypatch, cli):
     monkeypatch.setenv("OPENAI_API_KEY", "other-provider-secret")
-    provider = create_provider(Settings(provider="codex", model="vision-model", l2_base_url="http://unused.invalid"))
+    provider = create_provider(Settings(provider="codex", model="vision-model"))
     assert isinstance(provider, codex.CodexProvider)
 
     async def run():

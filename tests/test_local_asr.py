@@ -244,7 +244,7 @@ def test_existing_listener_is_never_replaced_redirected_or_stopped(monkeypatch, 
 def test_inactive_or_changed_route_and_explicit_key_reset(workers):
     async def run():
         cfg = Settings(**route(), stt_api_key="manual", gateway_url="http://127.0.0.1:17880",
-                       gateway_profile="native-realtime")
+                       gateway_profile="continuous")
         async with client(cfg) as http:
             for value in ({"gateway_profile": "step"}, {"voice_input": "off", "clear_stt_api_key": True},
                           {"voice_input": "gateway"}, {"voice_input": "whisper"}, {"voice_input": "auto"},

@@ -81,14 +81,14 @@ class GatewayClient:
     ) -> GatewayClient:
         """The gateway must advertise the larger budget before any wide image is sent.
 
-        ``max_width`` is an explicit client preference (e.g. Qwen4/Holo4 720p=1280
+        ``max_width`` is an explicit client preference (e.g. Qwen4 720p=1280
         or 1080p=1920). It never bypasses the session's advertised
         ``max_frame_width``: ``send_frame`` still takes the minimum.
         """
         client = cls(gateway_url, token=token, supported_action_types=supported_action_types)
         if max_width is not None and max_width > 0:
             client.max_width = int(max_width)
-        elif profile in {"step", "continuous", "holo4", "qwen4"} and client.loopback:
+        elif profile in {"step", "continuous", "qwen4"} and client.loopback:
             client.max_width = 1920
         return client
 

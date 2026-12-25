@@ -271,11 +271,13 @@ if IS_WIN:
         "[": 0xDB,
         "bracketright": 0xDD,
         "]": 0xDD,
+        "media_play_pause": 0xB3,
+        "playpause": 0xB3,
     }
     for _i in range(1, 13):
         _VK[f"f{_i}"] = 0x6F + _i
 
-    _EXTENDED_VKS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D}
+    _EXTENDED_VKS = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0xB3}
 
     def _mouse_input(flags: int, data: int = 0) -> "INPUT":
         inp = INPUT(type=0)
@@ -1152,6 +1154,35 @@ class RealRuntime(Runtime):
         # Read the caption and owner from the same HWND even during a focus change.
         hwnd, pid = self._foreground_identity()
         return self._window_title_win(hwnd), str(pid) == shell_pid if pid else None
+
+    def restore_window_focus(self, hwnd: int) -> bool:
+        """Hand focus back to *hwnd* only if OpenSkydive's own HUD currently owns foreground."""
+        if not IS_WIN or not isinstance(hwnd, int) or hwnd <= 0:
+            return False
+        _, owned = self.capture_foreground()
+        if owned is not True:
+            return False
+        try:
+            fg = _user32.GetForegroundWindow()
+            if fg == hwnd or not _user32.IsWindowVisible(hwnd):
+                return fg == hwnd
+            cur_tid = int(_kernel32.GetCurrentThreadId())
+            fg_tid = int(_user32.GetWindowThreadProcessId(fg, None)) if fg else 0
+            tgt_tid = int(_user32.GetWindowThreadProcessId(hwnd, None))
+            attached_fg = bool(fg_tid and fg_tid != cur_tid and _user32.AttachThreadInput(cur_tid, fg_tid, True))
+            attached_tgt = bool(tgt_tid and tgt_tid != cur_tid and _user32.AttachThreadInput(cur_tid, tgt_tid, True))
+            try:
+                _user32.BringWindowToTop(hwnd)
+                _user32.SetForegroundWindow(hwnd)
+            finally:
+                if attached_tgt:
+                    _user32.AttachThreadInput(cur_tid, tgt_tid, False)
+                if attached_fg:
+                    _user32.AttachThreadInput(cur_tid, fg_tid, False)
+            time.sleep(0.03)
+            return int(_user32.GetForegroundWindow() or 0) == hwnd
+        except Exception:  # noqa: BLE001
+            return False
 
     def foreground_window_title(self) -> str:
         if IS_WIN:
