@@ -6,9 +6,11 @@ import asyncio
 import base64
 from io import BytesIO
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
@@ -1027,3 +1029,180 @@ def test_observe_controls_non_flash_bounds_observe_and_model_hints_when_sharing(
         assert "control_hints" not in ctx.metadata
 
     asyncio.run(scenario())
+
+
+# ----------------------------------------------------------------- Compact UI round-trip, warm frame, speech wakeup, L0 & VAD
+def test_server_accepts_compact_output_format_and_dsml_strip(tmp_path):
+    from openskydive.providers.openai_compat import _decode_direct_compact
+    from openskydive.server import create_app
+
+    async def scenario():
+        app = create_app(
+            Settings(provider="deepseek", model="deepseek-flash", api_key="k", policy="balanced"),
+            runtime=VirtualRuntime(),
+            store=Store(str(tmp_path / "srv.db")),
+            persist_settings=False,
+        )
+        async with TestServer(app) as srv:
+            async with aiohttp.ClientSession() as http:
+                async with http.put(
+                    srv.make_url("/api/settings"),
+                    json={"openai_tool_calling": False, "openai_json_format": "compact"},
+                ) as resp:
+                    assert resp.status == 200
+                    body = await resp.json()
+                    assert body["openai_json_format"] == "compact"
+
+    asyncio.run(scenario())
+
+    img = Image.new("RGB", (1920, 1080))
+    ctx = PlanContext("Fast forward", 1, img, (1920, 1080))
+    with pytest.raises(NormalizedEnvelopeError) as exc:
+        _decode_direct_compact('<｜DSML｜ calls>\n<｜DSML｜ invoke name="move">\n</｜DSML｜ calls>', ctx)
+    assert exc.value.reason in {"syntax", "invalid_step"}
+
+
+def test_agent_warm_frame_reuse_expiry_mismatch_and_speech_wakeup():
+    async def scenario():
+        rt = VirtualRuntime()
+        rt.mode = "real"
+        sz = rt.size
+        warm_img = Image.new("RGB", sz, (11, 22, 33))
+        fresh_img = Image.new("RGB", sz, (44, 55, 66))
+        captures = 0
+
+        async def fake_capture():
+            nonlocal captures
+            captures += 1
+            return warm_img if captures == 1 else fresh_img
+
+        rt.capture = fake_capture
+        eng, _ = _engine(runtime=rt)
+        eng.settings_in_front = lambda: False
+        eng._foreground_id = lambda: 101
+        eng._display_layout = lambda: (0, 0, *sz)
+
+        # Fresh warm frame is consumed on step 0 without extra capture.
+        eng.prewarm_observation()
+        await asyncio.sleep(0.02)
+        assert captures == 1
+        session = SessionInfo(id="s-warm", task="Test", started_at=0.0, step=0)
+        turn = await eng._observe_turn(session)
+        assert turn is not None and turn.context.screen is warm_img and captures == 1
+
+        # Mismatched window discards warm frame and captures fresh.
+        eng.prewarm_observation()
+        await asyncio.sleep(0.02)
+        assert captures == 2
+        eng._foreground_id = lambda: 202
+        turn2 = await eng._observe_turn(SessionInfo(id="s-warm2", task="Test", started_at=0.0, step=0))
+        assert turn2 is not None and turn2.context.screen is fresh_img and captures == 3
+
+        # Step 1+ never reuses warm frame.
+        eng._warm_frame = warm_img
+        eng._warm_frame_at = time.monotonic()
+        eng._warm_frame_window_id = 202
+        eng._warm_frame_layout = (0, 0, *sz)
+        turn3 = await eng._observe_turn(SessionInfo(id="s-warm3", task="Test", started_at=0.0, step=1))
+        assert turn3 is not None and turn3.context.screen is fresh_img and eng._warm_frame is None
+
+        # Speech waiting cleared interrupts wait immediately (both with and without active turn).
+        eng._turn = None
+        eng._speech_waiting.clear()
+        assert eng._interrupted(session) is True
+        eng._turn = turn3
+        assert eng._interrupted(session) is True
+        eng._speech_waiting.set()
+        assert eng._interrupted(session) is False
+
+    asyncio.run(scenario())
+
+
+def test_local_commands_media_and_site_aliases():
+    from openskydive.local_commands import LocalCommandRouter
+
+    router = LocalCommandRouter()
+    for phrase, expected_key in (
+        ("暂停视频", "space"),
+        ("快进", "right"),
+        ("快进快进", "right"),
+        ("全屏", "f"),
+        ("退出全屏", "escape"),
+        ("pause video", "space"),
+    ):
+        plans = router.match(phrase, runtime_mode="real")
+        assert plans is not None and plans[0].action.type == "key" and plans[0].action.keys == expected_key, phrase
+
+    for phrase, expected_url in (
+        ("打开哔哩哔哩", "https://www.bilibili.com"),
+        ("打开B站", "https://www.bilibili.com"),
+        ("open github", "https://github.com"),
+    ):
+        plans = router.match(phrase, runtime_mode="real")
+        assert plans is not None and plans[0].action.type == "open_app" and plans[0].action.text == expected_url, phrase
+
+
+def test_sensevoice_fast_l0_endpoint_vs_general_command():
+    import struct
+    from openskydive.gateway.streaming_asr import SenseVoiceVadSession
+
+    class FakeRec:
+        def __init__(self, texts):
+            self._texts = list(texts)
+            self._idx = 0
+
+        def create_stream(self):
+            return SimpleNamespace(accept_waveform=lambda *_: None, result=SimpleNamespace(text=""))
+
+        def decode_stream(self, stream):
+            stream.result.text = self._texts[min(self._idx, len(self._texts) - 1)]
+            self._idx += 1
+
+    class FakeVad:
+        def __init__(self, flags):
+            self._flags = list(flags)
+            self._pos = 0
+
+        def accept_waveform(self, _):
+            pass
+
+        def is_speech_detected(self):
+            val = self._flags[min(self._pos, len(self._flags) - 1)]
+            self._pos += 1
+            return val
+
+        def empty(self):
+            return True
+
+        def pop(self):
+            pass
+
+        def reset(self):
+            pass
+
+    frame = struct.pack("<" + "h" * 512, *([1000] * 512))
+    quiet = bytes(512 * 2)
+
+    # Fast L0 phrase ("暂停视频") finalizes early after ~160ms silence (5..6 x 32ms frames).
+    fast = SenseVoiceVadSession(
+        FakeRec(["暂停视频", "暂停视频"]),
+        FakeVad([True] * 12 + [False] * 6),
+        idle_silence_ms=500,
+        partial_interval_ms=0,
+        min_partial_speech_ms=0,
+        semantic_endpoint=True,
+    )
+    events = fast.feed_pcm16(frame * 12 + quiet * 6)
+    assert [e["reason"] for e in events if e["type"] == "final"] == ["fast_l0"]
+
+    # General command ("打开记事本。") still refuses early finalization at ~160ms silence.
+    general = SenseVoiceVadSession(
+        FakeRec(["打开记事本。", "打开记事本。"]),
+        FakeVad([True] * 12 + [False] * 6),
+        idle_silence_ms=500,
+        partial_interval_ms=0,
+        min_partial_speech_ms=0,
+        semantic_endpoint=True,
+    )
+    events_gen = general.feed_pcm16(frame * 12 + quiet * 6)
+    assert not any(e["type"] == "final" for e in events_gen)

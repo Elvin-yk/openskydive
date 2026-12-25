@@ -592,8 +592,8 @@ class _FakeVAD:
 def test_sensevoice_partial_and_semantic_endpoint_defaults():
     # Defaults are tuned for faster voice->action turnaround.
     sess_default = SenseVoiceVadSession(_FakeSenseRecognizer(["x"]), _FakeVAD([True]))
-    assert sess_default._idle_silence_s == 0.45
-    assert sess_default._active_silence_s == 0.33
+    assert sess_default._idle_silence_s == 0.32
+    assert sess_default._active_silence_s == 0.26
 
     rec = _FakeSenseRecognizer(["打开记事本", "打开记事本。"])
     vad = _FakeVAD([True] * 10 + [False] * 16)

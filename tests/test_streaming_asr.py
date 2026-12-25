@@ -42,7 +42,7 @@ def test_sensevoice_formatting_is_an_explicit_process_option(monkeypatch, tmp_pa
     assert ("no-itn" in stt.backend_name) == (not expected)
     load.assert_not_called()
     engine = stt._ensure_sensevoice_engine()
-    assert (engine.idle_silence_ms, engine.active_silence_ms) == (1000, 330)
+    assert (engine.idle_silence_ms, engine.active_silence_ms) == (1000, 260)
     assert engine.preload()
     assert load.call_args.kwargs["use_itn"] is expected
 

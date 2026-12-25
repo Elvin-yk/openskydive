@@ -192,14 +192,39 @@ test("a delayed voice answer cannot fill the next question in the same session",
 test("partial and final speech distinguish a button from a stop request", () => {
   for (const text of ["点击取消", "点击取消按钮。", "选择暂停", "打开停车场", "搜索暂停键", "输入取消",
                       "Click Stop", "click the Cancel button", "Press pause", "type stop", "点击“停止”", "点取消",
-                      "按暂停", "输入“别动”", "type “hello, stop now”", "Click on the Stop"]) {
+                      "按暂停", "输入“别动”", "type “hello, stop now”", "Click on the Stop",
+                      "暂停视频", "暂停一下视频", "暂停播放", "把视频暂停", "停止播放", "暂停音乐",
+                      "pause video", "pause the video", "pause music", "stop playback"]) {
     assert.equal(isVoiceStopCommand(text), false, text);
   }
   for (const text of ["停止", "暂停一下！", "停停停。", "快停下", "别点取消", "不要动", "点击取消，停下！",
+                      "暂停视频，停下！",
                       "Stop", "please stop", "Cancel", "abort", "freeze", "click here, stop now", "点击保存然后停",
                       "click Save stop", "click the button then stop", "Please stop what you are doing", "点击保存快停"]) {
     assert.equal(isVoiceStopCommand(text), true, text);
   }
+  // Compact fast-action output format survives draft creation and settings save round-trip.
+  const compactSaved = {
+    provider: "deepseek",
+    model: "deepseek-flash",
+    base_url: "https://api.deepseek.com/v1",
+    effective_base_url: "https://api.deepseek.com/v1",
+    effective_model: "deepseek-flash",
+    has_api_key: true,
+    openai_tool_calling: false,
+    openai_json_format: "compact",
+    openai_hd_points: true,
+    voice_input: "off",
+    policy: "balanced",
+    gateway_url: "",
+    gateway_profile: "auto",
+  };
+  const compactDraft = connectionDraft(compactSaved);
+  assert.equal(compactDraft.output, "compact");
+  const compactPatch = settingsPatch(compactDraft, compactSaved);
+  assert.equal(compactPatch.openai_json_format, "compact");
+  assert.equal(compactPatch.openai_tool_calling, false);
+  assert.equal(compactPatch.openai_hd_points, false);
   for (const text of ["上。", "下下下", "右右右右！", "点击暂停", "打开浏览器", "打开Chrome", "点击Save", "搜索2048"]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), false);
   for (const text of ["", "嗯", "啊啊啊", "呃呃", "um", "不춰요.", "That是已经."]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), true);
   // Spoken draft auto-send policy preserves safety boundaries while removing sticky idle locks.

@@ -90,6 +90,8 @@
   "Collapse the OpenSkydive window, switch to the target window and try again.": "请收起 OpenSkydive 窗口，切到目标窗口后重试。",
   "Compatible {id} · May fall back to the main vision API": "兼容 {id} · 允许回退到主视觉 API",
   "Compatible · {profile}": "兼容 · {profile}",
+  "Compact fast-action · Screenshot pixels": "紧凑快动作 · 截图像素",
+  "One compact command per turn at 1920×1080 pixels. Lowest latency and best accuracy for DeepSeek Flash.": "每轮返回单条 1920×1080 像素紧凑指令，DeepSeek Flash 延迟最低、精度最高。",
   "Confidence": "置信度",
   "Confirm replacing all text in Notepad": "确认替换记事本全文",
   "Confirm the Notepad edit": "确认记事本局部编辑",

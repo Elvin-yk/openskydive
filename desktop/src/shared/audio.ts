@@ -11,14 +11,17 @@ import { t } from "./i18n.ts";
 // still interrupts immediately, including partway through an utterance.
 const CONTROL_REQUEST = /^(?:(?:请|帮我|麻烦|给我|先|再|然后|好)\s*)*(?:点击|点一下|单击|双击|点开|点|按下|按|选择|选中|标注|标记|找到|定位|打开|搜索|输入|键入)|^(?:(?:please|then|just)\s+)*(?:click|press|select|choose|mark|locate|open|search|type|enter|find)\b/i;
 const STOP_ZH = /停|别动|别点|暂停|取消|算了|不要动/;
+const STOP_ZH_MEDIA = /(?:视频|音乐|音频|歌曲|播[放客]?|电影|剧|动画|直播|游戏|声音|录音|计时器|下载|画面)/;
 const STOP_EN = /\b(?:stop|halt|cancel|abort|pause|freeze)\b/i;
+const STOP_EN_MEDIA = /\b(?:video|music|audio|song|playback|playing|movie|film|stream|game|sound|recording|timer|download)\b/i;
 
 export function isVoiceStopCommand(raw: string): boolean {
   const words = raw.replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』/g, "…");
   return words.split(/[，,。.！!？?、；;\n]+/).some(part => {
     const text = part.trim();
     if (!text) return false;
-    if (/(?:别动|别点|不要动|不要点|马上停|赶紧停|快停|停一下|停下来|算了|停{2,}|(?:不对|等等|然后|先)(?:停|取消))/.test(text)) return true;
+    if (/(?:别动|别点|不要动|不要点|马上停|赶紧停|快停|(?:^|[^暂])停一下|停下来|算了|停{2,}|(?:不对|等等|然后|先)(?:停|取消))/.test(text)) return true;
+    if (STOP_ZH_MEDIA.test(text) || STOP_EN_MEDIA.test(text)) return false;
     if (/^(?:(?:please|just|now|wait|no)\s+)*(?:stop|halt|cancel|abort|pause|freeze)\b/i.test(text)) return true;
     if (CONTROL_REQUEST.test(text)) {
       // A separate withdrawal can arrive without punctuation in the ASR partial.

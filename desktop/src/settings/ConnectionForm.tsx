@@ -235,12 +235,14 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
                 {t("Action output")}
                 <select value={d.output} onChange={e => update({ output: e.target.value })}>
                   <option value="tools">{t("Prefer tool calls · Normalized 0–1000")}</option>
+                  <option value="compact">{t("Compact fast-action · Screenshot pixels")}</option>
                   <option value="normalized">{t("JSON · Normalized 0–1000")}</option>
                   {isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
                     <option value="flash">{t("Flash computer use · Experimental")}</option>}
                   <option value="pixel">{t("JSON · Screenshot pixels")}</option>
                   <option value="norm1000">{t("JSON Schema · Normalized 0–1000")}</option>
                 </select>
+                {d.output === "compact" && <small>{t("One compact command per turn at 1920×1080 pixels. Lowest latency and best accuracy for DeepSeek Flash.")}</small>}
                 {d.output === "tools" && isFlashEndpoint(d) && d.model.trim() === "deepseek-flash" &&
                   <small>{t("Using standard tool calls. Choose “Flash computer use” for cropping on demand and selective precise targeting.")}</small>}
                 {d.output === "norm1000" && <small>{t("One action per turn. The service must support JSON Schema. It stops on failure.")}</small>}
@@ -256,7 +258,7 @@ export function ApiFields({ saved, draft: d, update, protocols, models }: Editor
                 <small>{t("Connects only to the vision API above, with one action per request. Sends the full screen, a window or a crop depending on the task. Thinking can add time and cost.")}</small>
                 {!d.visionOnly && saved.windows_uia && <small>{t("To use control numbers, save the connection first, then turn on control assistance and control summary sharing.")}</small>}
               </label>}
-              {!["pixel", "flash"].includes(d.output) && <>
+              {!["pixel", "flash", "compact"].includes(d.output) && <>
                 <Toggle label={t("High-resolution single-target marking")} checked={d.hdPoints} change={hdPoints => update({ hdPoints })} />
                 <small>{t("Only for marking one target on the real desktop. Sends the current screenshot, up to 1920 pixels wide, to the vision API above. Can add time and cost.")}</small>
               </>}

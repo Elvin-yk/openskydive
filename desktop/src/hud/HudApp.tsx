@@ -104,6 +104,8 @@ export function HudApp() {
   const micOnRef = useRef(false);
   const sttQueueRef = useRef<Array<{ wav: Blob; origin: SpeechOrigin | null; sequence: number }>>([]);
   const sttBusyRef = useRef(false);
+  const hudFocusRef = useRef({ expanded: false, confirm: false });
+  hudFocusRef.current = { expanded, confirm: Boolean(confirmReq) };
 
   settingsRef.current = settings;
   draftValue.current = input;
@@ -242,13 +244,14 @@ export function HudApp() {
       }
     }
   }, [stopAll]);
-  const withTargetFocus = useCallback(async (dispatch: () => void, review = false) => {
+  const withTargetFocus = useCallback(async (dispatch: () => void, review = false, skipIfUnfocused = false) => {
     if (handingOff.current) return;
     const signal = inputController.current.signal;
     setDispatchError("");
     handingOff.current = true;
     try {
-      if (statusRef.current?.runtime === "real" && window.skydiveShell?.yieldFocus) {
+      const unfocused = skipIfUnfocused && !hudFocusRef.current.expanded && !hudFocusRef.current.confirm && !document.hasFocus();
+      if (!unfocused && statusRef.current?.runtime === "real" && window.skydiveShell?.yieldFocus) {
         setExpanded(false);
         setShowHistory(false);
         if (!await window.skydiveShell.yieldFocus(review)) {
@@ -351,7 +354,7 @@ export function HudApp() {
           daemonReviewSessionRef.current = null;
           setInput("");
         }
-      });
+      }, false, source === "voice" && rawText !== undefined);
     },
     [showBriefToast, withTargetFocus],
   );

@@ -397,6 +397,12 @@ class SenseVoiceVadSession:
         "停", "停下", "停止", "别动", "停下吧", "停止吧",
         "stop", "cancel", "abort", "halt", "freeze",
     }
+    _FAST_L0_ENDPOINTS = frozenset({
+        "往下滚", "往上滚", "向下滚动", "向上滚动", "滚多了", "再滚一点",
+        "快进", "快进一下", "快退",
+        "暂停视频", "暂停播放", "继续播放", "播放视频",
+        "刷新", "后退", "前进", "全屏", "退出全屏", "静音", "取消静音",
+    })
 
     def __init__(
         self,
@@ -404,8 +410,8 @@ class SenseVoiceVadSession:
         vad: Any,
         *,
         pre_roll_ms: int = 380,
-        idle_silence_ms: int = 450,
-        active_silence_ms: int = 330,
+        idle_silence_ms: int = 320,
+        active_silence_ms: int = 260,
         max_utterance_s: float = 15.0,
         partial_interval_ms: int = 220,
         min_partial_speech_ms: int = 300,
@@ -422,8 +428,8 @@ class SenseVoiceVadSession:
         self._in_speech = False
         self._speech_started_at = 0.0
         self._last_speech_at = 0.0
-        self._idle_silence_s = max(0.30, float(idle_silence_ms) / 1000.0)
-        self._active_silence_s = max(0.28, float(active_silence_ms) / 1000.0)
+        self._idle_silence_s = max(0.26, float(idle_silence_ms) / 1000.0)
+        self._active_silence_s = max(0.22, float(active_silence_ms) / 1000.0)
         self._max_utterance_s = max(3.0, float(max_utterance_s))
         self._agent_active = False
         self._tail_pad = np.zeros(int(SAMPLE_RATE * 0.25), dtype=np.float32)
@@ -462,6 +468,11 @@ class SenseVoiceVadSession:
         self._recognizer.decode_stream(stream)
         return _clean_transcript(getattr(stream.result, "text", ""))
 
+    def _is_fast_l0_endpoint(self, text: str) -> bool:
+        if not self._semantic_endpoint or not text:
+            return False
+        return text.strip().lower().rstrip("。！？!?.") in self._FAST_L0_ENDPOINTS
+
     def _is_semantic_endpoint(self, text: str) -> bool:
         if not self._semantic_endpoint or not text:
             return False
@@ -496,7 +507,11 @@ class SenseVoiceVadSession:
         t0 = time.monotonic()
         text = self._transcribe_samples(audio)
         latency_ms = int(round((time.monotonic() - t0) * 1000))
-        if text and (reason != "semantic" or self._is_semantic_endpoint(text)):
+        if text and (
+            reason not in {"semantic", "fast_l0"}
+            or (reason == "semantic" and self._is_semantic_endpoint(text))
+            or (reason == "fast_l0" and self._is_fast_l0_endpoint(text))
+        ):
             events.append(
                 {
                     "type": "final",
@@ -555,6 +570,8 @@ class SenseVoiceVadSession:
                     events.append({"type": "partial", "text": partial})
             if silent_for >= 0.12 and self._is_semantic_endpoint(self._last_partial_text):
                 events.extend(self._finalize_locked(reason="semantic"))
+            elif silent_for >= 0.16 and self._is_fast_l0_endpoint(self._last_partial_text):
+                events.extend(self._finalize_locked(reason="fast_l0"))
         return events
 
     def flush(self) -> list[dict[str, Any]]:
@@ -581,8 +598,8 @@ class SenseVoiceVadASR:
         num_threads: int = 4,
         vad_threshold: float = 0.42,
         min_speech_duration: float = 0.18,
-        idle_silence_ms: int = 450,
-        active_silence_ms: int = 330,
+        idle_silence_ms: int = 320,
+        active_silence_ms: int = 260,
         partial_interval_ms: int = 220,
     ) -> None:
         def _env_int(name: str, default: int) -> int:
@@ -666,7 +683,7 @@ class SenseVoiceVadASR:
                 vad_cfg = sherpa_onnx.VadModelConfig()
                 vad_cfg.silero_vad.model = str(vad_path)
                 vad_cfg.silero_vad.threshold = self.vad_threshold
-                vad_cfg.silero_vad.min_silence_duration = 0.35
+                vad_cfg.silero_vad.min_silence_duration = 0.16
                 vad_cfg.silero_vad.min_speech_duration = self.min_speech_duration
                 vad_cfg.sample_rate = SAMPLE_RATE
                 vad_cfg.num_threads = 1

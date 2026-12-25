@@ -318,6 +318,16 @@ def _decode_direct_compact(raw: str, ctx: PlanContext) -> str:
         cleaned = fenced[1].strip()
     if not cleaned:
         raise NormalizedEnvelopeError("syntax")
+    if "<｜DSML｜" in cleaned or "<|DSML|" in cleaned:
+        cleaned = re.sub(
+            r'^<[｜|]DSML[｜|]\s*invoke\s+name=["\']([A-Za-z_]+)["\']\s*>?\s*',
+            r"\1 ",
+            cleaned,
+            flags=re.M,
+        )
+        cleaned = re.sub(r"</?[｜|]DSML[｜|][^>]*>", "", cleaned).strip()
+        if not cleaned:
+            raise NormalizedEnvelopeError("syntax")
     cmd_lines = [
         ln.strip()
         for ln in cleaned.splitlines()

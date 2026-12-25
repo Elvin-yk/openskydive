@@ -774,7 +774,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
       if (["openai", "deepseek"].includes(d.provider)) {
         patch.openai_tool_calling = d.output === "tools";
         patch.openai_json_format = d.output === "tools" ? "pixel" : d.output;
-        patch.openai_hd_points = d.output !== "pixel" && d.output !== "flash" && d.hdPoints;
+        patch.openai_hd_points = !["pixel", "flash", "compact"].includes(d.output) && d.hdPoints;
         if (d.output === "flash") {
           if (!isFlashEndpoint(d) || d.model.trim() !== "deepseek-flash") {
             throw new Error(t("Flash computer use needs the official DeepSeek HTTPS address and the deepseek-flash model."));

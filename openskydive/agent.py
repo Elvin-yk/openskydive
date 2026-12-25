@@ -220,6 +220,11 @@ class AgentEngine:
         self._unexpected_pcm = False
         self._max_pending_audio_bytes = 16000 * 2 * 6
         self._pending_frame: Any = None
+        self._warm_frame: Any = None
+        self._warm_frame_at: float = 0.0
+        self._warm_frame_window_id: Any = None
+        self._warm_frame_layout: Any = None
+        self._warm_capture_task: asyncio.Task[None] | None = None
         self._cleanup_tasks: set[asyncio.Task] = set()
         # Reuse one direct HTTP provider (and its rolling cross-task context) across tasks.
         self._cached_provider: Provider | None = None
@@ -556,9 +561,48 @@ class AgentEngine:
 
     def _interrupted(self, session: SessionInfo) -> bool:
         if self._turn is not None:
-            return self._cancel.is_set() or self._turn.revision != session.revision
+            return self._cancel.is_set() or self._turn.revision != session.revision or not self._speech_waiting.is_set()
         # L0 can be interrupted before there is a model observation.
-        return self._cancel.is_set() or bool(session.corrections)
+        return self._cancel.is_set() or bool(session.corrections) or not self._speech_waiting.is_set()
+
+    def _clear_warm_frame(self) -> None:
+        self._warm_frame = None
+        self._warm_frame_at = 0.0
+        self._warm_frame_window_id = None
+        self._warm_frame_layout = None
+        task, self._warm_capture_task = self._warm_capture_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def prewarm_observation(self) -> None:
+        """Capture one in-memory warm frame on speech onset so final transcript skips blocking capture."""
+        if self.runtime.mode != "real" or self.active or self.settings_in_front():
+            return
+        if self._warm_capture_task is not None and not self._warm_capture_task.done():
+            return
+        if self._warm_frame is not None and (time.monotonic() - self._warm_frame_at) < 0.18:
+            return
+
+        async def _capture_warm() -> None:
+            try:
+                frame = await self.runtime.capture()
+                if self.active or self.settings_in_front():
+                    return
+                self._warm_frame = frame
+                self._warm_frame_at = time.monotonic()
+                self._warm_frame_window_id = self._foreground_id()
+                self._warm_frame_layout = self._display_layout()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.debug("warm observation pre-capture skipped", exc_info=True)
+
+        try:
+            self._warm_capture_task = asyncio.get_running_loop().create_task(
+                _capture_warm(), name="openskydive-warm-frame",
+            )
+        except RuntimeError:
+            pass
 
     async def _release_owned_inputs(self) -> bool:
         session = self.session
@@ -615,6 +659,7 @@ class AgentEngine:
             self.stop_reason = reason
         self._cancel.set()
         self._speech_waiting.set()
+        self._clear_warm_frame()
         self._interrupt_turn()
         await self._release_owned_inputs()
         if runner is not self._runner:
@@ -948,6 +993,7 @@ class AgentEngine:
 
     async def close(self) -> None:
         self._pending_audio.clear()
+        self._clear_warm_frame()
         if self.active:
             await self.stop("shutdown")
         await self.close_media()
@@ -1581,7 +1627,28 @@ class AgentEngine:
         use_flash = not self.using_gateway and self.settings.flash_desktop
         bounds = self._foreground_bounds() if use_flash else None
         start = time.perf_counter()
-        frame = await self._capture_observation()
+        frame = None
+        if session.step == 0 and self._warm_frame is not None:
+            warm, warm_at = self._warm_frame, self._warm_frame_at
+            warm_win, warm_layout = self._warm_frame_window_id, self._warm_frame_layout
+            self._warm_frame = None
+            self._warm_frame_at = 0.0
+            self._warm_frame_window_id = None
+            self._warm_frame_layout = None
+            if (
+                (time.monotonic() - warm_at) <= 0.55
+                and warm_win == window_id
+                and warm_layout == layout
+                and warm.size == size
+            ):
+                frame = warm
+        else:
+            self._warm_frame = None
+            self._warm_frame_at = 0.0
+            self._warm_frame_window_id = None
+            self._warm_frame_layout = None
+        if frame is None:
+            frame = await self._capture_observation()
         if layout is not None and (size != frame.size or not self._same_display(layout)):
             raise self._observation_error()
         if self.runtime.mode == "real" and window_id is None and frame.size == self.runtime.size:

@@ -87,6 +87,22 @@ _APP_ALIASES: dict[str, str] = {
 }
 
 
+_SITE_ALIASES: dict[str, str] = {
+    "b站": "https://www.bilibili.com",
+    "哔哩哔哩": "https://www.bilibili.com",
+    "bilibili": "https://www.bilibili.com",
+    "b站首页": "https://www.bilibili.com",
+    "哔哩哔哩首页": "https://www.bilibili.com",
+    "百度": "https://www.baidu.com",
+    "baidu": "https://www.baidu.com",
+    "github": "https://github.com",
+    "youtube": "https://www.youtube.com",
+    "油管": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "谷歌": "https://www.google.com",
+}
+
+
 def editor_name(label: str) -> str:
     """Canonical editor labels for local input checks. Never dispatch a command here."""
     name = " ".join(label.casefold().split())
@@ -143,6 +159,14 @@ _SHORTCUT_MAP: dict[str, tuple[str, str]] = {
     "snap left": ("win+left", "Snap window left"),
     "snap right": ("win+right", "Snap window right"),
     "show desktop": ("win+d", "Show desktop"),
+    "pause video": ("space", "Pause video"),
+    "pause the video": ("space", "Pause video"),
+    "resume video": ("space", "Resume video"),
+    "play video": ("space", "Play video"),
+    "fast forward": ("right", "Fast forward"),
+    "rewind": ("left", "Rewind"),
+    "fullscreen": ("f", "Toggle fullscreen"),
+    "exit fullscreen": ("escape", "Exit fullscreen"),
     # Chinese
     "复制": (f"{_PRIMARY}+c", "复制"),
     "粘贴": (f"{_PRIMARY}+v", "粘贴"),
@@ -182,6 +206,21 @@ _SHORTCUT_MAP: dict[str, tuple[str, str]] = {
     "窗口靠左": ("win+left", "窗口靠左"),
     "窗口靠右": ("win+right", "窗口靠右"),
     "显示桌面": ("win+d", "显示桌面"),
+    "暂停视频": ("space", "暂停视频"),
+    "暂停播放": ("space", "暂停播放"),
+    "继续播放": ("space", "继续播放"),
+    "播放视频": ("space", "播放视频"),
+    "暂停或播放": ("space", "暂停或播放"),
+    "快进": ("right", "快进"),
+    "快进快进": ("right", "快进"),
+    "往后快进": ("right", "快进"),
+    "快退": ("left", "快退"),
+    "倒退一点": ("left", "快退"),
+    "全屏": ("f", "全屏"),
+    "全屏播放": ("f", "全屏播放"),
+    "退出全屏": ("escape", "退出全屏"),
+    "静音": ("m", "静音"),
+    "取消静音": ("m", "取消静音"),
 }
 
 _PREFIX_STRIP_RE = re.compile(
@@ -605,11 +644,18 @@ class LocalCommandRouter:
             target_key = None
             m_open_en = _OPEN_EN_RE.match(low)
             if m_open_en:
-                target_key = _APP_ALIASES.get(m_open_en.group(1).lower())
+                name_en = m_open_en.group(1).lower()
+                target_key = _APP_ALIASES.get(name_en) or _SITE_ALIASES.get(name_en)
             else:
                 m_open_zh = _OPEN_ZH_RE.match(phrase)
                 if m_open_zh:
-                    target_key = _APP_ALIASES.get(m_open_zh.group(1)) or _APP_ALIASES.get(m_open_zh.group(1).lower())
+                    name_zh = m_open_zh.group(1)
+                    target_key = (
+                        _APP_ALIASES.get(name_zh)
+                        or _APP_ALIASES.get(name_zh.lower())
+                        or _SITE_ALIASES.get(name_zh)
+                        or _SITE_ALIASES.get(name_zh.lower())
+                    )
             if target_key:
                 return [
                     ParsedPlan(

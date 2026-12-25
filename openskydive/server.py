@@ -599,8 +599,8 @@ def create_app(
             path = candidate.grounder_model
             if not path or "://" in path or path.startswith(("//", "\\\\")) or "\x00" in path:
                 raise ValueError("Use a local Holo checkpoint directory.")
-        if candidate.openai_json_format not in {"pixel", "norm1000", "normalized", "flash"}:
-            raise ValueError("Choose pixel JSON, normalized JSON, Flash desktop or norm1000 JSON Schema.")
+        if candidate.openai_json_format not in {"pixel", "norm1000", "normalized", "flash", "compact"}:
+            raise ValueError("Choose pixel JSON, normalized JSON, compact fast-action, Flash desktop or norm1000 JSON Schema.")
         if patch.get("flash_thinking", "auto") not in ("auto", "off", "low"):
             raise ValueError("Choose auto, off or low thinking for Flash desktop.")
         if "gateway_frame_width" in patch:
@@ -1533,6 +1533,16 @@ def create_app(
                         if revision != connection_revision or generation != voice_generation:
                             break
                         if msg.type == WSMsgType.TEXT:
+                            if msg.data.startswith("{") and ('"vad"' in msg.data or '"partial"' in msg.data):
+                                try:
+                                    ev = json.loads(msg.data)
+                                except ValueError:
+                                    ev = None
+                                if isinstance(ev, dict) and (
+                                    (ev.get("type") == "vad" and ev.get("speaking") is True)
+                                    or ev.get("type") == "partial"
+                                ):
+                                    engine.prewarm_observation()
                             if not ws.closed:
                                 await ws.send_str(msg.data)
                         elif msg.type == WSMsgType.BINARY and msg.data:
