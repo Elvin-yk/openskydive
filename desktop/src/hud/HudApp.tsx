@@ -231,6 +231,14 @@ export function HudApp() {
     invalidateCapture();
     clientRef.current?.stop(reason);
   }, [invalidateCapture]);
+  const stopTaskKeepVoice = useCallback((reason: string) => {
+    cancelNarration();
+    sttQueueRef.current.length = 0;
+    speech.current.clear(true);
+    daemonReviewSessionRef.current = null;
+    audioRef.current?.rearmStreamOnset();
+    clientRef.current?.stop(reason, true);
+  }, []);
   const beginSpeech = useCallback((source: "local" | "vad" = "local") => {
     const current = statusRef.current;
     if (!current || settingsRef.current?.connection?.mode !== "step") return;
@@ -369,9 +377,15 @@ export function HudApp() {
         showBriefToast(t("The task changed, so the last transcript was ignored."));
         return;
       }
-      if ((utterance || origin || statusRef.current?.active) && isVoiceStopCommand(text)) {
-        stopAll("voice_stop");
-        showBriefToast(t("🛑 Stopped by voice (“{text}”)", { text }), 2400);
+      if (isVoiceStopCommand(text)) {
+        const stoppingTask = Boolean(statusRef.current?.active || (origin && origin.state !== "idle"));
+        if (stoppingTask) {
+          stopTaskKeepVoice("voice_stop");
+          showBriefToast(t("🛑 Stopped by voice (“{text}”)", { text }), 2400);
+        } else {
+          cancelNarration();
+          speech.current.releaseReview();
+        }
         return;
       }
       if (!statusRef.current?.active && isLikelyVoiceNoiseWhenIdle(text)) {
@@ -411,7 +425,7 @@ export function HudApp() {
         window.setTimeout(() => inputRef.current?.focus(), 60);
       }
     },
-    [showBriefToast, stopAll, submitCommand],
+    [showBriefToast, stopTaskKeepVoice, submitCommand],
   );
 
   const processRecordedWav = useCallback(
@@ -769,7 +783,7 @@ export function HudApp() {
         setVoiceHint(`🎙 ${clean}…`);
         // Instant mid-utterance stop barge-in: no need to wait for trailing silence!
         if (statusRef.current?.active && isVoiceStopCommand(clean)) {
-          stopAll("voice_stop");
+          stopTaskKeepVoice("voice_stop");
           showBriefToast(t("🛑 Stopped immediately (“{clean}”)", { clean }), 2200);
         }
       },
@@ -820,7 +834,7 @@ export function HudApp() {
       },
     }, settingsRef.current?.connection_revision);
     streamAsrRef.current = handle;
-  }, [beginSpeech, dispatchSpokenText, finishUtterance, invalidateCapture, showBriefToast, stopAll]);
+  }, [beginSpeech, dispatchSpokenText, finishUtterance, invalidateCapture, showBriefToast, stopAll, stopTaskKeepVoice]);
 
   // Connect daemon + wire Electron shell events.
   useEffect(() => {

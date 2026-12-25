@@ -249,9 +249,9 @@ export class DaemonClient {
       ...(replyRevision !== undefined && { source: "voice", reply_revision: replyRevision }) });
   }
 
-  stop(reason = "user"): void {
+  stop(reason = "user", keepListening = false): void {
     this.handlers.onOverlay({ kind: "clear" });
-    this.send({ type: "stop", reason });
+    this.send(keepListening ? { type: "stop", reason, keep_listening: true } : { type: "stop", reason });
   }
 
   resume(): void {

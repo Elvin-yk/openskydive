@@ -1315,7 +1315,11 @@ def create_app(
                 client.enqueue({"type": "error", "message": "No active task to guide.", "code": "no_task"})
             return
         if mtype == "stop":
-            await stop_input(str(msg.get("reason") or "user"))
+            reason = str(msg.get("reason") or "user")
+            if _parse_bool(msg.get("keep_listening", False), False) or reason == "voice_stop":
+                await engine.stop(reason, keep_listening=True)
+            else:
+                await stop_input(reason)
             return
         if mtype == "resume":
             ok = await engine.resume()

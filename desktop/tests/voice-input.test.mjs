@@ -225,6 +225,21 @@ test("partial and final speech distinguish a button from a stop request", () => 
   assert.equal(compactPatch.openai_json_format, "compact");
   assert.equal(compactPatch.openai_tool_calling, false);
   assert.equal(compactPatch.openai_hd_points, false);
+  // Voice stop keeps live microphone open while manual stop keeps full stop payload.
+  const sentStops = [];
+  const stopClient = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: () => {}, onOverlay: () => {}, onStatusPatch: () => {},
+  });
+  stopClient.send = (payload) => { sentStops.push(payload); return true; };
+  stopClient.stop("voice_stop", true);
+  stopClient.stop("user");
+  assert.deepEqual(sentStops, [
+    { type: "stop", reason: "voice_stop", keep_listening: true },
+    { type: "stop", reason: "user" },
+  ]);
+  const hudSrc = readFileSync(new URL("../src/hud/HudApp.tsx", import.meta.url), "utf8");
+  assert.ok(hudSrc.includes('stopTaskKeepVoice("voice_stop")'));
+  assert.equal(hudSrc.includes('stopAll("voice_stop")'), false);
   for (const text of ["上。", "下下下", "右右右右！", "点击暂停", "打开浏览器", "打开Chrome", "点击Save", "搜索2048"]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), false);
   for (const text of ["", "嗯", "啊啊啊", "呃呃", "um", "不춰요.", "That是已经."]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), true);
   // Spoken draft auto-send policy preserves safety boundaries while removing sticky idle locks.

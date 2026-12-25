@@ -1206,3 +1206,45 @@ def test_sensevoice_fast_l0_endpoint_vs_general_command():
     )
     events_gen = general.feed_pcm16(frame * 12 + quiet * 6)
     assert not any(e["type"] == "final" for e in events_gen)
+
+
+def test_server_ws_voice_stop_keeps_listening_while_user_stop_closes(tmp_path):
+    from openskydive.server import create_app
+
+    async def scenario():
+        stop_calls: list[tuple[str, bool]] = []
+        eng, _ = _engine()
+
+        async def fake_stop(reason: str = "user", *, keep_listening: bool = False) -> bool:
+            stop_calls.append((reason, keep_listening))
+            return True
+
+        eng.stop = fake_stop
+        app = create_app(
+            Settings(provider="deepseek", model="deepseek-flash", api_key="k", policy="balanced"),
+            runtime=VirtualRuntime(),
+            store=Store(str(tmp_path / "stop.db")),
+            engine=eng,
+            persist_settings=False,
+        )
+        # Verify voice_stop preserves listening state (no voice_state=stopped),
+        # while manual user stop triggers full stop_input shutdown.
+        async with TestServer(app) as srv:
+            async with aiohttp.ClientSession() as http:
+                async with http.ws_connect(srv.make_url("/ws")) as ws:
+                    await ws.receive_json()
+                    await ws.send_json({"type": "voice_state", "state": "listening", "revision": 0})
+                    await ws.send_json({"type": "stop", "reason": "voice_stop", "keep_listening": True})
+                    await asyncio.sleep(0.05)
+                    assert stop_calls[-1] == ("voice_stop", True)
+                    await ws.send_json({"type": "stop", "reason": "user"})
+                    seen_stopped = False
+                    for _ in range(10):
+                        msg = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+                        if msg.get("type") == "voice_state" and msg.get("data", {}).get("state") == "stopped":
+                            seen_stopped = True
+                            break
+                    assert seen_stopped is True
+                    assert stop_calls[-1] == ("user", False)
+
+    asyncio.run(scenario())
