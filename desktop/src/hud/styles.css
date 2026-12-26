@@ -248,8 +248,24 @@ button:focus-visible, .review-value:focus-visible { outline: 2px solid var(--acc
 }
 .setup-btn:hover { opacity: 0.86; }
 
+.voice-setup { padding: 12px 14px; border-radius: 16px; background: var(--accent-soft); font-size: 13px; }
+.voice-setup .asr-status { display: grid; gap: 9px; }
+.voice-setup p { margin: 0; line-height: 1.45; }
+.voice-setup .ok { color: var(--ok); }
+.voice-setup .error { color: var(--danger); }
+.voice-setup progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.voice-setup .btn {
+  justify-self: start;
+  height: 32px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--solid);
+  color: var(--on-solid);
+  font-weight: 600;
+}
+
 .suggestions { display: grid; justify-items: start; gap: 6px; padding: 2px 6px 4px; }
-.suggestions p { margin: 0 0 4px; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; }
 .suggestions button {
   max-width: 100%;
   padding: 7px 13px;
@@ -276,7 +292,6 @@ button:focus-visible, .review-value:focus-visible { outline: 2px solid var(--acc
 }
 .confirm-box.review { background: var(--surface-raised); }
 .confirm-head { font-size: 13px; font-weight: 600; color: var(--danger); }
-.confirm-head small { margin-left: 7px; font-size: 11.5px; font-weight: 400; color: var(--ink-3); }
 .review .confirm-head { color: var(--accent); }
 .confirm-desc, .confirm-reason { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .confirm-desc { font-size: 14px; }

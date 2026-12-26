@@ -3,7 +3,7 @@ import { LANGUAGES, sentences, t } from "../shared/i18n";
 import { LocalAsrPanel } from "./LocalAsrPanel";
 import { daemonHeaders } from "../shared/client";
 import {
-  activeGateway, API_SERVICES, applyUiMode, architectureFor, canShareControls, changeProfile, connectionDraft,
+  activeGateway, API_SERVICES, applyUiMode, architectureFor, canShareControls, changeProfile, checkable, connectionChanged, connectionDraft,
   draftVoice, editConnection, hasAdvancedConfig, isVisualGatewayProfile,
   localAKindOf, localAsrError, localAsrFields, qwen4ProbeNotice, settingsPatch, speechEndpoint, uiModeOf, usesLocalAsr,
   type ConnectionDraft, type UiMode,
@@ -11,7 +11,7 @@ import {
 import { Orb } from "../shared/Orb";
 import type { ClientSettings, GatewayTestResult } from "../shared/types";
 import {
-  ApiAdvancedFields, ApiFields, CompactDestinations, GatewayFields, LocalAFields, LogLink,
+  ApiAdvancedFields, ApiFields, CHECK_HINT, CompactDestinations, GatewayFields, LocalAFields, LogLink, POLICIES,
   SimpleLocalFields, SimpleVoiceToggle, Toggle, useApiCheck, VoiceFields, type Editor, type Protocols,
 } from "./ConnectionForm";
 
@@ -34,18 +34,15 @@ function WindowsControls({ saved, draft: d, update }: Editor) {
 }
 
 function PolicyField({ draft: d, update }: Editor) {
+  const chosen = POLICIES.find(({ id }) => id === d.policy);
   return (
     <>
-      <label className="field">
-        {t("What it is allowed to do")}
-        <select value={d.policy} onChange={e => update({ policy: e.target.value as ClientSettings["policy"] })}>
-          <option value="guide">{t("Just point things out (I click myself)")}</option>
-          <option value="strict">{t("Ask before most actions")}</option>
-          <option value="balanced">{t("Work automatically, ask before sensitive steps (Recommended)")}</option>
-          <option value="permissive">{t("Work automatically, block only high-risk actions")}</option>
-          <option value="off">{t("Turn off all safeguards · Unsafe")}</option>
-        </select>
-      </label>
+      <div className="segments three" role="group" aria-label={t("Permissions")}>
+        {POLICIES.map(({ id, name }) =>
+          <button key={id} type="button" aria-pressed={id === d.policy} onClick={() => update({ policy: id })}>{name}</button>)}
+      </div>
+      {chosen && <p>{chosen.detail}</p>}
+      {d.policy === "permissive" && <p>{t("Works automatically and blocks only high-risk actions. This was set in Advanced settings.")}</p>}
       {d.policy === "off" && <p className="safety-warning" role="alert">
         <strong>{t("Warning: unsafe mode.")}</strong>{t("This turns off confirmations and blocking (including destructive commands), second-model review, pausing when you move the mouse, window focus protection and loop protection. The agent acts on the desktop directly and can cause permanent data loss or leak sensitive information. Use it only in a controlled environment you are authorized to use. The other policies keep the default safeguards.")}
       </p>}
@@ -57,6 +54,16 @@ function ExecutionFields({ saved, draft: d, update }: Editor) {
   return (
     <section>
       <h3>{t("Safety, privacy and limits")}</h3>
+      <label className="field">
+        {t("Safeguards")}
+        <select value={d.policy === "permissive" || d.policy === "off" ? d.policy : ""}
+          onChange={e => update({ policy: (e.target.value || "balanced") as ClientSettings["policy"] })}>
+          <option value="">{t("Follow the choice under Permissions")}</option>
+          <option value="permissive">{t("Work automatically, block only high-risk actions")}</option>
+          <option value="off">{t("Turn off all safeguards · Unsafe")}</option>
+        </select>
+      </label>
+      <Toggle label={t("Pause immediately when I move the mouse")} checked={d.takeover} change={takeover => update({ takeover })} />
       <label className="field">
         {t("Maximum steps per task")}
         <input type="number" min="1" max="200" value={d.maxSteps} onChange={e => update({ maxSteps: e.target.value })} />
@@ -93,6 +100,9 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
   const [gatewayTest, setGatewayTest] = useState<GatewayTestResult | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [fetchVoice, setFetchVoice] = useState(false);
+  const [closing, setClosing] = useState(false);
+  const content = useRef<HTMLElement | null>(null);
   const mode = uiModeOf(draft);
   const live = architectureFor(draft.profile) === "B";
   const direct = draft.profile === null;
@@ -100,6 +110,15 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
   const probeCaps = gatewayTest ? (gatewayTest.capabilities ?? {}) : undefined;
   const voice = draftVoice(draft, saved, probeCaps);
   const [speechTest, setSpeechTest] = useState<Notice | null>(null);
+
+  useEffect(() => {
+    const again = () => { if (document.hidden) setClosing(false); };
+    document.addEventListener("visibilitychange", again);
+    const off = window.skydiveShell?.onConfirmCloseSettings?.(() => setClosing(true));
+    return () => { document.removeEventListener("visibilitychange", again); off?.(); };
+  }, []);
+  // Once the question is on screen, closing again goes ahead.
+  useEffect(() => { window.skydiveShell?.setSettingsUnsaved?.(dirty && !closing); }, [dirty, closing]);
 
   function clearTest() {
     setTest(null);
@@ -117,6 +136,7 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
       clearTest();
     }
     setDirty(true);
+    setClosing(false);
     setNotice(null);
     setDraft(d => editConnection(d, fields, saved));
   }
@@ -182,6 +202,7 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
   const editor: Editor = { saved, draft, update };
   const api = useApiCheck(http, draft, saved, update, token);
   const test = direct ? api.notice : probeResult;
+  const needsCheck = checkable(draft) && connectionChanged(draft, saved);
 
   async function probeSpeech() {
     if (busy) return;
@@ -205,8 +226,7 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
       if (!res.ok || !result.ok) {
         throw new Error(result.reason ? localAsrError(result.reason) : result.error || t("Streaming transcription is unavailable."));
       }
-      const temporary = usesLocalAsr(draft, saved) && !saved.local_asr?.enabled;
-      setSpeechTest({ ok: true, text: sentences(`${result.backend} · ${temporary ? t("Temporary test passed. It takes effect after you save.") : t("Transcription test passed.")}`, t("No audio was sent.")) });
+      setSpeechTest({ ok: true, text: sentences(`${result.backend} · ${t("Transcription test passed.")}`, t("No audio was sent.")) });
     } catch (error) {
       setSpeechTest({ ok: false, text: error instanceof Error ? error.message : t("Connection failed.") });
     } finally {
@@ -268,55 +288,79 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
     }
   }
 
-  async function save() {
-    if (busy) return;
-    setBusy("save");
+  async function save(skipCheck = false) {
+    if (busy) return false;
     setNotice(null);
     try {
-      const patch = settingsPatch(draft, saved, probeCaps);
+      let patch = settingsPatch(draft, saved, probeCaps);
+      if (needsCheck && !skipCheck) {
+        setBusy("test");
+        const check = await api.run();
+        if (!check?.notice.ok) {
+          content.current?.scrollTo(0, 0);
+          setNotice({ ok: false, text: t("Not saved. The model connection needs a fix.") });
+          return false;
+        }
+        patch = settingsPatch({ ...draft, model: check.model }, saved, probeCaps);
+      }
+      setBusy("save");
+      const voiceTurnedOn = usesLocalAsr(draft, saved) && !saved.local_asr?.enabled;
       const res = await fetch(`${http}/api/settings`, {
         method: "PUT", headers: daemonHeaders(token, { "Content-Type": "application/json" }), body: JSON.stringify(patch),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || t("Couldn't save."));
       reset(data);
+      setFetchVoice(voiceTurnedOn);
       setNotice({ ok: true, text: data.persist_settings === false ? t("Applied for this run only") : t("Settings saved and applied") });
+      return true;
     } catch (err) {
       setNotice({ ok: false, text: err instanceof Error ? err.message : t("Can't reach the local service.") });
+      return false;
     } finally {
       setBusy(null);
     }
   }
 
+  async function finishClosing(keep: boolean) {
+    if (keep && !await save()) {
+      setClosing(false);
+      return;
+    }
+    if (!keep) reset(saved);
+    window.skydiveShell?.closeSettings();
+    setClosing(false);
+  }
+
   const mod = mac ? "⌘" : "Ctrl";
   return (
     <>
-      <main className="content">
+      <main className="content" ref={content}>
         <fieldset disabled={!!busy}>
           <div className="settings-stack">
             <section className="card">
               <div className="row card-head">
                 <h2>{t("AI model")}</h2>
                 {mode === "local_a" && legacy && <span className="badge">{t("Compatible · {profile}", { profile: draft.profile })}</span>}
+                {(!direct || checkable(draft)) && <button type="button" className="link" onClick={probe}>
+                  {busy === "test" ? t("Checking…") : t("Check connection")}</button>}
               </div>
               <div className="segments" role="group" aria-label={t("Connection mode")}>
                 <button type="button" aria-pressed={mode === "cloud_a"} onClick={() => chooseMode("cloud_a")}>{t("Cloud service (Recommended)")}</button>
                 <button type="button" aria-pressed={mode !== "cloud_a"} onClick={chooseLocalTab}>{t("Run on this computer")}</button>
               </div>
               {mode === "cloud_a" ? (
-                <ApiFields {...editor} cloudOnly minimal protocols={protocols} models={api.models} />
+                <ApiFields {...editor} cloudOnly minimal protocols={protocols} models={api.models} failed={api.notice?.ok === false}
+                  onSubmit={() => { if (dirty) void save(); }} />
               ) : (
                 <SimpleLocalFields {...editor} mode={mode} onChooseFullDuplex={() => chooseMode("local_b")}
                   onChooseOllama={chooseOllama} models={api.models} />
               )}
-              {(!direct || (draft.provider && !["mock", "codex"].includes(draft.provider))) && (
-                <div className="test">
-                  <button type="button" className="btn" onClick={probe}>
-                    {busy === "test" ? t("Checking…") : t("Check connection")}
-                  </button>
-                  {test && <p role="status" className={test.ok ? "ok" : "error"}>{test.text}{!test.ok && <>{" "}<LogLink /></>}</p>}
-                </div>
-              )}
+              {test ? <div className="test">
+                <p role="status" className={test.ok ? "ok" : "error"}>{test.text}{!test.ok && <>
+                  {needsCheck && <>{" "}<button type="button" className="link" onClick={() => void save(true)}>{t("Save without checking")}</button></>}
+                  {" "}<LogLink /></>}</p>
+              </div> : needsCheck && <p>{CHECK_HINT}</p>}
             </section>
 
             <section className="card">
@@ -324,8 +368,8 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
                 <h2>{t("Voice")}</h2>
               </div>
               <SimpleVoiceToggle {...editor} mode={mode} capabilities={probeCaps} />
-              {mode !== "local_b" && usesLocalAsr(draft, saved) && <LocalAsrPanel plain key={saved.connection_revision}
-                http={http} token={token} saved={saved} onDownload={() => setSpeechTest(null)} />}
+              {usesLocalAsr(draft, saved) && <LocalAsrPanel key={saved.connection_revision}
+                http={http} token={token} saved={saved} autoDownload={fetchVoice} />}
             </section>
 
             <section className="card">
@@ -333,14 +377,12 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
                 <h2>{t("Permissions")}</h2>
               </div>
               <PolicyField {...editor} />
-              <Toggle label={t("Pause immediately when I move the mouse")} checked={draft.takeover} change={takeover => update({ takeover })} />
             </section>
 
-            <section className="card">
-              <div className="row card-head">
-                <h2>{t("Keyboard shortcuts")}</h2>
-                <span className="muted-tag">{t("Read-only")}</span>
-              </div>
+            <CompactDestinations {...editor} />
+
+            <details className="advanced-quiet">
+              <summary>{t("Keyboard shortcuts")}</summary>
               <dl className="shortcuts-list">
                 <div><dt>{t("Open or close input box")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>{t("Space")}</kbd></dd></div>
                 <div><dt>{t("Start or stop speaking")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>V</kbd></dd></div>
@@ -348,9 +390,7 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
                 <div><dt>{t("Collapse window · Double-press to stop")}</dt><dd><kbd>Esc</kbd></dd></div>
                 <div><dt>{t("Allow or deny a confirmation")}</dt><dd><kbd>Y</kbd><span>/</span><kbd>N</kbd></dd></div>
               </dl>
-            </section>
-
-            <CompactDestinations {...editor} />
+            </details>
 
             <details className="advanced-quiet" open={advancedOpen} onToggle={e => setAdvancedOpen(e.currentTarget.open)}>
               <summary>{t("Advanced settings")}</summary>
@@ -358,7 +398,7 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
                 {(mode === "local_a" || mode === "local_b" || (direct && ["openai", "deepseek"].includes(draft.provider))) && (
                   <section>
                     <h3>{t("Connection and output")}</h3>
-                    {mode === "local_a" && <LocalAFields {...editor} protocols={protocols} models={api.models} minimal />}
+                    {mode === "local_a" && <LocalAFields {...editor} protocols={protocols} models={api.models} />}
                     {mode === "local_b" && <GatewayFields {...editor} />}
                     {direct && ["openai", "deepseek"].includes(draft.provider) && <ApiAdvancedFields {...editor} />}
                   </section>
@@ -366,7 +406,7 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
                 <section>
                   <h3>{t("Voice and speech details")}</h3>
                   <VoiceFields {...editor} capabilities={probeCaps} />
-                  {(voice === "stream" || voice === "gateway") && (
+                  {(voice === "stream" || voice === "gateway") && !usesLocalAsr(draft, saved) && (
                     <div className="test">
                       <button type="button" className="btn" onClick={probeSpeech}>
                         {busy === "voice" ? t("Checking…") : t("Test voice")}
@@ -382,12 +422,13 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
         </fieldset>
       </main>
       <footer>
-        <span role="status" className={notice ? (notice.ok ? "ok" : "error") : ""}>
-          {notice?.text || (dirty ? t("Unsaved changes") : saved.persist_settings === false ? t("Applies to this run only") : t("Keys are saved in the local configuration"))}
+        <span role="status" className={closing ? "ask" : notice ? (notice.ok ? "ok" : "error") : ""}>
+          {closing ? t("Save your changes before closing?") : notice?.text || (dirty ? t("Unsaved changes") : saved.persist_settings === false ? t("Applies to this run only") : t("Keys are saved in the local configuration"))}
         </span>
-        {dirty && <button className="btn subtle" type="button" disabled={!!busy} onClick={() => reset(saved)}>{t("Discard changes")}</button>}
-        <button className="btn primary" type="button" onClick={save} disabled={!!busy}>
-          {busy === "save" ? t("Saving…") : t("Save and apply")}
+        {dirty && <button className="btn subtle" type="button" disabled={!!busy} onClick={() => closing ? void finishClosing(false) : reset(saved)}>
+          {closing ? t("Don't save") : t("Discard changes")}</button>}
+        <button className="btn primary" type="button" onClick={() => void (closing ? finishClosing(true) : save())} disabled={!!busy || !dirty}>
+          {busy === "save" ? t("Saving…") : busy === "test" ? t("Checking…") : closing ? t("Save and close") : needsCheck ? t("Check and save") : t("Save and apply")}
         </button>
       </footer>
     </>

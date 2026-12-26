@@ -4,14 +4,17 @@ import {
   shouldAutoSendSpokenDraft, speakNarration,
   VoiceAudioPipeline,
 } from "../shared/audio";
-import { localAsrError, resolveRecordedInput, voiceInput } from "../shared/connection";
+import { cannotTranscribe, localAsrError, resolveRecordedInput, voiceInput, voiceRoute } from "../shared/connection";
 import {
   DaemonClient, interruptible, plannerSummary, SpeechCapture, speechDisposition, validVoiceText,
   type SpeechOrigin, type StreamingAudioHandle,
 } from "../shared/client";
+import { confirmAction, confirmReason } from "../shared/confirm";
 import { t } from "../shared/i18n";
 import { CloseIcon, HistoryIcon, MicIcon, PlayIcon, SendIcon, SettingsIcon, StopIcon } from "../shared/icons";
 import { Orb } from "../shared/Orb";
+import { shortcut } from "../shared/shortcut";
+import { LocalAsrPanel } from "../settings/LocalAsrPanel";
 import type {
   ClientSettings,
   ConfirmAlternative,
@@ -32,6 +35,14 @@ const TARGET_OPTIONS: { id: ConfirmAlternative; label: string }[] = [
   { id: "point", label: t("Mark only") },
   { id: "clarify", label: t("Add a name") },
 ];
+const HISTORY_LABELS: Record<TimelineItem["kind"], string> = {
+  thought: t("Thinking"), message: t("Note"), action: t("Step"), safety: t("Safety"),
+  error: t("Problem"), done: t("Done"), ask: t("Question"), recording: t("Recording"),
+};
+const VOICE_UNAVAILABLE = t("Voice service unavailable. Check the voice input and service address.");
+// Trying the microphone again makes these out of date. Other errors stay until the user has dealt with them.
+const VOICE_PROBLEMS = new Set([VOICE_UNAVAILABLE,
+  ...["starting", "dependencies", "port", "timeout", "process", "model", ""].map(localAsrError)]);
 const STATUS_TOAST_W = 300;
 const STATUS_TOAST_H = 148;
 // While a task runs, keep Stop on screen in a strip no taller than the orb.
@@ -66,6 +77,10 @@ export function HudApp() {
   const [transcribing, setTranscribing] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [voiceHint, setVoiceHint] = useState("");
+  const [voiceStarting, setVoiceStarting] = useState(false);
+  // What stands between the user and the microphone, when one click can fix it.
+  const [voiceSetup, setVoiceSetup] = useState<"" | "off" | "unsupported" | "download">("");
+  const [daemon, setDaemon] = useState({ http: "", token: "" });
   const [toastText, setToastText] = useState("");
   const [dispatchError, setDispatchError] = useState("");
 
@@ -161,7 +176,7 @@ export function HudApp() {
       });
       return;
     }
-    if (micOn || transcribing || toastText) {
+    if (micOn || transcribing || voiceStarting || toastText) {
       window.skydiveShell.setOrbLayout({
         expanded: false,
         width: STATUS_TOAST_W,
@@ -178,7 +193,7 @@ export function HudApp() {
       width: COLLAPSED_W,
       height: COLLAPSED_H,
     });
-  }, [expanded, confirmReq, micOn, transcribing, toastText, status?.active]);
+  }, [expanded, confirmReq, micOn, transcribing, voiceStarting, toastText, status?.active]);
 
   useLayoutEffect(() => {
     syncWindowLayout();
@@ -219,6 +234,7 @@ export function HudApp() {
     setTranscribing(false);
     setAudioLevel(0);
     setVoiceHint("");
+    setVoiceStarting(false);
   }, []);
   const stopAll = useCallback((reason: string) => {
     cancelNarration();
@@ -558,6 +574,9 @@ export function HudApp() {
     }
 
     if (streamAsrRef.current || audioRef.current) return;
+    setVoiceSetup("");
+    setDispatchError((text) => VOICE_PROBLEMS.has(text) ? "" : text);
+    setLatestNotice((notice) => notice?.id.startsWith("mic-err-") ? null : notice);
     if (!settingsRef.current || !statusRef.current) {
       showBriefToast(t("Loading connection settings. Turn on voice again when they are ready."), 3000);
       return;
@@ -580,14 +599,23 @@ export function HudApp() {
       const input = resolveRecordedInput(settingsRef.current, backend);
       if (input === "off" || input === "unavailable") {
         setVoiceHint("");
-        setDispatchError(input === "off" ? t("Input is set to keyboard only. Choose a voice input in Settings.") : t("Voice service unavailable. Check the voice input and service address."));
+        if (input === "off") setVoiceSetup("off");
+        else setDispatchError(VOICE_UNAVAILABLE);
+        setExpanded(true);
+        return;
+      }
+      const settings = settingsRef.current;
+      if (settings && voiceRoute(settings) === "shared"
+          && cannotTranscribe({ provider: settings.provider, baseUrl: settings.effective_base_url || settings.base_url })) {
+        setVoiceHint("");
+        setVoiceSetup("unsupported");
         setExpanded(true);
         return;
       }
       const native = input === "native";
       const transcribeFile = !continuous && input === "transcribe";
       audioKindRef.current = input;
-      setVoiceHint(native ? t("Native voice · Audio goes to the realtime gateway") : t("Transcribed after each sentence"));
+      setVoiceHint(native ? t("Native voice · Audio goes to the realtime gateway") : t("Listening. Pause after each sentence."));
       const pipeline = new VoiceAudioPipeline({
         interruption: transcribeFile ? interruption : undefined,
         onPcmChunk: native ? (chunk) => {
@@ -660,7 +688,7 @@ export function HudApp() {
       await startClientVad();
       return;
     }
-    setVoiceHint(t("Connecting to streaming speech…"));
+    setVoiceStarting(true);
     let utterance: string | undefined;
     let handle: StreamingAudioHandle | null = null;
     handle = client.openStreamingAudio({
@@ -669,6 +697,7 @@ export function HudApp() {
           handle?.close();
           return;
         }
+        setVoiceStarting(false);
         // Streaming ASR path: PCM goes to the streaming ASR socket only. The
         // gateway step model receives the final transcript; forwarding raw PCM to
         // /ws as well duplicated audio and triggered 6s pre-session buffering.
@@ -708,7 +737,7 @@ export function HudApp() {
           micOnRef.current = true;
           setMicOn(true);
           handle?.setAgentActive(Boolean(statusRef.current?.active));
-          setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Live transcription · Speak at any time to interrupt"));
+          setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Listening. Speak at any time."));
           clientRef.current?.setVoiceState("listening");
         } else {
           handle?.close();
@@ -734,7 +763,7 @@ export function HudApp() {
             speech.current.end();
             handle?.setAgentActive(Boolean(statusRef.current?.active));
           }
-          if (micOnRef.current) setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Live transcription · Speak at any time to interrupt"));
+          if (micOnRef.current) setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Listening. Speak at any time."));
         }
       },
       onPartial: (text) => {
@@ -754,7 +783,7 @@ export function HudApp() {
         if (capture.aborted) return;
         const clean = text.trim();
         if (micOnRef.current) {
-          setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Live transcription · Speak at any time to interrupt"));
+          setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Listening. Speak at any time."));
         }
         const completed = utterance;
         utterance = undefined;
@@ -769,9 +798,12 @@ export function HudApp() {
           streamAsrRef.current = null;
         }
         if (capture.aborted) return;
+        setVoiceStarting(false);
         if (reason.startsWith("local_asr_") && settingsRef.current?.local_asr?.enabled) {
           setVoiceHint("");
-          setDispatchError(localAsrError(reason.slice("local_asr_".length)));
+          const problem = reason.slice("local_asr_".length);
+          if (problem === "models" || problem === "download") setVoiceSetup("download");
+          else setDispatchError(localAsrError(problem));
           setExpanded(true);
           return;
         }
@@ -780,6 +812,7 @@ export function HudApp() {
       onClose: (code) => {
         if (streamAsrRef.current === handle) {
           streamAsrRef.current = null;
+          setVoiceStarting(false);
           if (audioRef.current || code === "ambiguous_form" || code === "ambiguous_entry") {
             invalidateCapture();
             client.setVoiceState("idle");
@@ -811,6 +844,7 @@ export function HudApp() {
       if (!mounted) return;
       setPinned(Boolean(cfg.alwaysOnTop ?? true));
       setShareHud(Boolean(cfg.shareHud));
+      setDaemon({ http: cfg.daemonHttp, token: cfg.daemonToken || "" });
       setDemo(cfg.runMode === "demo");
 
       client = new DaemonClient(cfg.daemonHttp, cfg.daemonWs, {
@@ -864,6 +898,7 @@ export function HudApp() {
               previous.stt_model !== next.stt_model)) {
             const wasListening = !!audioRef.current;
             invalidateCapture();
+            setVoiceSetup("");
             if (wasListening) {
               client?.setVoiceState("idle");
               showBriefToast(t("The connection changed, so the microphone is off. Turn it on again when you need it."));
@@ -1177,7 +1212,7 @@ export function HudApp() {
               ? "running"
               : "idle";
 
-  const showCompactToast = !expanded && !confirmReq && Boolean(micOn || transcribing || toastText);
+  const showCompactToast = !expanded && !confirmReq && Boolean(micOn || transcribing || voiceStarting || toastText);
   const showRunPill = !expanded && !confirmReq && !showCompactToast && Boolean(status?.active);
   const pulseScale = micOn ? 1 + Math.min(0.32, audioLevel * 0.42) : 1;
 
@@ -1224,21 +1259,29 @@ export function HudApp() {
                   : settings?.effective_model || settings?.model || (useCodex ? "Codex CLI" : t("Ready"));
   const resting = connected && !reviewing && !micOn && !transcribing && !status?.active &&
     engineState !== "paused" && engineState !== "waiting_user";
+  const showSuggestions = resting && !needsApiSetup && !confirmReq && !input && !dispatchError && !voiceSetup &&
+    history.length === 0 && !latestNotice;
   const headline = confirmReq && !reviewing ? t("Needs your confirmation")
-    : resting ? (needsApiSetup ? t("One step left: connect a model") : t("Ready when you are")) : stateLabel;
+    : resting ? (needsApiSetup ? t("One step left: connect a model") : showSuggestions ? t("What should I do?") : t("Ready when you are")) : stateLabel;
   // Keep recording, sharing and disabled safeguards first so truncation cannot hide them.
-  const contextText = [
+  const unusual = [
     connected && status?.recording_active && t("Recording"),
     shareHud && t("Visible when sharing"),
     connected && status?.policy === "off" && t("Safeguards off"),
-    connected && status && surface,
+    connected && status && status.runtime !== "real" && surface,
     connected && status?.policy === "guide" && t("Guide only"),
-    connected && status && planner,
     useCodex && settings?.codex_fast && t("Fast requested"),
+  ].filter(Boolean);
+  // The line under the title names only what differs from everyday use. Pointing at it shows the rest.
+  const contextText = [
+    ...unusual,
+    connected && status?.runtime === "real" && surface,
+    connected && status && planner,
     resting && !needsApiSetup && stateLabel,
   ].filter(Boolean).join(" · ");
-  const showSuggestions = resting && !needsApiSetup && !confirmReq && !input && !dispatchError &&
-    history.length === 0 && !latestNotice;
+  const canSpeak = !["off", "unavailable"].includes(voiceInput(settings));
+  const subline = [...unusual, resting && !needsApiSetup && canSpeak && t("{keys} to speak", { keys: shortcut("V") })]
+    .filter(Boolean).join(" · ");
   const suggest = (text: string) => {
     voiceDraft.current = false;
     draftQuestion.current = null;
@@ -1246,7 +1289,7 @@ export function HudApp() {
     inputRef.current?.focus();
   };
   const stopButton = (
-    <button type="button" className="stop-btn" onClick={() => stopAll("user")} title={t("Stop the task (Ctrl/Cmd+Shift+X)")}>
+    <button type="button" className="stop-btn" onClick={() => stopAll("user")} title={t("Stop the task ({keys})", { keys: shortcut("X") })}>
       <StopIcon size={13} />{t("Stop")}
     </button>
   );
@@ -1269,8 +1312,8 @@ export function HudApp() {
               </button>
               {status?.active && stopButton}
             </div>
-          ) : transcribing ? (
-            <span>{t("Transcribing speech…")}</span>
+          ) : transcribing || voiceStarting ? (
+            <span>{transcribing ? t("Transcribing speech…") : t("Starting voice…")}</span>
           ) : (
             <div className="mini-voice-row">
               <span className="mini-toast-text">{toastText}</span>
@@ -1299,7 +1342,7 @@ export function HudApp() {
           <div className="pop-header">
             <span className="pop-status" title={shareHud ? t("{contextText} (tasks and confirmations may appear in recordings)", { contextText }) : contextText}>
               <strong>{headline}</strong>
-              <small>{contextText}</small>
+              {subline && <small>{subline}</small>}
             </span>
             <span className="pop-spacer" />
 
@@ -1384,11 +1427,11 @@ export function HudApp() {
                 ? t("Check where it will click") : confirmReq.category === "notepad_edit" ? t("Confirm the Notepad edit")
                   : confirmReq.category === "voice_selection" ? t("Check the item to select")
                   : replacing ? t("Confirm replacing all text in Notepad")
-                    : confirmReq.category === "voice_enter" ? t("Confirm where to press Enter") : <>{t("Allow this step?")}<small>{confirmReq.category}</small></>}</div>
-              <div className="confirm-desc">{reviewing && confirmReq.operation !== "field"
+                    : confirmReq.category === "voice_enter" ? t("Confirm where to press Enter") : t("Allow this step?")}</div>
+              <div className="confirm-desc" title={confirmReq.describe}>{reviewing && confirmReq.operation !== "field"
                 ? confirmReq.operation === "replace" ? t("Replace everything in the current Notepad document")
                   : confirmReq.operation === "append" ? t("Append to the end of the current Notepad document") : t("Type in the current Notepad document")
-                : confirmReq.describe}</div>
+                : confirmAction(confirmReq)}</div>
               {reviewing && (
                 <>
                   <textarea ref={reviewRef} autoFocus className="review-value" rows={2} aria-label={t("Dictated text")} autoComplete="off" spellCheck={false}
@@ -1411,7 +1454,7 @@ export function HudApp() {
                 ? t("The control you named couldn't be verified. Allow this only if the position is right.")
                 : confirmReq.category === "visual_disagreement"
                   ? t("Holo suggested a position too far away, so it was discarded. Allow the click only if the original position is right.")
-                  : confirmReq.reason}</div>
+                  : confirmReason(confirmReq)}</div>
               {confirmReq.category === "unverified_target" && !!confirmReq.alternatives?.length &&
                 <div className="confirm-btns alternatives">
                   {TARGET_OPTIONS.filter(({ id }) => confirmReq.alternatives?.includes(id)).map(({ id, label }) =>
@@ -1423,7 +1466,7 @@ export function HudApp() {
                 </div>}
               {settings?.takeover_guard && !reviewing && (
                 <div className="confirm-reason">
-                  {t("Keep the mouse still after you allow this. You can also press Ctrl/Cmd+Shift+Space, check that Deny has focus, then press Y to allow or N to deny.")}
+                  {t("Keep the mouse still after you allow this. By keyboard, press {keys}, then Y or N.", { keys: shortcut(t("Space")) })}
                 </div>
               )}
               <div className="confirm-btns">
@@ -1451,10 +1494,10 @@ export function HudApp() {
             </div>
           )}
 
-          {(micOn || transcribing) && (
-            <div className="voice-bar">
-              <span className={`voice-dot ${transcribing ? "spin" : ""}`} />
-              <span className="voice-bar-text">{voiceHint || (transcribing ? t("Transcribing…") : t("Listening…"))}</span>
+          {(micOn || transcribing || voiceStarting) && (
+            <div className="voice-bar" role="status">
+              <span className={`voice-dot ${micOn && !transcribing ? "" : "spin"}`} />
+              <span className="voice-bar-text">{voiceHint || (transcribing ? t("Transcribing…") : voiceStarting ? t("Starting voice…") : t("Listening…"))}</span>
               {micOn && (
                 <span className="voice-wave" aria-hidden="true">
                   {[0.5, 0.85, 1, 0.7, 0.45].map((weight, i) =>
@@ -1463,6 +1506,16 @@ export function HudApp() {
               )}
             </div>
           )}
+
+          {voiceSetup && !reviewing && !micOn && (voiceSetup === "download" && settings ?
+            <div className="voice-setup"><LocalAsrPanel http={daemon.http} token={daemon.token} saved={settings} /></div>
+            : <div className="setup-banner" role="status">
+              <span>{voiceSetup === "unsupported" ? t("Your AI service can't turn speech into text. Turn on offline voice instead.")
+                : t("Voice is off. Turn it on to speak instead of typing.")}</span>
+              <button type="button" className="setup-btn" onClick={() => { setVoiceSetup(""); window.skydiveShell?.openSettings(); }}>
+                {t("Open Settings")}
+              </button>
+            </div>)}
 
           {dispatchError && <div className="notice-line error" role="alert">{dispatchError}</div>}
           {!showHistory && !reviewing && latestNotice && !dispatchError && (
@@ -1485,7 +1538,7 @@ export function HudApp() {
               )}
               {recent.map((item) => (
                 <div key={item.id} className={`hist-item ${item.kind}`}>
-                  <span className="hist-tag">{item.kind}</span>
+                  <span className="hist-tag">{HISTORY_LABELS[item.kind]}</span>
                   <span className="hist-text">{item.text}</span>
                 </div>
               ))}
@@ -1494,7 +1547,6 @@ export function HudApp() {
 
           {showSuggestions && (
             <div className="suggestions">
-              <p>{t("What should I do?")}</p>
               {(demo ? DEMO_SUGGESTIONS : SUGGESTIONS).map(text =>
                 <button key={text} type="button" onClick={() => suggest(text)}>{text}</button>)}
             </div>
@@ -1537,8 +1589,8 @@ export function HudApp() {
               type="button"
               className={`mic-btn ${micOn ? "recording" : ""} ${transcribing ? "busy" : ""}`}
               onClick={() => void toggleVoice()}
-              disabled={!connected || (!micOn && voiceInput(settings) === "off")}
-              title={micOn ? t("Turn off the microphone (Ctrl/Cmd+Shift+V)") : voiceInput(settings) === "off" ? t("Input is set to keyboard only") : t("Turn on voice input (Ctrl/Cmd+Shift+V)")}
+              disabled={!connected || voiceStarting}
+              title={micOn ? t("Turn off the microphone ({keys})", { keys: shortcut("V") }) : voiceInput(settings) === "off" ? t("Input is set to keyboard only") : t("Turn on voice input ({keys})", { keys: shortcut("V") })}
             >
               <MicIcon size={17} />
             </button>

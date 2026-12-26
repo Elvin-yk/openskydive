@@ -42,7 +42,9 @@ The setup guide and **Settings → A → Direct API** use the same form.
 
 Suggestions are starting points, not measured recommendations. Pasting a key whose prefix belongs to one service selects that service. Editing the form sends nothing.
 
-**Connect and continue** in the guide and **Check connection** in Settings read the service's model list, then send one built-in picture to the selected model through the adapter that tasks use. Nothing is clicked and your screen is not captured. The provider may charge for this request. The check stops before sending the picture if the key is rejected, the address is unreachable or the list says the model takes no images. If the account lacks the suggested model, the check uses the next suggestion the account has. A pass shows that the key, credit, model and answer format work together. It does not measure how well the model handles real applications.
+**Connect and continue** in the guide, and **Check connection** or **Check and save** in Settings, read the service's model list, then send one built-in picture to the selected model through the adapter that tasks use. Nothing is clicked and your screen is not captured. The provider may charge for this request. The check stops before sending the picture if the key is rejected, the address is unreachable or the list says the model takes no images. If the account lacks the suggested model, the check uses the next suggestion the account has. A pass shows that the key, credit, model and answer format work together. It does not measure how well the model handles real applications.
+
+Settings shows **Check and save** only after you change the service, address, key, model or action output. Nothing is saved if the check fails, unless you choose **Save without checking**. Other changes save without contacting the service. Closing Settings with unsaved changes asks whether to keep them.
 
 | Message | What to do |
 | --- | --- |
@@ -67,7 +69,7 @@ L0 shortcuts, spoken stop words and risky-label checks recognize English and Chi
 
 ## Ordinary desktop startup
 
-Run `npm start` from the repository root or the `desktop` directory. This opens the real desktop with your saved settings. The model gateway runs separately. Under Observation and execution, turn off Vision only to configure control assistance and L0 shortcuts independently. Continuous sessions can use controls for verification. Native Windows clicks require turn-based inference and a policy that allows input.
+Run `npm start` from the repository root or the `desktop` directory. This opens the real desktop with your saved settings. The model gateway runs separately. Under **Advanced settings**, turn off Vision only to configure control assistance and L0 shortcuts independently. Continuous sessions can use controls for verification. Native Windows clicks require turn-based inference and a policy that allows input.
 
 A standalone launch such as “open the browser” can use L0 when enabled. A request to click a taskbar icon or open a browser and search goes to the model. The optional launch-and-type macro requires a recognized editor. With L0 off, the local command matcher skips initial tasks and corrections, including arrow guidance. The client continues to enforce read-only, target and input restrictions.
 
@@ -105,7 +107,7 @@ For the optional [DeepSeek Flash desktop route](../QUICKSTART.md#test-deepseek-f
 
 **Holo4 gateway preset (legacy).** The previous **A → Holo4 gateway** preset and provider remain available as experimental compatibility paths after the Qwen4 base switch. It works the same way with **Test Holo4 gateway**. See the [Holo4 client notes](../docs/HOLO4_CLIENT.md).
 
-For CPU speech recognition under A Direct, A Step or B Continuous, choose **Use local ASR** next to Voice input and save. The daemon starts SenseVoice and Silero VAD with the client or reuses an existing streaming recognizer on port 17881. **Test streaming transcription** opens a session without microphone data. See [local ASR setup](../QUICKSTART.md#independent-streaming-asr-for-either-a-preset) for dependencies, model download and standalone operation.
+For CPU speech recognition under A Direct, A Step or B Continuous, turn on **Voice** in Settings and save, or choose **This computer (offline)** under **Advanced settings → Voice input**. The daemon starts SenseVoice and Silero VAD with the client or reuses an existing streaming recognizer on port 17881. For a separate streaming service, **Test voice** opens a session without microphone data. See [local ASR setup](../QUICKSTART.md#independent-streaming-asr-for-either-a-preset) for the model download and standalone operation.
 
 In Continuous stream, enabling the microphone also authorizes screen updates between tasks. Stop the microphone to close the session. Independent ASR receives audio only. Its final text and the screen stream go to the policy gateway. A partial transcript can trigger a stop. It cannot authorize another action. Native speech bypasses transcription and requires confirmation for every real input.
 

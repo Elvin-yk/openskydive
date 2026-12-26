@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ApiFields, CHECK_HINT, CompactDestinations, LogLink, SimpleLocalFields, SimpleVoiceToggle,
+  ApiFields, CHECK_HINT, CompactDestinations, LogLink, POLICIES, SimpleLocalFields, SimpleVoiceToggle,
   useApiCheck, type Editor, type Protocols,
 } from "../settings/ConnectionForm";
 import { LocalAsrPanel } from "../settings/LocalAsrPanel";
 import {
-  activeGateway, API_SERVICES, applyUiMode, changeProfile, connectionDraft, draftVoice, editConnection,
+  activeGateway, API_SERVICES, applyUiMode, changeProfile, checkable, connectionDraft, draftVoice, editConnection,
   initialWelcomeDraft, localAKindOf, localAsrFields, settingsPatch, uiModeOf,
   type ConnectionDraft, type UiMode,
 } from "../shared/connection";
@@ -25,12 +25,6 @@ const ACCESS: { kind: AccessKind; name: string; why: string; optional?: boolean 
   { kind: "screen", name: t("Screen Recording"), why: t("Lets it see the screen, so it knows where to click.") },
   { kind: "accessibility", name: t("Accessibility"), why: t("Lets it move the mouse and type. Leave it off if you only want it to point things out.") },
   { kind: "microphone", name: t("Microphone"), why: t("Lets you speak instead of typing."), optional: true },
-];
-
-const POLICIES: { id: ClientSettings["policy"]; name: string; detail: string }[] = [
-  { id: "guide", name: t("Just show me"), detail: t("It circles the spot and you click. Good for a first try.") },
-  { id: "strict", name: t("Ask me more often"), detail: t("It can act, and more steps need your confirmation.") },
-  { id: "balanced", name: t("Go ahead"), detail: t("It keeps working and stops to ask before sensitive steps.") },
 ];
 
 async function send<T>(url: string, method: string, body: unknown, token = ""): Promise<T> {
@@ -73,14 +67,11 @@ function AccessStep({ access, refresh }: { access: DesktopAccess; refresh: () =>
   );
 }
 
-/** Codex uses its own login and the script needs no service, so neither has an address to check. */
-const checkable = (draft: ConnectionDraft) => draft.profile === null && !["codex", "mock", ""].includes(draft.provider);
-
-function ModelStep({ http, token, editor, mode, onChooseMode, onChooseLocalTab, onChooseOllama, protocols, busy, setBusy, api, skipCheck }: {
+function ModelStep({ http, token, editor, mode, onChooseMode, onChooseLocalTab, onChooseOllama, protocols, busy, setBusy, api, skipCheck, submit }: {
   http: string; token: string; editor: Editor; mode: UiMode; onChooseMode: (mode: UiMode) => void;
   onChooseLocalTab: () => void; onChooseOllama: () => void;
   protocols: Protocols; busy: boolean; setBusy: (busy: boolean) => void;
-  api: ReturnType<typeof useApiCheck>; skipCheck: () => void;
+  api: ReturnType<typeof useApiCheck>; skipCheck: () => void; submit: () => void;
 }) {
   const { draft, saved, update } = editor;
   const direct = draft.profile === null;
@@ -139,7 +130,8 @@ function ModelStep({ http, token, editor, mode, onChooseMode, onChooseLocalTab, 
       </div>
       <div className="form">
         {mode === "cloud_a" ? (
-          <ApiFields saved={saved} draft={draft} update={change} cloudOnly minimal protocols={protocols} models={api.models} />
+          <ApiFields saved={saved} draft={draft} update={change} cloudOnly minimal protocols={protocols} models={api.models}
+            failed={api.notice?.ok === false} onSubmit={submit} />
         ) : (
           <SimpleLocalFields saved={saved} draft={draft} update={change} mode={mode}
             onChooseFullDuplex={() => { setResult(null); api.clear(); onChooseMode("local_b"); }}
@@ -177,7 +169,7 @@ function ReadyStep({ policy, choose, mac, http, token, saved }: {
           </label>)}
       </div>
       {saved.local_asr?.enabled && (
-        <LocalAsrPanel key={saved.connection_revision} http={http} token={token} saved={saved} onDownload={() => undefined} />
+        <LocalAsrPanel key={saved.connection_revision} http={http} token={token} saved={saved} />
       )}
       <dl className="keys">
         <div><dt>{t("Open the input box")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>{t("Space")}</kbd></dd></div>
@@ -352,7 +344,7 @@ export function WelcomeApp() {
           {step === "access" && access && <AccessStep access={access} refresh={refresh} />}
           {step === "model" && editor && <ModelStep http={http} token={token} editor={editor} mode={mode}
             onChooseMode={chooseMode} onChooseLocalTab={chooseLocalTab} onChooseOllama={chooseOllama}
-            protocols={protocols} busy={busy} setBusy={setBusy} api={api} skipCheck={() => void next(true)} />}
+            protocols={protocols} busy={busy} setBusy={setBusy} api={api} skipCheck={() => void next(true)} submit={() => void next()} />}
           {step === "ready" && editor && <ReadyStep policy={editor.draft.policy} choose={policy => editor.update({ policy })}
             mac={access?.platform === "darwin"} http={http} token={token} saved={editor.saved} />}
         </fieldset>

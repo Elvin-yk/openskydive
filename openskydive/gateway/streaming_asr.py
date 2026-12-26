@@ -7,22 +7,22 @@ online recognizer. Only an endpoint or an explicit flush can finish speech.
 from __future__ import annotations
 
 from collections import deque
+import hashlib
 import importlib.util
 import io
 import logging
 import os
 from pathlib import Path
 import re
-import tempfile
 import threading
 import time
 import urllib.request
-from typing import Any, Iterator
+from typing import Any, Iterator, NamedTuple
 import wave
 
 try:
     import numpy as np
-except ImportError:  # Base installations can still use the gateway without local speech.
+except ImportError:  # A partial installation can still use the gateway without local speech.
     np = None
 
 from ..config import default_home
@@ -33,10 +33,36 @@ SAMPLE_RATE = 16000
 MAX_AUDIO_FILE_BYTES = 15 * 1024 * 1024
 MAX_DECODED_SAMPLES = MAX_AUDIO_FILE_BYTES // 2  # Mono PCM16 at SAMPLE_RATE.
 VAD_WINDOW_SAMPLES = 512  # 32 ms @ 16 kHz (Silero VAD native frame)
-DEFAULT_PARAFORMER_REPO = "csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en"
-DEFAULT_SENSEVOICE_REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
-DEFAULT_SILERO_VAD_URL = (
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+HUGGING_FACE = "https://huggingface.co"
+
+
+class ModelFile(NamedTuple):
+    """A published file. Native code parses it, so accept only these exact bytes."""
+
+    url: str
+    size: int
+    sha256: str
+
+
+def _hugging_face(repo: str, revision: str, files: dict[str, tuple[int, str]]) -> dict[str, ModelFile]:
+    return {name: ModelFile(f"{HUGGING_FACE}/{repo}/resolve/{revision}/{name}", size, digest)
+            for name, (size, digest) in files.items()}
+
+
+PARAFORMER_FILES = _hugging_face(
+    "csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en", "8e40c43232a1c5c66c82111efc5820d3accca11b", {
+        "encoder.int8.onnx": (165462184, "81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a"),
+        "decoder.int8.onnx": (71664561, "f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f"),
+        "tokens.txt": (75756, "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6"),
+    })
+SENSEVOICE_FILES = _hugging_face(
+    "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17", "2365baeacb507f821a0c8120fcee3d484dba7a07", {
+        "model.int8.onnx": (239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
+        "tokens.txt": (315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
+    })
+SILERO_VAD = ModelFile(
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
+    643854, "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
 )
 DEFAULT_MODEL_SUBDIR = "streaming-paraformer-bilingual-zh-en"
 DEFAULT_SENSEVOICE_SUBDIR = "sense-voice-zh-en-ja-ko-yue-int8"
@@ -88,7 +114,7 @@ def sherpa_onnx_installed() -> bool:
 
 def _require_numpy() -> None:
     if np is None:
-        raise RuntimeError("Local streaming speech requires NumPy. Install openskydive[asr].")
+        raise RuntimeError("Local streaming speech requires NumPy. Install openskydive again.")
 
 
 def default_sherpa_models_dir() -> Path:
@@ -118,37 +144,51 @@ def _find_model_files(base_dir: Path) -> tuple[Path, Path, Path, Path] | None:
     return None
 
 
+def _download(file: ModelFile, dest: Path) -> None:
+    """Fetch one pinned file. Resume an interrupted transfer and expose only verified bytes."""
+    if dest.exists() and dest.stat().st_size:
+        return
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    url = file.url
+    mirror = os.environ.get("HF_ENDPOINT", "").strip().rstrip("/")
+    if mirror and url.startswith(HUGGING_FACE + "/"):
+        url = mirror + url[len(HUGGING_FACE):]
+    # The digest in the name keeps bytes of another model version out of a resumed file.
+    pending = dest.with_name(f"{dest.name}.{file.sha256[:12]}.part")
+    start = pending.stat().st_size if pending.exists() else 0
+    if start < file.size:
+        logger.info("Downloading %s (%.1f MB)", dest.name, file.size / 1e6)
+        request = urllib.request.Request(url, headers={"User-Agent": "openskydive"})
+        if start:
+            request.add_header("Range", f"bytes={start}-")
+        with urllib.request.urlopen(request, timeout=60) as response:
+            # A server may ignore the range and send the whole file again.
+            with pending.open("ab" if start and response.status == 206 else "wb") as out:
+                while chunk := response.read(1 << 20):
+                    out.write(chunk)
+                    if out.tell() > file.size:
+                        break
+    if pending.stat().st_size < file.size:
+        raise OSError(f"The download of {dest.name} was interrupted.")
+    digest = hashlib.sha256()
+    with pending.open("rb") as saved:
+        while chunk := saved.read(1 << 20):
+            digest.update(chunk)
+    if digest.hexdigest() != file.sha256:
+        pending.unlink()
+        raise ValueError(f"The downloaded {dest.name} does not match its expected checksum.")
+    pending.replace(dest)
+
+
 def ensure_sherpa_models(base_dir: Path | None = None) -> tuple[Path, Path, Path, Path]:
     """Ensure Streaming Paraformer (bilingual ZH/EN int8) and Silero VAD ONNX files exist."""
     root = (base_dir or default_sherpa_models_dir()).expanduser()
     found = _find_model_files(root)
     if found is not None:
         return found
-
-    para_dir = root / DEFAULT_MODEL_SUBDIR
-    para_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        from huggingface_hub import hf_hub_download
-    except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(
-            "huggingface_hub is required to auto-download sherpa-onnx Streaming Paraformer weights"
-        ) from exc
-
-    for fname in ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"):
-        dest = para_dir / fname
-        if not dest.exists() or dest.stat().st_size == 0:
-            logger.info("Downloading %s/%s -> %s", DEFAULT_PARAFORMER_REPO, fname, dest)
-            hf_hub_download(
-                repo_id=DEFAULT_PARAFORMER_REPO,
-                filename=fname,
-                local_dir=str(para_dir),
-            )
-
-    vad_path = root / "silero_vad.onnx"
-    if not vad_path.exists() or vad_path.stat().st_size == 0:
-        logger.info("Downloading silero_vad.onnx -> %s", vad_path)
-        urllib.request.urlretrieve(DEFAULT_SILERO_VAD_URL, str(vad_path))
-
+    for name, file in PARAFORMER_FILES.items():
+        _download(file, root / DEFAULT_MODEL_SUBDIR / name)
+    _download(SILERO_VAD, root / "silero_vad.onnx")
     found = _find_model_files(root)
     if found is None:
         raise RuntimeError(f"Failed to locate downloaded sherpa-onnx models under {root}")
@@ -278,39 +318,9 @@ def ensure_sensevoice_models(base_dir: Path | None = None) -> tuple[Path, Path, 
     if os.environ.get("HF_HUB_OFFLINE") == "1":
         raise FileNotFoundError("SenseVoice and Silero VAD are not cached for offline use.")
 
-    sv_dir = root / DEFAULT_SENSEVOICE_SUBDIR
-    sv_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        from huggingface_hub import hf_hub_download
-    except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(
-            "huggingface_hub is required to auto-download sherpa-onnx SenseVoice-Small weights"
-        ) from exc
-
-    for fname in ("model.int8.onnx", "tokens.txt"):
-        dest = sv_dir / fname
-        if not dest.exists() or dest.stat().st_size == 0:
-            logger.info("Downloading %s/%s -> %s", DEFAULT_SENSEVOICE_REPO, fname, dest)
-            hf_hub_download(
-                repo_id=DEFAULT_SENSEVOICE_REPO,
-                filename=fname,
-                local_dir=str(sv_dir),
-            )
-
-    vad_path = root / "silero_vad.onnx"
-    if not vad_path.exists() or vad_path.stat().st_size == 0:
-        logger.info("Downloading silero_vad.onnx -> %s", vad_path)
-        # The client may stop the worker in mid-download. Never expose a
-        # partial VAD as a completed model on the next launch.
-        with tempfile.NamedTemporaryFile(dir=root, prefix="silero-", suffix=".part", delete=False) as tmp:
-            pending = Path(tmp.name)
-        try:
-            urllib.request.urlretrieve(DEFAULT_SILERO_VAD_URL, str(pending))
-            if not pending.stat().st_size:
-                raise RuntimeError("Downloaded Silero VAD file is empty.")
-            pending.replace(vad_path)
-        finally:
-            pending.unlink(missing_ok=True)
+    for name, file in SENSEVOICE_FILES.items():
+        _download(file, root / DEFAULT_SENSEVOICE_SUBDIR / name)
+    _download(SILERO_VAD, root / "silero_vad.onnx")
 
     found = _find_sensevoice_files(root)
     if found is None:

@@ -258,7 +258,7 @@ def smoke_desktop(work: Path, archive: Path, version: str) -> None:
         run(work / "OpenSkydive.exe", "--check", app / "electron" / script,
             env={**os.environ, "ELECTRON_RUN_AS_NODE": "1"}, cwd=work, timeout=30)
     python = work / "resources/python/python.exe"
-    run(python, "-c", "import aiohttp, comtypes, mss, PIL, openskydive.server", cwd=work)
+    run(python, "-c", "import aiohttp, comtypes, mss, numpy, PIL, sherpa_onnx, openskydive.server", cwd=work)
     smoke_cli(work, [python, "-m", "openskydive"], version)
     smoke_daemon(work, python, version)
 

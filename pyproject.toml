@@ -33,6 +33,9 @@ dependencies = [
   "Pillow>=10.1",
   "mss>=9.0",
   "comtypes>=1.4.8,<2; sys_platform == 'win32'",
+  # Offline voice. The marker lists the platforms with prebuilt wheels, so an install never needs a compiler.
+  "numpy>=1.23",
+  "sherpa-onnx>=2.0,<3; platform_machine in 'x86_64 AMD64 arm64 aarch64'",
 ]
 
 [project.optional-dependencies]
@@ -42,7 +45,7 @@ dev = [
 ]
 browser = ["playwright>=1.53,<2"]
 qwen-stream = ["torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors", "peft>=0.17"]
-asr = ["numpy>=1.23", "sherpa-onnx", "huggingface-hub"]
+asr = []  # Included in the base install. Kept so that older instructions still work.
 omni = [
   "torch>=2.8", "torchvision", "transformers>=5.17,<6", "safetensors",
   "accelerate>=1.0", "peft>=0.17", "numpy>=1.23",

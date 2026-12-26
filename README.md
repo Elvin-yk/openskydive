@@ -61,7 +61,7 @@ Ollama runs on your computer and needs no key. For any other service that accept
 
 ## Configure a task
 
-Desktop Settings organizes everyday options into four cards (**AI model**, **Voice**, **Permissions**, and **Keyboard shortcuts**) with **Advanced settings** collapsed below.
+Desktop Settings has three everyday cards: **AI model**, **Voice** and **Permissions**. Pick a service, paste its key and save. The suggested model is already selected. **Keyboard shortcuts** and **Advanced settings** are collapsed below.
 
 | Mode | What you need | When to use it |
 | --- | --- | --- |
@@ -70,7 +70,7 @@ Desktop Settings organizes everyday options into four cards (**AI model**, **Voi
 | A · Direct API with [Codex CLI](QUICKSTART.md#try-codex-cli) | Existing CLI login and an optional model override | Experimental. Screenshots and instructions go to OpenAI. Choose an independent speech service or leave the microphone off. |
 | B · Continuous stream | A gateway advertising `continuous.v1` | Experimental full-duplex mode that streams changing frames during speech. Use native audio on local Omni, streaming ASR, or keyboard only. See the [local setup](QUICKSTART.md#b-local-audiovisual-streaming-on-one-gpu). |
 
-For voice input in A, you can enable the built-in local streaming recognizer (SenseVoice + Silero VAD, downloaded on demand in Settings), connect a separate Whisper-compatible or streaming ASR service, use gateway ASR, or stay keyboard-only. Saying a stop phrase (such as "stop" or "暂停") halts the active task while keeping the microphone ready for the next instruction.
+For voice input in A, you can enable the built-in local streaming recognizer (SenseVoice + Silero VAD, included with the client; turn on **Voice** in Settings and save, and its 240 MB model downloads once), connect a separate Whisper-compatible or streaming ASR service, use gateway ASR, or stay keyboard-only. Saying a stop phrase (such as "stop" or "暂停") halts the active task while keeping the microphone ready for the next instruction.
 
 In B, enabling the HUD microphone also starts sending screen updates to the policy gateway, even between tasks. Stop the microphone to end this session. With independent ASR the recognizer receives the audio and the policy receives only the final text and screen observations.
 

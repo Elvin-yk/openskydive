@@ -19,6 +19,7 @@ def worker_environment() -> dict[str, str]:
             "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "PROGRAMFILES", "TEMP", "TMP", "TMPDIR",
             "LD_LIBRARY_PATH", "LANG", "LC_ALL", "VIRTUAL_ENV", "CUDA_PATH", "CUDA_HOME",
             "CUDA_VISIBLE_DEVICES", "PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF", "OMP_NUM_THREADS",
+            "SSL_CERT_FILE", "SSL_CERT_DIR",
         }
     }
     return {**env, "HF_HUB_OFFLINE": "1", "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}

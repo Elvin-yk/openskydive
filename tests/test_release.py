@@ -183,6 +183,10 @@ def test_macos_image_is_built_only_for_releases_from_pinned_inputs():
 
     windows = {name for name in locked("windows-runtime.txt") if not name.startswith("comtypes==")}
     assert locked("macos-runtime.txt") == windows
+    # The apps have no pip. Whatever a normal installation brings must already be inside them.
+    project = release.tomllib.loads((release.ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    required = {re.match(r"[\w-]+", item)[0].lower() for item in project["dependencies"] if "win32" not in item}
+    assert required <= {name.split("==")[0] for name in windows} and "sherpa-onnx" in required
 
 
 def test_every_built_page_ships_in_both_desktop_bundles():

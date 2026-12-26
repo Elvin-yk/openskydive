@@ -1,18 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { daemonHeaders } from "../shared/client";
 import { localAsrError } from "../shared/connection";
 import { t } from "../shared/i18n";
 import type { ClientSettings, LocalAsrStatus } from "../shared/types";
 
-const labels: Record<LocalAsrStatus["state"], string> = {
-  disabled: t("Off"), starting: t("Checking the local service"), loading: t("Loading the speech model"), downloading: t("Downloading the speech model"),
-  ready: t("Ready"), external: t("Connected to an existing service"), failed: t("Unavailable"), stopping: t("Shutting down"),
-};
-
 type Status = LocalAsrStatus & { connection_revision?: number };
 
-export function LocalAsrPanel({ http, token = "", saved, onDownload, compact = false, plain = false }: {
-  http: string; token?: string; saved: ClientSettings; onDownload: () => void; compact?: boolean; plain?: boolean;
+/** `autoDownload` is for someone who just saved after reading that offline voice needs a download. */
+export function LocalAsrPanel({ http, token = "", saved, autoDownload = false }: {
+  http: string; token?: string; saved: ClientSettings; autoDownload?: boolean;
 }) {
   const [status, setStatus] = useState<Status | undefined>(saved.local_asr);
   const [requesting, setRequesting] = useState(false);
@@ -42,7 +38,6 @@ export function LocalAsrPanel({ http, token = "", saved, onDownload, compact = f
 
   async function download() {
     setRequesting(true);
-    onDownload();
     setError("");
     try {
       const response = await fetch(url, {
@@ -58,45 +53,36 @@ export function LocalAsrPanel({ http, token = "", saved, onDownload, compact = f
     }
   }
 
+  const failed = status?.state === "failed";
+  const wanted = autoDownload && failed && status.reason === "models";
+  const started = useRef(false);
+  useEffect(() => {
+    if (!wanted || started.current) return;
+    started.current = true;
+    void download();
+  });
+
   if (!saved.local_asr) return <p>{t("This version of the local service can't start it automatically. Update and restart.")}</p>;
-  if (!active) return <p>{plain
-    ? t("Offline voice starts automatically after you save. Audio stays on this computer.")
-    : t("After you save, SenseVoice and Silero VAD (CPU) start on this computer and then with every launch. Testing can start them temporarily without opening the microphone.")}</p>;
-  if (!status) return <p className="error">{t("Can't read the local ASR status right now.")}</p>;
+  if (!active) return <p>{t("The first time, saving downloads a voice pack of about 240 MB. Audio stays on this computer.")}</p>;
+  if (!status) return <p className="error">{t("Can't read the offline voice status right now.")}</p>;
   if (status.connection_revision != null && status.connection_revision !== saved.connection_revision) {
     return <p>{t("The connection changed. Open Settings again.")}</p>;
   }
-  const running = status.state === "ready" || status.state === "external";
-  const failed = status.state === "failed";
   const missing = failed && ["models", "download"].includes(status.reason);
-  if (plain) {
-    return (
-      <div className="asr-status plain">
-        {running && <p className="ok" role="status">{t("Offline voice is ready. Audio stays on this computer.")}</p>}
-        {["starting", "loading", "downloading"].includes(status.state) && <>
-          <p role="status">{t("Preparing offline voice…")}</p>
-          <progress aria-label={t("Preparing local ASR")} />
-        </>}
-        {failed && !missing && <p className="error" role="status">{localAsrError(status.reason)}</p>}
+  const working = requesting || (wanted && !error) || ["starting", "loading", "downloading"].includes(status.state);
+  return (
+    <div className="asr-status">
+      {["ready", "external"].includes(status.state) && <p className="ok" role="status">{t("Offline voice is ready. Audio stays on this computer.")}</p>}
+      {working ? <>
+        <p role="status">{status.state === "downloading" ? t("Downloading the voice pack. You can close this window.") : t("Preparing offline voice…")}</p>
+        <progress aria-label={t("Preparing offline voice…")} />
+      </> : failed && <>
+        {status.reason !== "models" && <p className="error" role="status">{localAsrError(status.reason)}</p>}
         {missing && <>
-          <p role="status">{t("Download the offline voice pack once to use voice on this computer.")}</p>
-          <button type="button" className="btn" disabled={requesting} onClick={download}>{t("Download voice pack")}</button>
+          <p>{t("Voice needs a one-time download of about 240 MB.")}</p>
+          <button type="button" className="btn" onClick={download}>{t("Download voice pack")}</button>
           {error && <p className="error">{error}</p>}
         </>}
-      </div>
-    );
-  }
-  return (
-    <div className={compact ? "asr-status compact" : "asr-status"}>
-      <strong role="status" className={running ? "ok" : failed ? "error" : ""}>{t("Local ASR · {labels}", { labels: labels[status.state] })}</strong>
-      {!compact && (status.state === "external" ? <p>{t("Uses a streaming recognizer that was already running. It keeps running after you quit.")}</p> :
-        <p>{t("SenseVoice + Silero VAD · CPU · Starts and quits with OpenSkydive. Recognition begins only when the microphone is on.")}</p>)}
-      {["starting", "loading", "downloading"].includes(status.state) && <progress aria-label={t("Preparing local ASR")} />}
-      {failed && status.reason !== "models" && <p>{localAsrError(status.reason)}</p>}
-      {missing && <>
-        <p>{t("The speech model has to be downloaded from Hugging Face and GitHub. Only model files are downloaded. No audio is sent.")}</p>
-        <button type="button" className="btn" disabled={requesting} onClick={download}>{t("Download and start")}</button>
-        {error && <p className="error">{error}</p>}
       </>}
     </div>
   );

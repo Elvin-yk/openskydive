@@ -20,6 +20,7 @@ from openskydive.gateway.streaming_asr import (
     SenseVoiceVadSession,
     SherpaStreamingASR,
     StreamingASRSession,
+    cached_sensevoice_dir,
     sherpa_onnx_installed,
 )
 from openskydive.gateway.stt import GatewaySTT
@@ -47,8 +48,21 @@ def test_sensevoice_formatting_is_an_explicit_process_option(monkeypatch, tmp_pa
     assert load.call_args.kwargs["use_itn"] is expected
 
 
+def test_automatic_backend_never_starts_a_model_download(monkeypatch, tmp_path):
+    from openskydive.gateway import stt
+
+    monkeypatch.setattr(stt, "sherpa_onnx_installed", lambda: True)
+    monkeypatch.setattr(stt, "faster_whisper_installed", lambda: False)
+    monkeypatch.setattr(stt, "cached_sensevoice_dir", lambda: None)
+    assert GatewaySTT().mode == "off"
+    assert GatewaySTT(backend="sensevoice").mode == "sensevoice"
+    monkeypatch.setattr(stt, "cached_sensevoice_dir", lambda: tmp_path)
+    automatic = GatewaySTT()
+    assert automatic.mode == "sensevoice" and automatic._sherpa_dir == str(tmp_path)
+
+
 def test_base_gateway_without_numpy():
-    # Simulate the base installation in a fresh interpreter even on ML workstations.
+    # A platform without prebuilt wheels, or a damaged installation, must still serve everything else.
     code = """
 import sys
 sys.modules['numpy'] = None
@@ -59,9 +73,9 @@ assert asr.wav_bytes_to_float32_16k(b'RIFF' + bytes(64)) is None
 try:
     asr.StreamingASRSession(None, None)
 except RuntimeError as exc:
-    assert 'openskydive[asr]' in str(exc)
+    assert 'Install openskydive again' in str(exc)
 else:
-    raise AssertionError('expected missing optional speech dependency')
+    raise AssertionError('expected missing speech dependency')
 """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=30)
 
@@ -144,11 +158,12 @@ def test_gateway_audio_stream_websocket_and_health():
 
 def test_gateway_audio_stream_live_sherpa_websocket():
     """End-to-end real sherpa-onnx Streaming Paraformer + Silero VAD WebSocket handshake & feed."""
-    if not sherpa_onnx_installed():
-        pytest.skip("Install the optional ASR extra for local model tests")
+    models = cached_sensevoice_dir()
+    if not sherpa_onnx_installed() or models is None:
+        pytest.skip("Download the offline voice pack for local model tests")
 
     async def scenario():
-        stt = GatewaySTT(backend="sherpa")
+        stt = GatewaySTT(backend="sherpa", sherpa_dir=str(models))
         assert stt.supports_streaming is True
         reg = AdapterRegistry()
         app = create_gateway_app(Settings(), registry=reg, stt=stt)

@@ -6,7 +6,7 @@ import {
   CONNECTION_PRESETS, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, applyUiMode, architectureFor, changeProfile, connectionDraft,
   connectionFields, canShareControls, draftVoice, editConnection, hasAdvancedConfig, initialWelcomeDraft,
   isLoopbackUrl, localAKindOf, profileOf, resolveRecordedInput, settingsPatch, uiModeOf, voiceInput, voiceRoute,
-  catalogNotice, localAsrError, speechEndpoint, usesLocalAsr,
+  cannotTranscribe, catalogNotice, checkable, connectionChanged, localAsrError, speechEndpoint, usesLocalAsr,
 } from "../src/shared/connection.ts";
 import { DaemonClient, plannerSummary, SpeechCapture, speechDisposition, validVoiceText } from "../src/shared/client.ts";
 import {
@@ -1179,6 +1179,13 @@ test("failed, redirected or malformed clip responses cannot become speech comman
   assert.equal((await client.transcribeAudio(audio)).text, result.text);
 });
 
+test("only the official DeepSeek address is known to lack transcription", () => {
+  assert.ok(cannotTranscribe({ provider: "deepseek", baseUrl: "https://api.deepseek.com/v1/" }));
+  assert.ok(!cannotTranscribe({ provider: "deepseek", baseUrl: "http://127.0.0.1:8000/v1" }));
+  assert.ok(!cannotTranscribe({ provider: "openai", baseUrl: "https://api.openai.com/v1" }));
+  assert.ok(!cannotTranscribe({}));
+});
+
 test("shared voice route reports unavailable when direct base_url is blank", () => {
   const base = { gateway_profile: "auto", gateway_url: "", stt_base_url: "", has_stt_api_key: false, provider: "openai" };
   assert.equal(voiceRoute({ ...base, voice_input: "shared", base_url: "" }), "unavailable");
@@ -1257,8 +1264,39 @@ test("simplified 3-mode helpers derive state without persisting preset names", (
   assert.equal(hasAdvancedConfig(localA, fresh), false);
   assert.equal(hasAdvancedConfig(localB, fresh), false);
   assert.equal(hasAdvancedConfig({ ...welcome, provider: "codex" }, fresh), true);
-  assert.equal(hasAdvancedConfig({ ...welcome, visionOnly: true }, fresh), true);
+  assert.equal(hasAdvancedConfig({ ...welcome, record: true }, fresh), true);
+  assert.equal(hasAdvancedConfig({ ...welcome, policy: "off" }, fresh), true);
+  assert.equal(hasAdvancedConfig({ ...welcome, policy: "permissive" }, fresh), true);
+  // Neither of these needs a field from Advanced, so an everyday setup stays short.
+  assert.equal(hasAdvancedConfig({ ...welcome, visionOnly: true }, fresh), false);
+  assert.equal(hasAdvancedConfig({ ...welcome, voice: "shared" }, fresh), false);
   assert.equal(hasAdvancedConfig({ ...localA, profile: "step" }, fresh), true);
   assert.equal(hasAdvancedConfig({ ...localA, baseUrl: "http://127.0.0.1:8000/v1" }, fresh), true);
   assert.equal(hasAdvancedConfig({ ...localB, voice: "stream", sttUrl: LOCAL_ASR }, fresh), true);
+});
+
+test("saving checks the model connection only when the draft changes it", () => {
+  const saved = {
+    provider: "deepseek", model: "deepseek-flash", base_url: "https://api.deepseek.com/v1",
+    effective_base_url: "https://api.deepseek.com/v1", has_api_key: true, gateway_url: "", gateway_profile: "auto",
+    policy: "balanced", voice_input: "off", openai_tool_calling: false, openai_json_format: "compact", max_steps: 40,
+  };
+  const draft = connectionDraft(saved);
+  assert.equal(connectionChanged(draft, saved), false);
+  // Voice, permissions and limits never reach the model service, so they must not cost a request.
+  for (const fields of [{ voice: "stream", sttUrl: LOCAL_ASR }, { policy: "guide" }, { maxSteps: "9" }, { visionOnly: true },
+    { apiKey: "  " }, { baseUrl: "https://api.deepseek.com/v1/" }]) {
+    assert.equal(connectionChanged({ ...draft, ...fields }, saved), false, JSON.stringify(fields));
+  }
+  for (const fields of [{ apiKey: "new" }, { model: "other" }, { output: "tools" }, { baseUrl: "https://example.com/v1" },
+    { provider: "openai" }, { profile: "continuous" }]) {
+    assert.equal(connectionChanged({ ...draft, ...fields }, saved), true, JSON.stringify(fields));
+  }
+  // Leaving a gateway starts sending screenshots to the direct service.
+  const gatewaySaved = { ...saved, gateway_url: LOCAL_GATEWAY, gateway_profile: "step" };
+  assert.equal(connectionChanged({ ...connectionDraft(gatewaySaved), profile: null, provider: "deepseek" }, gatewaySaved), true);
+  assert.equal(checkable(draft), true);
+  for (const fields of [{ provider: "codex" }, { provider: "mock" }, { provider: "" }, { profile: "step" }]) {
+    assert.equal(checkable({ ...draft, ...fields }), false, JSON.stringify(fields));
+  }
 });

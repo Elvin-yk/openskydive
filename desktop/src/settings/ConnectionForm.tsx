@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { daemonHeaders } from "../shared/client";
 import {
-  activeGateway, API_SERVICES, architectureFor, catalogNotice, changeProfile, checkApi, connectionDraft, draftVoice,
+  activeGateway, API_SERVICES, architectureFor, cannotTranscribe, catalogNotice, changeProfile, checkApi, connectionDraft, draftVoice,
   isLoopbackUrl, isVisualGatewayProfile, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY,
   localAKindOf, localAsrFields, ownApi, savedApiKey, savedSpeechKey, serviceForKey, serviceOf, supportsSharedStt, uiModeOf, usesLocalAsr,
   visualProfileLabel, voiceChoices, type ApiService, type ConnectionDraft, type LocalAKind, type UiMode,
@@ -15,6 +15,12 @@ export type Editor = {
   draft: ConnectionDraft;
   update: (changes: Partial<ConnectionDraft>) => void;
 };
+
+export const POLICIES: { id: ClientSettings["policy"]; name: string; detail: string }[] = [
+  { id: "guide", name: t("Just show me"), detail: t("It circles the spot and you click. Good for a first try.") },
+  { id: "strict", name: t("Ask me more often"), detail: t("It can act, and more steps need your confirmation.") },
+  { id: "balanced", name: t("Go ahead"), detail: t("It keeps working and stops to ask before sensitive steps.") },
+];
 
 // Whisper codes in their own names. Automatic detection covers the rest.
 const SPOKEN_LANGUAGES: Record<string, string> = {
@@ -93,15 +99,23 @@ export const CHECK_HINT = t("The check sends one built-in picture, never your sc
 
 const TYPE_ID = ":type";
 
-function ModelField({ service, draft: d, update, models }: Pick<Editor, "draft" | "update"> & {
-  service?: ApiService; models: string[];
+/** `quiet` keeps a suggested model on one line until someone wants to change it or a check rejects it. */
+function ModelField({ service, draft: d, update, models, quiet = false, failed = false }: Pick<Editor, "draft" | "update"> & {
+  service?: ApiService; models: string[]; quiet?: boolean; failed?: boolean;
 }) {
   const [typing, setTyping] = useState(false);
+  const [open, setOpen] = useState(false);
+  // Without a model list the check never got as far as the model.
+  if (failed && models.length > 0 && !open) setOpen(true);
   const suggested = (service?.models ?? []).filter(name => !models.length || models.includes(name));
   if (d.model && !suggested.includes(d.model) && !models.includes(d.model)) suggested.unshift(d.model);
   const others = models.filter(name => !suggested.includes(name));
   const list = suggested.length + others.length > 0;
   const label = t("Vision model");
+  if (quiet && !open && d.model) {
+    return <p className="row"><span>{t("Model: {model}", { model: d.model })}</span>
+      <button type="button" className="link" onClick={() => setOpen(true)}>{t("Change")}</button></p>;
+  }
   if (typing || !list) {
     return (
       <div className="field">
@@ -150,8 +164,8 @@ export function ApiAdvancedFields({ draft: d, update }: Editor) {
   );
 }
 
-export function ApiFields({ saved, draft: d, update, protocols, models, cloudOnly = false, minimal = false }: Editor & {
-  protocols: Protocols; models: string[]; cloudOnly?: boolean; minimal?: boolean;
+export function ApiFields({ saved, draft: d, update, protocols, models, cloudOnly = false, minimal = false, failed = false, onSubmit }: Editor & {
+  protocols: Protocols; models: string[]; cloudOnly?: boolean; minimal?: boolean; failed?: boolean; onSubmit?: () => void;
 }) {
   const [custom, setCustom] = useState(false);
   const [recognized, setRecognized] = useState("");
@@ -239,12 +253,16 @@ export function ApiFields({ saved, draft: d, update, protocols, models, cloudOnl
               <div className="row"><label htmlFor="api-key">{t("API key")}{savedApiKey(d, saved) && <small>{t("Saved")}</small>}</label>
                 {service && keyPage && <button type="button" className="link"
                   onClick={() => keyPage(d.baseUrl.trim().startsWith(service.intl || "-") ? `${service.id}-intl` : service.id)}>{t("Get a key ↗")}</button>}</div>
-              <input id="api-key" type="password" autoComplete="new-password" value={d.apiKey} onChange={e => changeKey(e.target.value)}
+              {/* Picking a service leads straight to its key. */}
+              <input key={service?.id} id="api-key" type="password" autoComplete="new-password" autoFocus={!savedApiKey(d, saved)}
+                value={d.apiKey} onChange={e => changeKey(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) onSubmit?.(); }}
                 placeholder={savedApiKey(d, saved) ? t("Leave blank to keep the saved key") : service ? t("Paste your key here") : t("Leave blank if no key is needed")} />
               {recognized && recognized === service?.name ? <small role="status">{t("This is a {service} key, so {service} is now selected.", { service: recognized })}</small>
                 : !minimal && service && <small>{t("Saved on this computer and sent only to {service}.", { service: service.name })}</small>}
             </div>}
-          <ModelField key={`${d.provider} ${service?.id}`} service={service} draft={d} update={update} models={models} />
+          <ModelField key={`${d.provider} ${service?.id}`} service={service} draft={d} update={update} models={models}
+            quiet={minimal && !!service} failed={failed} />
           {!cloudOnly && ["openai", "deepseek"].includes(d.provider) && (
             <details>
               <summary>{t("Output and compatibility · {value}", { value: d.output === "tools" ? t("Tool calls") : d.output })}</summary>
@@ -256,12 +274,11 @@ export function ApiFields({ saved, draft: d, update, protocols, models, cloudOnl
   );
 }
 
-export function LocalAFields({ saved, draft: d, update, protocols, models, minimal = false }: Editor & {
-  protocols: Protocols; models: string[]; minimal?: boolean;
+export function LocalAFields({ saved, draft: d, update, protocols, models }: Editor & {
+  protocols: Protocols; models: string[];
 }) {
   const kind: LocalAKind = localAKindOf(d);
   const ollama = API_SERVICES.find(item => item.id === "ollama")!;
-  const keyPage = window.skydiveShell?.openKeyPage;
   const selectKind = (next: LocalAKind) => {
     if (next === kind) return;
     if (next === "ollama") {
@@ -319,12 +336,6 @@ export function LocalAFields({ saved, draft: d, update, protocols, models, minim
         <button type="button" aria-pressed={kind === "local_http"} onClick={() => selectKind("local_http")}>{t("Local API")}</button>
         <button type="button" aria-pressed={kind === "gateway"} onClick={() => selectKind("gateway")}>{t("Local gateway")}</button>
       </div>
-      {!minimal && <p>{t("Same turn-based ASR + vision LLM workflow as Cloud API, running on this computer.")}</p>}
-      {kind === "ollama" && <>
-        <p>{t("Runs on this computer and needs no key. Install Ollama, then run “ollama pull {model}”.", { model: ollama.models[0] })}{" "}
-          {keyPage && <button type="button" className="link" onClick={() => keyPage(ollama.id)}>{t("Get Ollama ↗")}</button>}</p>
-        <ModelField key="local-ollama" service={ollama} draft={d} update={update} models={models} />
-      </>}
       {kind === "local_http" && <>
         <div className="fields">
           <label className="field">
@@ -377,6 +388,8 @@ export function GatewayFields({ saved, draft, update }: Editor) {
   );
 }
 
+const OFFLINE = ":offline";
+
 export function VoiceFields({ draft: d, saved, update, capabilities }: Editor & { capabilities?: GatewayCapabilities | null }) {
   const voice = draftVoice(d, saved, capabilities);
   const choices = voiceChoices(d.profile, d.provider, capabilities)
@@ -384,31 +397,35 @@ export function VoiceFields({ draft: d, saved, update, capabilities }: Editor & 
   const transcribes = ["shared", "whisper", "gateway", "stream"].includes(voice);
   const streaming = voice === "stream" || (d.profile === "continuous" && voice === "gateway");
   const local = usesLocalAsr(d, saved);
+  const choose = (id: string) => {
+    if (id === OFFLINE) update(localAsrFields());
+    // The offline address belongs to the offline choice, so a separate service starts without one.
+    else update({ voice: id as VoiceInput, ...(local && { sttUrl: "" }) });
+  };
   return (
     <>
       <div className="field">
-        <div className="row">
-          <label htmlFor="voice-input">{t("Voice input")}</label>
-          <button type="button" className="link"
-            onClick={() => update({ voice: "stream", sttUrl: LOCAL_ASR, sttKey: "", clearSttKey: true })}>{t("Use local ASR")}</button>
-        </div>
-        <select id="voice-input" value={voice} onChange={e => update({ voice: e.target.value as VoiceInput })}>
+        <label htmlFor="voice-input">{t("Voice input")}</label>
+        <select id="voice-input" value={local ? OFFLINE : voice} onChange={e => choose(e.target.value)}>
           {voice === "unavailable" && <option value="unavailable" disabled>{voiceLabels.unavailable}</option>}
-          {choices.map(id => <option value={id} key={id}>{voiceLabels[id]}</option>)}
+          {choices.map(id => <React.Fragment key={id}>
+            {id === "stream" && <option value={OFFLINE}>{t("This computer (offline)")}</option>}
+            <option value={id}>{voiceLabels[id]}</option>
+          </React.Fragment>)}
         </select>
       </div>
-      {(voice === "whisper" || voice === "stream") && <>
+      {local && d.clearSttKey && savedSpeechKey(d, saved) && <p>{t("Saving with local ASR clears the transcription key for this address.")}</p>}
+      {(voice === "whisper" || voice === "stream") && !local && <>
         <div className="field">
           <label htmlFor="asr-url">{t("Separate transcription address")}</label>
           <input id="asr-url" value={d.sttUrl} spellCheck={false}
             placeholder={voice === "stream" ? LOCAL_ASR : t("For example http://127.0.0.1:8178/v1")}
             onChange={e => update({ voice, sttUrl: e.target.value, sttKey: "" })} />
         </div>
-        <Secret label={t("Transcription API key")} value={d.sttKey} saved={savedSpeechKey(d, saved) && !(local && d.clearSttKey)}
+        <Secret label={t("Transcription API key")} value={d.sttKey} saved={savedSpeechKey(d, saved)}
           change={sttKey => update({ sttKey })} />
-        {local && d.clearSttKey && savedSpeechKey(d, saved) && <p>{t("Saving with local ASR clears the transcription key for this address.")}</p>}
-        {voice === "stream" && !local && d.sttUrl.trim().replace(/\/+$/, "") === LOCAL_ASR &&
-          <p>{t("A key is set, so this only connects to an existing service. Choose “Use local ASR” to clear the key and start it automatically.")}</p>}
+        {voice === "stream" && d.sttUrl.trim().replace(/\/+$/, "") === LOCAL_ASR &&
+          <p>{t("A key is set, so this only connects to an existing service. Choose “This computer (offline)” to clear the key and start it automatically.")}</p>}
       </>}
       {transcribes && <>
         {!streaming && <div className={voice === "gateway" ? "" : "fields"}>
@@ -472,9 +489,10 @@ export function SimpleVoiceToggle({ draft: d, saved, update, mode, capabilities 
   const voice = draftVoice(d, saved, capabilities);
   const local = usesLocalAsr(d, saved);
   const isB = mode === "local_b";
+  const unsupported = voice === "shared" && cannotTranscribe(d);
   const customVoice = isB
     ? voice === "stream" || voice === "gateway"
-    : !local && voice !== "off";
+    : !local && voice !== "off" && !unsupported;
   const checked = isB ? voice === "native" || customVoice : local || customVoice;
   const label = isB ? t("Enable live voice") : t("Enable voice input");
   const toggle = (on: boolean) => {
@@ -486,6 +504,7 @@ export function SimpleVoiceToggle({ draft: d, saved, update, mode, capabilities 
       <Toggle label={label} checked={checked} change={toggle} />
       {isB && voice === "native" && <p>{t("Voice and screen are processed together by the local model.")}</p>}
       {voice === "off" && <p>{t("Typing only.")}</p>}
+      {unsupported && <p>{t("{service} can't turn speech into text. Turn this on to use offline voice on this computer.", { service: serviceOf(d)!.name })}</p>}
       {customVoice && <p>{t("Custom voice option is active ({label}). Change it in Advanced settings.", { label: voiceLabels[voice] })}</p>}
     </>
   );
@@ -511,7 +530,7 @@ export function CompactDestinations({ draft: d, saved }: Editor) {
     : d.provider === "mock" ? t("Virtual script")
     : service?.local ? t("Ollama (this computer)")
     : service?.name || shortHost(d.baseUrl) || t("Not set up");
-  const audio = voice === "off" ? t("Off")
+  const audio = voice === "off" || (voice === "shared" && cannotTranscribe(d)) ? t("Off")
     : usesLocalAsr(d, saved) ? t("This computer (offline)")
     : voice === "native" ? t("Local full-duplex service")
     : voice === "shared" ? t("Same vision API")

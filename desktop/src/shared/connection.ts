@@ -72,6 +72,11 @@ export function serviceOf(d: { provider: string; baseUrl: string }): ApiService 
   return API_SERVICES.find(s => s.provider === d.provider && (url === s.url || url === s.intl));
 }
 
+/** DeepSeek answers chat requests only, so audio sent to its address can never come back as text. */
+export function cannotTranscribe(d: { provider?: string; baseUrl?: string }): boolean {
+  return serviceOf({ provider: d.provider || "", baseUrl: d.baseUrl || "" })?.id === "deepseek";
+}
+
 /** What "Other" starts from: the user's own saved address, never the one of the service shown before. */
 export function ownApi(saved: ClientSettings): Partial<ConnectionDraft> & { baseUrl: string; model: string } {
   const { provider, baseUrl, model, output } = connectionDraft(saved);
@@ -583,16 +588,16 @@ export function speechEndpoint(d: ConnectionDraft, saved: ClientSettings) {
 
 export function localAsrError(reason: string): string {
   const messages: Record<string, string> = {
-    starting: t("Local ASR is starting. Try again shortly."),
-    dependencies: t("Run python -m pip install -e \".[asr]\" in the client's Python environment, then test again."),
-    models: t("The local speech model is missing. Save the local setup, then download and start it."),
-    download: t("The speech model download failed. Check the network, or prepare SenseVoice and Silero VAD by hand."),
-    port: t("Port 17881 is in use on this computer, and no streaming ASR without a key was found there. Check the service or key."),
-    timeout: t("Local ASR took too long to start. Check the service and try again."),
-    process: t("Local ASR exited. Choose “Test streaming transcription” to try again."),
-    model: t("The speech model failed to load. Check the SenseVoice and Silero VAD files."),
+    starting: t("Offline voice is starting. Try again shortly."),
+    dependencies: t("The speech component is missing. Install OpenSkydive again. If you run it from source, run python -m pip install -e . in its Python environment."),
+    models: t("The offline voice pack isn't on this computer yet. Open Settings and download it."),
+    download: t("The voice pack didn't finish downloading. Check the network and try again. It continues where it stopped."),
+    port: t("Another program is using port 17881, which offline voice needs. Close that program and try again."),
+    timeout: t("Offline voice took too long to start. Try again."),
+    process: t("Offline voice stopped unexpectedly. Turn on the microphone to try again."),
+    model: t("The voice pack couldn't be loaded. Restart OpenSkydive. If that doesn't help, check the SenseVoice and Silero VAD files."),
   };
-  return messages[reason] || t("Local ASR is unavailable right now. Test it again in Settings.");
+  return messages[reason] || t("Offline voice is unavailable right now. Try again shortly.");
 }
 
 export function draftVoice(draft: ConnectionDraft, saved: ClientSettings, capabilities?: GatewayCapabilities | null): VoiceRoute {
@@ -658,7 +663,7 @@ export function autoVoiceForMode(d: ConnectionDraft, mode: UiMode, _saved: Clien
   if (d.voice === "off") return {};
   if ((d.voice === "whisper" || d.voice === "stream") && d.sttUrl.trim()) return {};
   if (mode === "local_a" && d.profile !== null && d.voice === "gateway") return {};
-  if (mode === "cloud_a" && supportsSharedStt(d.provider) && serviceOf(d)?.id !== "deepseek" && d.voice === "shared") {
+  if (mode === "cloud_a" && supportsSharedStt(d.provider) && !cannotTranscribe(d) && d.voice === "shared") {
     return {};
   }
   return localAsrFields();
@@ -746,14 +751,25 @@ export function initialWelcomeDraft(saved: ClientSettings): ConnectionDraft {
   };
 }
 
+/** Codex uses its own login and the script needs no service, so neither has an address to check. */
+export const checkable = (d: ConnectionDraft) => d.profile === null && !["codex", "mock", ""].includes(d.provider);
+
+/** Whether saving would send tasks to a different model connection than the saved one. */
+export function connectionChanged(d: ConnectionDraft, saved: ClientSettings): boolean {
+  const current = connectionDraft(saved);
+  return !!d.apiKey.trim() || trimUrl(d.baseUrl) !== trimUrl(current.baseUrl)
+    || (["profile", "provider", "model", "output"] as const).some(field => d[field] !== current[field]);
+}
+
+/** Opens Advanced settings for choices that can only be read or changed there. */
 export function hasAdvancedConfig(d: ConnectionDraft, saved: ClientSettings): boolean {
   if (d.profile === null && ["codex", "mock"].includes(d.provider)) return true;
   if (isVisualGatewayProfile(d.profile) || d.profile === "step") return true;
   if (d.profile !== null && architectureFor(d.profile) === "A") return true;
   if (d.profile === null && uiModeOf(d) === "local_a" && localAKindOf(d) === "local_http") return true;
-  if (d.visionOnly || d.shareControls || d.record) return true;
+  if (d.shareControls || d.record || d.policy === "permissive" || d.policy === "off") return true;
   const voice = draftVoice(d, saved);
-  if (d.voice === "whisper" || d.voice === "shared") return true;
+  if (d.voice === "whisper") return true;
   if (d.voice === "stream" && !usesLocalAsr(d, saved)) return true;
   if (d.profile === "continuous" && (voice === "stream" || voice === "gateway")) return true;
   return false;

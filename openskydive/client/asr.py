@@ -62,7 +62,10 @@ async def _spawn(download: bool) -> asyncio.subprocess.Process:
             env[key] = os.environ[key]
     if download:
         env.pop("HF_HUB_OFFLINE")
-        env.update(HF_HUB_DISABLE_IMPLICIT_TOKEN="1", HF_HUB_DISABLE_TELEMETRY="1")
+        # Only a download the user asked for may use the network, and so the proxy or mirror.
+        for key in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "HF_ENDPOINT"):
+            if os.environ.get(key):
+                env[key] = os.environ[key]
     return await spawn_worker("openskydive.asr_worker", env)
 
 

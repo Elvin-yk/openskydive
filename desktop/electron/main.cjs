@@ -904,6 +904,18 @@ async function restartApp(demo) {
 }
 
 // ------------------------------------------------------------------ Standalone Settings Window
+let settingsUnsaved = false;
+
+function closeSettingsWindow() {
+  if (settingsUnsaved) {
+    // The page asks what to do. Closing again goes ahead, so a stuck page can't hold the window open.
+    settingsUnsaved = false;
+    settingsWin.webContents.send("settings:confirm-close");
+    return;
+  }
+  settingsWin.hide();
+}
+
 function openSettingsWindow() {
   if (!uiBaseUrl) return;
   if (settingsWin && !settingsWin.isDestroyed()) {
@@ -965,12 +977,13 @@ function openSettingsWindow() {
   settingsWin.on("close", (ev) => {
     if (!isQuitting) {
       ev.preventDefault();
-      settingsWin.hide();
+      closeSettingsWindow();
     }
   });
 
   settingsWin.on("closed", () => {
     settingsWin = null;
+    settingsUnsaved = false;
   });
 
   settingsWin.loadURL(`${uiBaseUrl}/settings.html`);
@@ -1043,20 +1056,26 @@ function triggerVoiceInput() {
   }
 }
 
+// registerShortcuts() owns these keys. A menu only shows them, in the system's own style.
+const globalKey = (key) => ({ accelerator: `CommandOrControl+Shift+${key}`, registerAccelerator: false });
+
 function buildTrayMenu() {
   const visible = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isVisible());
   const pinned = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isAlwaysOnTop());
   return Menu.buildFromTemplate([
     {
-      label: t("Type an instruction  (Ctrl/Cmd+Shift+Space)"),
+      label: t("Type an instruction"),
+      ...globalKey("Space"),
       click: () => showAndFocusInput(),
     },
     {
-      label: t("Voice input  (Ctrl/Cmd+Shift+V)"),
+      label: t("Voice input"),
+      ...globalKey("V"),
       click: () => triggerVoiceInput(),
     },
     {
-      label: t("Stop the task now  (Ctrl/Cmd+Shift+X)"),
+      label: t("Stop the task now"),
+      ...globalKey("X"),
       click: () => {
         if (hudWin && !hudWin.isDestroyed()) {
           hudWin.webContents.send("hud:emergency-stop", { reason: "tray" });
@@ -1252,7 +1271,8 @@ function setupIpc() {
     const st = state || {};
     const template = [
       {
-        label: st.expanded ? t("Close the input box") : t("Type an instruction  (Ctrl/Cmd+Shift+Space)"),
+        label: st.expanded ? t("Close the input box") : t("Type an instruction"),
+        ...globalKey("Space"),
         click: () => {
           if (hudWin && !hudWin.isDestroyed()) {
             hudWin.focus();
@@ -1261,7 +1281,8 @@ function setupIpc() {
         },
       },
       {
-        label: st.micOn ? t("Stop recording and transcribe  (Ctrl/Cmd+Shift+V)") : t("Voice input  (Ctrl/Cmd+Shift+V)"),
+        label: st.micOn ? t("Stop recording and transcribe") : t("Voice input"),
+        ...globalKey("V"),
         click: () => triggerVoiceInput(),
       },
     ];
@@ -1279,7 +1300,8 @@ function setupIpc() {
         });
       }
       template.push({
-        label: t("■ Stop the task now  (Ctrl/Cmd+Shift+X)"),
+        label: t("■ Stop the task now"),
+        ...globalKey("X"),
         click: () => {
           if (hudWin && !hudWin.isDestroyed()) {
             hudWin.webContents.send("hud:emergency-stop", { reason: "context_menu" });
@@ -1363,9 +1385,10 @@ function setupIpc() {
   });
 
   ipcMain.on("settings:close", () => {
-    if (settingsWin && !settingsWin.isDestroyed()) {
-      settingsWin.hide();
-    }
+    if (settingsWin && !settingsWin.isDestroyed()) closeSettingsWindow();
+  });
+  ipcMain.on("settings:unsaved", (event, unsaved) => {
+    if (fromSettings(event)) settingsUnsaved = unsaved === true;
   });
 
   ipcMain.on("settings:minimize", () => {

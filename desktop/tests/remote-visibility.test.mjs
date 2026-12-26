@@ -121,6 +121,44 @@ test("focus handoff restores a recorded target best-effort and never blocks desk
   assert.equal(windows.hudWin.isFocused(), false);
 })
 
+test("closing Settings asks about unsaved changes once, then always closes", () => {
+  const { windows, ipcMain } = desktop();
+  ipcMain.emit("settings:open");
+  const win = windows.settingsWin;
+  const sent = [];
+  win.webContents.send = (name) => sent.push(name);
+  const close = () => {
+    let prevented = false;
+    win.emit("close", { preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true);
+  };
+  close();
+  assert.deepEqual([win.isVisible(), sent], [false, []]);
+
+  win.show();
+  // Another window can't hold Settings open.
+  ipcMain.emit("settings:unsaved", { sender: windows.hudWin.webContents }, true);
+  close();
+  assert.deepEqual([win.isVisible(), sent], [false, []]);
+
+  for (const again of [close, () => ipcMain.emit("settings:close")]) {
+    win.show();
+    sent.length = 0;
+    ipcMain.emit("settings:unsaved", { sender: win.webContents }, true);
+    close();
+    assert.deepEqual([win.isVisible(), sent], [true, ["settings:confirm-close"]]);
+    again();
+    assert.deepEqual([win.isVisible(), sent.length], [false, 1]);
+  }
+
+  win.show();
+  sent.length = 0;
+  ipcMain.emit("settings:unsaved", { sender: win.webContents }, true);
+  ipcMain.emit("settings:unsaved", { sender: win.webContents }, false);
+  close();
+  assert.deepEqual([win.isVisible(), sent], [false, []]);
+});
+
 test("missing helper or a mismatched handoff cannot block submission", async () => {
   for (const current of [null, {}, { hwnd: 21, pid: 67 }, { hwnd: 22, pid: 66 }, { hwnd: 21, pid: 77 },
                          { hwnd: 21, pid: "66" }, new Error("missing helper")]) {

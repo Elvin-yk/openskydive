@@ -545,7 +545,8 @@ export class VoiceAudioPipeline {
         stream.getTracks().forEach((t) => t.stop());
       }
       this.stop();
-      this.callbacks.onError?.(err instanceof Error ? err.message : String(err));
+      this.callbacks.onError?.(err instanceof DOMException && err.name === "NotAllowedError"
+        ? t("allow it in your system's privacy settings, then try again.") : err instanceof Error ? err.message : String(err));
     }
   }
 

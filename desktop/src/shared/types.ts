@@ -57,6 +57,9 @@ export interface SkydiveShellBridge {
   openWelcome?: () => void;
   welcome?: WelcomeBridge;
   closeSettings: () => void;
+  /** While changes are unsaved, closing Settings calls back once instead of hiding the window. */
+  setSettingsUnsaved?: (unsaved: boolean) => void;
+  onConfirmCloseSettings?: (cb: () => void) => () => void;
   minimizeSettings: () => void;
   minimizeHud: () => void;
   releaseFocus: () => void;

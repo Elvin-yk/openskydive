@@ -1,8 +1,11 @@
 """Local streaming ASR lifecycle, using an in-memory desktop and loopback-only test servers."""
 
 import asyncio
+import hashlib
+import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from unittest.mock import AsyncMock
@@ -339,23 +342,92 @@ def test_real_worker_with_empty_explicit_cache_makes_no_download_or_listener(tmp
     assert not list(tmp_path.iterdir())
 
 
-def test_interrupted_vad_download_does_not_poison_the_next_start(tmp_path, monkeypatch):
-    from types import SimpleNamespace
+class Mirror:
+    """Serve pinned files in memory, with byte ranges and an optional dropped connection."""
 
-    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
-    models = tmp_path / streaming_asr.DEFAULT_SENSEVOICE_SUBDIR
-    models.mkdir()
-    for name in ("tokens.txt", "model.int8.onnx"):
-        (models / name).write_bytes(b"cached")
-    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(hf_hub_download=None))
+    def __init__(self, monkeypatch, content):
+        self.content, self.limit, self.ranges, self.requests = content, None, True, []
+        monkeypatch.setattr(streaming_asr.urllib.request, "urlopen", self.open)
 
-    def interrupted(url, path):
-        Path(path).write_bytes(b"partial")
-        raise OSError("offline")
+    def open(self, request, timeout):
+        start = request.get_header("Range")
+        self.requests.append((request.full_url, start))
+        offset = int(start[6:-1]) if start and self.ranges else 0
+        response = io.BytesIO(self.content[request.full_url][offset:][:self.limit])
+        response.status = 206 if offset else 200
+        return response
 
-    monkeypatch.setattr(streaming_asr.urllib.request, "urlretrieve", interrupted)
+
+def pinned(url, content):
+    return streaming_asr.ModelFile(url, len(content), hashlib.sha256(content).hexdigest())
+
+
+@pytest.fixture
+def voice_pack(monkeypatch, tmp_path):
+    for name in ("HF_HUB_OFFLINE", "HF_ENDPOINT"):
+        monkeypatch.delenv(name, raising=False)
+    content = {"https://huggingface.co/model": b"speech model", "https://huggingface.co/tokens": b"tokens",
+               "https://github.com/vad": b"voice detector"}
+    model, tokens, vad = (pinned(url, data) for url, data in content.items())
+    monkeypatch.setattr(streaming_asr, "SENSEVOICE_FILES", {"model.int8.onnx": model, "tokens.txt": tokens})
+    monkeypatch.setattr(streaming_asr, "SILERO_VAD", vad)
+    return Mirror(monkeypatch, content)
+
+
+@pytest.mark.parametrize("ranges", [True, False])
+def test_interrupted_download_resumes_without_exposing_a_partial_model(voice_pack, tmp_path, ranges):
+    voice_pack.limit, voice_pack.ranges = 5, ranges
     with pytest.raises(OSError):
         streaming_asr.ensure_sensevoice_models(tmp_path)
-    assert not (tmp_path / "silero_vad.onnx").exists() and not list(tmp_path.glob("*.part"))
-    monkeypatch.setattr(streaming_asr.urllib.request, "urlretrieve", lambda url, path: Path(path).write_bytes(b"full"))
-    assert streaming_asr.ensure_sensevoice_models(tmp_path)[2].read_bytes() == b"full"
+    assert [path.suffix for path in tmp_path.rglob("*") if path.is_file()] == [".part"]
+    voice_pack.limit = None
+    files = streaming_asr.ensure_sensevoice_models(tmp_path)
+    assert [path.read_bytes() for path in files] == list(voice_pack.content.values())
+    assert [start for _, start in voice_pack.requests] == [None, "bytes=5-", None, None]
+    assert not list(tmp_path.rglob("*.part"))
+    streaming_asr.ensure_sensevoice_models(tmp_path)
+    assert len(voice_pack.requests) == 4
+
+
+def test_altered_download_is_discarded(voice_pack, tmp_path):
+    original = voice_pack.content["https://github.com/vad"]
+    voice_pack.content["https://github.com/vad"] = b"x" * len(original)
+    with pytest.raises(ValueError, match="checksum"):
+        streaming_asr.ensure_sensevoice_models(tmp_path)
+    assert not list(tmp_path.glob("silero*"))
+    voice_pack.content["https://github.com/vad"] = original
+    assert streaming_asr.ensure_sensevoice_models(tmp_path)[2].read_bytes() == original
+
+
+def test_mirror_replaces_only_hugging_face(voice_pack, tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_ENDPOINT", "https://mirror.example/")
+    for name in ("model", "tokens"):
+        voice_pack.content[f"https://mirror.example/{name}"] = voice_pack.content[f"https://huggingface.co/{name}"]
+    streaming_asr.ensure_sensevoice_models(tmp_path)
+    assert [url for url, _ in voice_pack.requests] == [
+        "https://mirror.example/model", "https://mirror.example/tokens", "https://github.com/vad"]
+
+
+def test_published_files_are_pinned():
+    files = [*streaming_asr.SENSEVOICE_FILES.values(), *streaming_asr.PARAFORMER_FILES.values(), streaming_asr.SILERO_VAD]
+    for file in files:
+        assert file.size > 0 and re.fullmatch(r"[0-9a-f]{64}", file.sha256)
+        assert file is streaming_asr.SILERO_VAD or re.search(r"/resolve/[0-9a-f]{40}/", file.url)
+
+
+def test_worker_keeps_certificates_and_uses_a_proxy_only_to_download(monkeypatch):
+    # Without its roots, Python from python.org rejects every download on macOS.
+    monkeypatch.setenv("SSL_CERT_FILE", "/roots.pem")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")
+    seen = []
+
+    async def spawn(module, env):
+        seen.append(env)
+
+    monkeypatch.setattr(asr, "spawn_worker", spawn)
+    for download in (False, True):
+        asyncio.run(asr._spawn(download))
+    offline, online = seen
+    assert offline["SSL_CERT_FILE"] == online["SSL_CERT_FILE"] == "/roots.pem"
+    assert "HTTPS_PROXY" not in offline and offline["HF_HUB_OFFLINE"] == "1"
+    assert online["HTTPS_PROXY"] and "HF_HUB_OFFLINE" not in online

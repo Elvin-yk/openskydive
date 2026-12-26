@@ -14,6 +14,7 @@ from .local_worker import exit_with_parent
 async def serve(port: int, token: str, download: bool, report: Callable[[str], None]) -> None:
     from aiohttp import web
 
+    from .certificates import use_system_roots
     from .config import Settings
     from .gateway import AdapterRegistry, create_gateway_app
     from .gateway.streaming_asr import (
@@ -30,6 +31,7 @@ async def serve(port: int, token: str, download: bool, report: Callable[[str], N
             report("models")
             return
         report("downloading")
+        use_system_roots()
         root = default_sherpa_models_dir()
         try:
             ensure_sensevoice_models(root)

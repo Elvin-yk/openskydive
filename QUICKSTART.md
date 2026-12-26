@@ -17,7 +17,7 @@ npm --prefix desktop ci
 npm --prefix desktop run start:virtual
 ```
 
-`start:virtual` lets a real model work on a simulated desktop. Open **Settings** from the tray menu, [choose a service and paste its key](desktop/README.md#connect-an-api), then select **Check connection** and save. When you are ready for the real desktop, quit from the tray menu and run `npm start`.
+`start:virtual` lets a real model work on a simulated desktop. Open **Settings** from the tray menu, [choose a service and paste its key](desktop/README.md#connect-an-api), then select **Check and save**. When you are ready for the real desktop, quit from the tray menu and run `npm start`.
 
 ## Check which CLI is running
 
@@ -141,7 +141,7 @@ Without a GPU, run the initial script check and `python -m pytest`, or use an au
 
 ## 4. Add speech
 
-Install `python -m pip install -e ".[asr]"` in the gateway environment. Stop the gateway in terminal B, replace `--stt-backend off` with `--stt-backend sensevoice`, and restart it. The first run may download SenseVoice and Silero weights. Check the startup log and speech status.
+The speech engine is part of the base installation. Stop the gateway in terminal B, replace `--stt-backend off` with `--stt-backend sensevoice`, and restart it. The first run downloads the SenseVoice and Silero weights, about 240 MB. The default `auto` backend uses SenseVoice only if they are already there. Check the startup log and speech status.
 
 Return to **A → Step gateway**, explicitly choose gateway ASR, and save. You can keep independent transcription settings. For the first test, turn off automatic submission of final transcripts and review the text before sending it. Press `Ctrl/Cmd + Shift + V` in the HUD and say “Open Notes” on the virtual desktop.
 
@@ -151,9 +151,9 @@ Closing the microphone normally attempts to submit the last utterance. To discar
 
 ### Independent streaming ASR for either A preset
 
-Install `python -m pip install -e ".[asr]"` in the Python environment used by the client. Start the desktop normally with `npm --prefix desktop start`. In **Settings → Voice input**, choose **Use local ASR** and save. The client prepares SenseVoice and Silero VAD on the CPU in the background at startup and when you save the selection. This also works in B Continuous. Testing before saving can start a temporary recognizer. Neither action opens the microphone.
+The speech engine is part of the base installation. After updating an older checkout, run `python -m pip install -e .` once. Start the desktop normally with `npm --prefix desktop start`. In **Settings**, turn on **Voice** and save. The client prepares SenseVoice and Silero VAD on the CPU in the background at startup and when you save the selection. Neither opens the microphone. B Continuous uses native voice by default, so choose **This computer (offline)** under **Advanced settings → Voice input** there.
 
-The shortcut selects `stream` at `http://127.0.0.1:17881` without a transcription key. Existing matching profiles work automatically. An explicit `OPENSKYDIVE_SHERPA_DIR` takes precedence. Otherwise the daemon checks the current profile's `models/sherpa-onnx` directory, then the user's `~/.openskydive/models/sherpa-onnx`. If files are missing, choose **Download models and start** to fetch SenseVoice from Hugging Face and Silero VAD from GitHub. The empty streaming test checks readiness without sending audio.
+This selects `stream` at `http://127.0.0.1:17881` without a transcription key. Existing matching profiles work automatically. An explicit `OPENSKYDIVE_SHERPA_DIR` takes precedence. Otherwise the daemon checks the current profile's `models/sherpa-onnx` directory, then the user's `~/.openskydive/models/sherpa-onnx`. If files are missing, saving a newly enabled Voice switch fetches SenseVoice from Hugging Face and Silero VAD from GitHub, about 240 MB in total. **Download voice pack** starts or retries the same download later. The client accepts only the pinned versions with matching SHA-256 checksums. A failed download continues where it stopped when you try again. It follows the system proxy or `HTTPS_PROXY`, and `HF_ENDPOINT` can name a Hugging Face mirror. Settings shows when offline voice is ready.
 
 Keep automatic submission off while checking recognition. Only the recognizer receives microphone audio. The selected model receives final text and screenshots. Review the draft before sending, especially for file names and short English commands. Switching to keyboard input or exiting the daemon releases its recognizer. A conflicting listener stays untouched. Check the service and key, then test again. Other addresses and keyed endpoints are managed separately.
 
@@ -186,7 +186,7 @@ Fully quit any existing client from the system tray. `npm --prefix desktop run s
 
 2. Select **A → Direct API**, **A → Step gateway** or **B → Continuous**. For DeepSeek Flash use the direct settings above. Choose **Guide**, turn off **Vision only**, enable local control assistance, and turn off L0 for a model trial. Save. The `start:vision` launcher forces vision-only mode.
 3. Place a non-sensitive test window on the primary monitor. The configured service receives real screenshots and may receive the active window title. The Windows control tree stays local. Ask for a marker on one visible, uniquely named button. Check the HUD for a Windows UI Automation match and compare the marker with the button. Reopen settings to inspect the last read status and count.
-4. To test model hints, reopen **Observation and execution**, check the screenshot destination and enable **Share control hints with the action model**. Save and repeat the same marker request. This separate option sends up to 48 filtered foreground control names, roles and centers on each action request. Names can reveal private information. Changing the destination or enabling vision-only clears consent. A gateway may forward the request. Leave sharing off to keep the table local.
+4. To test model hints, reopen **Advanced settings**, check the screenshot destination and enable **Share control hints with the action model**. Save and repeat the same marker request. This separate option sends up to 48 filtered foreground control names, roles and centers on each action request. Names can reveal private information. Changing the destination or enabling vision-only clears consent. A gateway may forward the request. Leave sharing off to keep the table local.
 5. Use a disposable target for input tests. Choose **Strict** and leave native activation off to test pointer accuracy. The separate Windows activation option allows a verified A single click to use a supported control operation. An uncertain result stops the task. Check the actual application before retrying.
 
 With A Direct or Step, L0 and native activation together can handle a

@@ -27,6 +27,12 @@ contextBridge.exposeInMainWorld("skydiveShell", {
     finish: (openInput) => ipcRenderer.send("welcome:finish", openInput === true),
   },
   closeSettings: () => ipcRenderer.send("settings:close"),
+  setSettingsUnsaved: (unsaved) => ipcRenderer.send("settings:unsaved", unsaved === true),
+  onConfirmCloseSettings: (cb) => {
+    const fn = () => cb();
+    ipcRenderer.on("settings:confirm-close", fn);
+    return () => ipcRenderer.removeListener("settings:confirm-close", fn);
+  },
   minimizeSettings: () => ipcRenderer.send("settings:minimize"),
   minimizeHud: () => ipcRenderer.send("hud:minimize"),
   releaseFocus: () => ipcRenderer.send("hud:release-focus"),

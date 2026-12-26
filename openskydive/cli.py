@@ -560,7 +560,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
         api_key="" if speech_only or visual_local else (getattr(args, "stt_api_key", None) or os.environ.get("OPENSKYDIVE_GATEWAY_STT_KEY") or ""),
     )
     if not stt.available and stt_backend not in {"auto", "off"}:
-        print(f"error: STT backend '{stt_backend}' unavailable. Install openskydive[asr] or faster-whisper.", file=sys.stderr)
+        print(f"error: STT backend '{stt_backend}' unavailable. Install openskydive again, or install faster-whisper.", file=sys.stderr)
         return 2
     if getattr(args, "preload", False) and stt.mode in {"sensevoice", "paraformer", "local"}:
         print(f"Preloading gateway STT ({stt.backend_name})...", flush=True)
@@ -840,7 +840,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--stt-backend",
         choices=["auto", "sensevoice", "paraformer", "sherpa", "whisper", "remote", "off"],
         default=None,
-        help="Gateway STT backend (default: auto = SenseVoice-Small + Silero VAD if sherpa-onnx is installed)",
+        help="Gateway STT backend (default: auto = SenseVoice-Small + Silero VAD if its model is already downloaded)",
     )
     gw.add_argument("--stt-model", default=None, help="Gateway STT model (default: small for faster-whisper, or whisper-1 for remote)")
     gw.add_argument("--stt-device", default=None, help="Local faster-whisper device: cpu (default, 0 VRAM) or cuda")

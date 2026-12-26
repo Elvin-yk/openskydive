@@ -30,6 +30,7 @@ from .streaming_asr import (
     SenseVoiceVadSession,
     SherpaStreamingASR,
     StreamingASRSession,
+    cached_sensevoice_dir,
     sherpa_onnx_installed,
     wav_bytes_to_float32_16k as _wav_bytes_to_float32_16k,
 )
@@ -122,8 +123,10 @@ class GatewaySTT:
             self.mode = "paraformer"
         elif req == "whisper" and faster_whisper_installed():
             self.mode = "local"
-        elif req == "auto" and sherpa_onnx_installed():
+        elif req == "auto" and sherpa_onnx_installed() and (cached := cached_sensevoice_dir()):
+            # Every installation has the recognizer. Only an explicit choice may download its model.
             self.mode = "sensevoice"
+            self._sherpa_dir = self._sherpa_dir or str(cached)
         elif req in {"local", "auto"} and faster_whisper_installed():
             self.mode = "local"
         else:

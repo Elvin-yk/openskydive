@@ -113,7 +113,7 @@ def smoke(work: Path, app: Path, python_version: str) -> None:
         release.run(app / "Contents/MacOS/OpenSkydive", "--check", resources / "app/electron" / script,
                     env={**os.environ, "ELECTRON_RUN_AS_NODE": "1"}, cwd=work, timeout=60)
     python = resources / "python/bin/python3"
-    release.run(python, "-I", "-c", "import aiohttp, mss, PIL, openskydive.server", cwd=work)
+    release.run(python, "-I", "-c", "import aiohttp, mss, numpy, PIL, sherpa_onnx, openskydive.server", cwd=work)
     release.run(resources / "bin/cliclick", "-V", cwd=work, stdout=subprocess.DEVNULL)
     release.smoke_cli(work, [python, "-m", "openskydive"], python_version)
     release.smoke_daemon(work, python, python_version)
