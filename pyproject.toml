@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "openskydive"
-version = "0.1.1"
+version = "0.1.2"
 description = "Open-source real-time computer-use agent for your desktop — watch, talk, and let an AI operate your computer with an always-on safety layer."
 readme = "README.md"
 license = "Apache-2.0"

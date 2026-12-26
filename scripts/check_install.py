@@ -118,8 +118,10 @@ def exercise(work: Path, baseline_repo: Path) -> None:
     check_profile = create_profile(env)
     for stage, wheel in (("baseline", previous), ("replacement", current), ("rollback", previous)):
         print(f"Testing {stage} with {wheel.name}", flush=True)
-        options = ("--find-links", wheel.parent) if stage == "baseline" else ("--no-deps", "--force-reinstall")
-        release.run(*pip, "install", "--no-index", *options, wheel, env=env, cwd=work, timeout=120)
+        options = ("--find-links", wheel.parent) if stage == "baseline" else (
+            "--find-links", wheel.parent, "--force-reinstall",
+        )
+        release.run(*pip, "install", "--no-index", *options, wheel, env=env, cwd=work, timeout=180)
         release.run(*pip, "check", env=env, cwd=work, timeout=60)
         package, version = probe(work, env, python, venv)
         check_payload(wheel, package)
