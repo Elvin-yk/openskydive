@@ -216,17 +216,57 @@ def test_capture_checks_both_sides_of_a_tray_or_settings_transition(monkeypatch)
     rt, affinity, bounds = shell_runtime(monkeypatch)
     affinity[3] = 0x11
     original = rt._capture_windows
+    grabs = []
 
     def moving():
-        bounds[4] = (150, 130, 222, 200)
-        affinity[3] = 0
-        return original()
+        frame = original()
+        if not grabs:
+            # The first frame caught Settings between the two sampled bounds.
+            frame.putpixel((140, 145), (255, 0, 0))
+            bounds[4] = (150, 130, 222, 200)
+            affinity[3] = 0
+        grabs.append(frame)
+        return frame
 
     rt._capture_windows = moving
     frame = rt._capture_sync()
+    assert len(grabs) == 2 and frame is grabs[1]
     assert frame.info["_client_overlay_visible"]
     assert frame.getpixel((70, 145)) == frame.getpixel((201, 145)) == (40, 40, 40)
     assert frame.getpixel((140, 145)) == (255, 255, 255)
+
+
+def test_continuous_client_movement_never_returns_an_intermediate_frame(monkeypatch):
+    rt, _, bounds = shell_runtime(monkeypatch)
+    original = rt._capture_windows
+    grabs = []
+
+    def moving():
+        grabs.append(True)
+        bounds[4] = (len(grabs), 80, 125, 160)
+        return original()
+
+    rt._capture_windows = moving
+    with pytest.raises(real.DisplayUnavailable) as stopped:
+        rt._capture_sync()
+    assert stopped.value.code == "client_obscured" and len(grabs) == 3
+
+
+def test_stable_client_rectangles_need_one_grab_even_if_z_order_changes(monkeypatch):
+    rt, _, _ = shell_runtime(monkeypatch)
+    original = rt._capture_windows
+    boxes = ((10, 10, 50, 50), (100, 100, 150, 150))
+    observations = iter((boxes, boxes[::-1]))
+    rt._shell_windows = lambda: real._ShellWindows(controls=next(observations))
+    calls = []
+
+    def capture():
+        calls.append(True)
+        return original()
+
+    rt._capture_windows = capture
+    assert rt._capture_sync().info["_client_masks"] == boxes
+    assert len(calls) == 1
 
 
 def test_unverifiable_client_bounds_stop_capture_and_block_input(monkeypatch):

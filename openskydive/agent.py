@@ -1284,7 +1284,7 @@ class AgentEngine:
             await self._emit("error", {"code": "control_changed", "cause": "navigation_changed", "message": str(exc)})
         except DisplayUnavailable as exc:
             session.status = "error"
-            await self._emit("error", {"code": "display_unavailable", "message": str(exc)})
+            await self._emit("error", {"code": exc.code, "message": str(exc)})
         except (ProviderError, GatewayConnectionError, ProtocolError) as exc:
             session.status = "error"
             hint = getattr(exc, "hint", "")

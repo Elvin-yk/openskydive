@@ -603,6 +603,22 @@ def test_read_only_hud_exception_does_not_grant_other_access(case):
     asyncio.run(run())
 
 
+def test_continuous_drawing_cannot_send_an_unstable_capture():
+    from openskydive.backends.windows_display import DisplayUnavailable
+
+    async def run():
+        async with deployment() as (url, probe, _), daemon(url, "off", takeover_guard=False) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(side_effect=DisplayUnavailable(client_moving=True))
+            result = await asyncio.wait_for(engine.run_task("Draw a flower"), 4)
+            assert result["status"] == "error" and not probe.frames and not probe.goals
+            errors = [e["data"]["code"] for e in result["events"] if e["type"] == "error"]
+            assert errors == ["client_obscured"]
+            runtime.execute.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 def test_continuous_capture_discards_frame_when_settings_take_focus():
     async def run():
         async with deployment(native=False) as (url, probe, _), daemon(

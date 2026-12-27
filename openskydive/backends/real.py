@@ -569,13 +569,26 @@ class RealRuntime(Runtime):
                 raise DisplayUnavailable()
             self._bind_capture(layout)
             before = self._shell_windows()
-            image = self._capture_windows()
-            after = self._shell_windows()
-            if image.size != layout.size or self.display_layout() != layout:
-                raise DisplayUnavailable()
-            if before.overlay_visible or after.overlay_visible:
+            masks = list(before.masks)
+            overlay_visible = before.overlay_visible
+            for _ in range(3):
+                image = self._capture_windows()
+                after = self._shell_windows()
+                if image.size != layout.size or self.display_layout() != layout:
+                    raise DisplayUnavailable()
+                masks.extend(after.masks)
+                overlay_visible |= after.overlay_visible
+                if set(before.masks) == set(after.masks):
+                    break
+                # The grab might contain a window between the sampled bounds.
+                # Discard it and retain the old masks in case presentation lags.
+                del image
+                before = after
+            else:
+                raise DisplayUnavailable(client_moving=True)
+            if overlay_visible:
                 image.info["_client_overlay_visible"] = True
-            regions = tuple(dict.fromkeys((*before.masks, *after.masks)))
+            regions = tuple(dict.fromkeys(masks))
             if regions:
                 for box in regions:
                     image.paste((40, 40, 40), box)
