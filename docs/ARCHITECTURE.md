@@ -241,8 +241,10 @@ The [quieter interruption check](DECISIONS.md#d163--2026-12-23--detect-quieter-i
 uses local energy history while A runs or awaits confirmation.
 [Waveform checks](DECISIONS.md#d172--2026-12-23--check-waveform-shape-for-quiet-cancellation)
 reject steady sounds or isolated peaks before a sustained, varying
-sound above background can cancel the current session. The quiet
-detector stores summary statistics between callbacks and pauses during
+sound above background can cancel the current session. For a level
+change of at least 2 dB but less than 3 dB, the detector requires two
+or more periodic windows and a change in waveform shape. It stores
+summary statistics between callbacks and pauses during
 active speech narration (and its brief echo tail) with a fallback check
 if the speech engine drops completion callbacks. It cannot
 open a recording, submit a command, alter the media destination or change

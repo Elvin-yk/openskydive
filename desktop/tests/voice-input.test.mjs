@@ -1268,6 +1268,15 @@ test("native audio starts before pre-roll, ends on media time and never exports 
       quietSpeech();
       feed(0, 24);
       assert.deepEqual(cancelled, ["b", "c"]);
+      session = "d";
+      // Level variation alone cannot promote a weak, unchanging tone.
+      play(harmonic(.002, 188)); play(harmonic(.0026, 188)); play(harmonic(.002, 188));
+      feed(0, 14);
+      assert.deepEqual(cancelled, ["b", "c"]);
+      // A 2.3 dB attack with sustained harmonics and changing spectrum.
+      play(harmonic(.002, 160)); play(harmonic(.0026, 200)); play(harmonic(.002, 180));
+      feed(0, 14);
+      assert.deepEqual(cancelled, ["b", "c", "d"]);
       assert.deepEqual(uploads, []);
       assert.equal(active.stopAndExportWav().wav, null);
     }

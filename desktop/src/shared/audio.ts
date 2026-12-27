@@ -179,12 +179,17 @@ function quietSpeech(levels: QuietLevel[]): boolean {
   if (levels.filter(level => level.varied).length < 2) return false;
   const recent = levels.map(level => level.rms);
   const lowest = Math.min(...recent);
-  if (lowest >= BASE_VAD_THRESHOLD || Math.max(...recent) < lowest * 10 ** (3 / 20)) return false;
-  if (lowest >= ORIGINAL_QUIET_FLOOR) return true;
-  // Weaker signals need both a periodic component and a change in shape.
+  const highest = Math.max(...recent);
+  if (lowest >= BASE_VAD_THRESHOLD || highest < lowest * 10 ** (2 / 20)) return false;
+  const markedChange = highest >= lowest * 10 ** (3 / 20);
+  if (markedChange && lowest >= ORIGINAL_QUIET_FLOOR) return true;
+  // A sustained vowel can have less amplitude variation. Require stronger
+  // periodic evidence before accepting a smaller change in level and shape.
+  const periodic = levels.filter(level => level.periodic).length;
+  if (!periodic || (!markedChange && periodic < 2)) return false;
   const ratios = levels.map(level => level.difference);
-  return levels.some(level => level.periodic)
-    && Math.max(...ratios) >= Math.min(...ratios) * 10 ** (2 / 20);
+  const shapeDb = periodic >= 2 ? 1 : 2;
+  return Math.min(...ratios) > 0 && Math.max(...ratios) >= Math.min(...ratios) * 10 ** (shapeDb / 20);
 }
 
 function quietInterrupt(listener: NonNullable<AudioPipelineCallbacks["interruption"]>, rate: number) {
