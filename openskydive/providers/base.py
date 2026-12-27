@@ -144,6 +144,11 @@ class PlanContext:
     accept_norm1000: bool = False
     response_is_norm1000: bool = False
 
+    def __post_init__(self) -> None:
+        if self.prev_screen is not None and self.drawing:
+            # The current composite already represents all the held marks.
+            self.prev_screen = None
+
     @property
     def pixel_frame(self) -> tuple[int, int]:
         """Exact screenshot units for a third-party model, independent of its encoding."""

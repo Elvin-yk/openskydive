@@ -27,7 +27,7 @@ from .base import (
     build_history_text, build_system_prompt, history_feedback, image_data_url,
     restricted_action,
 )
-from .catalog import probe_provider
+from .catalog import is_official_flash, probe_provider
 from .context_window import (
     _has_image, compact_hysteresis, estimate_messages_tokens, prune_old_images, scrub_unimaged_turn_coords,
 )
@@ -696,16 +696,7 @@ class OpenAICompatProvider(Provider):
         self._direct_compact = json_format == "compact" and not (self.tool_calling or self.compact or self.training_prompt)
         self._schema_json = json_format == "json_schema" and not (self.tool_calling or self.compact or self.training_prompt)
         self._object_json = json_format == "json_object" and not (self.tool_calling or self.compact or self.training_prompt)
-        parsed_base = urlsplit(self.base_url)
-        self._official_flash = (
-            self.model == "deepseek-flash"
-            and parsed_base.scheme == "https"
-            and parsed_base.hostname == "api.deepseek.com"
-            and parsed_base.port is None
-            and parsed_base.path.rstrip("/") in {"", "/v1"}
-            and not parsed_base.query
-            and not parsed_base.fragment
-        )
+        self._official_flash = is_official_flash(self.base_url, self.model)
         self.temperature = None if temperature is None else float(temperature)
         if max_tokens is not None and max_tokens < 1:
             raise ValueError("max_tokens must be positive")
@@ -745,6 +736,12 @@ class OpenAICompatProvider(Provider):
         session, self._session = self._session, None
         self._without_stream_options = None
         self._without_reasoning = None
+        self._clear_conversation()
+        if session is not None:
+            await session.close()
+
+    def _clear_conversation(self) -> None:
+        """Discard message and image history without interrupting the HTTP session."""
         self._conv_messages.clear()
         self._conv_context = None
         self._last_tool_call_id = None
@@ -763,8 +760,6 @@ class OpenAICompatProvider(Provider):
         self._apc_messages.clear()
         self._apc_task = ""
         self._apc_turns = 0
-        if session is not None:
-            await session.close()
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json"}
@@ -794,7 +789,7 @@ class OpenAICompatProvider(Provider):
         if ctx.metadata.get("retry_envelope") is True:
             return False
         if ctx.drawing:
-            return ctx.step == 1 or bool(ctx.corrections)
+            return False
         if ctx.corrections:
             return True
         last = ctx.history[-1] if ctx.history else {}
@@ -1247,8 +1242,8 @@ class OpenAICompatProvider(Provider):
         if crop_note := _pixel_crop_note(ctx):
             text_item["text"] += "\n" + crop_note
         user_msg = {"role": "user", "content": user_content}
-        if ctx.metadata.get("control_hints") or ctx.metadata.get("control_feedback"):
-            # Do not retain a previous observation's control table in an APC prefix.
+        if ctx.drawing or ctx.metadata.get("control_hints") or ctx.metadata.get("control_feedback"):
+            # A drawing composite or a control table belongs only to its observation.
             self._apc_messages.clear()
             self._apc_turns = 0
             messages = [{"role": "system", "content": sys_prompt}, user_msg]
@@ -1288,6 +1283,8 @@ class OpenAICompatProvider(Provider):
                     payload["reasoning_effort"] = "low"
                 else:
                     payload["thinking"] = {"type": "disabled"}
+        if self._official_flash and ctx.drawing:
+            payload["thinking"] = {"type": "disabled"}
         if aligned:
             # Greedy decoding and stop before the model hallucinates a follow-up
             # dialogue turn.
@@ -1316,7 +1313,7 @@ class OpenAICompatProvider(Provider):
 
     def _build_tool_messages(self, ctx: PlanContext) -> list[dict[str, Any]]:
         context = (ctx.task, ctx.vision_only, ctx.drawing)
-        if ctx.step <= 1 or context != self._conv_context or not self._conv_messages:
+        if ctx.drawing or ctx.step <= 1 or context != self._conv_context or not self._conv_messages:
             self._conv_context = context
             self._conv_messages = [{"role": "system", "content": _build_tool_system_prompt(ctx)}]
             self._last_tool_call_id = None
@@ -1362,6 +1359,11 @@ class OpenAICompatProvider(Provider):
         is_first = len(self._conv_messages) == 1
         text_lines: list[str] = []
         text_lines.append(f"Task: {ctx.task}")
+        if ctx.drawing and ctx.history:
+            for item in ctx.history[-10:]:
+                desc, detail = history_feedback(item, normalized=False, screen_size=ctx.screen_size,
+                                                frame_size=ctx.pixel_frame)
+                text_lines.append(f"- {desc} -> {'OK' if item.get('ok') else 'FAILED'}: {detail}")
         if self._official_flash:
             if ctx.metadata.get("retry_envelope"):
                 text_lines.append("The previous response was rejected before execution. Inspect this new screenshot.")
@@ -1511,6 +1513,9 @@ class OpenAICompatProvider(Provider):
         return text, call
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
+        if ctx.drawing:
+            # A drawing turn is self-contained, with fresh pixels and local receipts.
+            self._clear_conversation()
         self.last_usage = Usage()
         ctx.response_frame_size = None
         ctx.response_is_norm1000 = False
@@ -1636,6 +1641,8 @@ class OpenAICompatProvider(Provider):
                     retryable=True,
                 ) from exc
             finally:
+                if ctx.drawing:
+                    self._clear_conversation()
                 if not fallback_to_json and not self._reuse_connections:
                     await session.close()
 
@@ -1733,6 +1740,8 @@ class OpenAICompatProvider(Provider):
                 retryable=True,
             ) from exc
         finally:
+            if ctx.drawing:
+                self._clear_conversation()
             if not self._reuse_connections:
                 await session.close()
 

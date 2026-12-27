@@ -112,6 +112,11 @@ class TurnRequest:
     memories: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        if self.metadata.get("drawing") is True:
+            self.include_prev = False
+            self.prev_frame = None
+
 
 @dataclass
 class AdapterEvent:

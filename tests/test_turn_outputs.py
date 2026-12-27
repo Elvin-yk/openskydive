@@ -139,9 +139,15 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                         assert calls[0]["response_format"] == {"type": "json_object"}
                         assert "integer pixels" in calls[0]["messages"][0]["content"]
                     if format == "tool_content":
-                        expected = "pen" if kind != "click" else "Center"
-                        assert any(msg["role"] == "assistant" and expected in msg["content"]
-                                   for msg in calls[1]["messages"])
+                        messages = calls[1]["messages"]
+                        if kind == "click":
+                            assert any(msg["role"] == "assistant" and "Center" in msg["content"] for msg in messages)
+                        else:
+                            # A drawing carries actual execution receipts instead of old proposals and images.
+                            assert [msg["role"] for msg in messages] == ["system", "user"]
+                            text = " ".join(part["text"] for part in messages[-1]["content"] if part["type"] == "text")
+                            assert "pen" in text and "OK" in text
+                            assert sum(part["type"] == "image_url" for part in messages[-1]["content"]) == 1
                     if format == "json_schema":
                         assert calls[0]["response_format"]["type"] == "json_schema"
                         assert "open_app" not in json.dumps(calls[0]["response_format"])

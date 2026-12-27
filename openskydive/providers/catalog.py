@@ -14,6 +14,16 @@ from .sse import BAD_KEY
 logger = logging.getLogger("openskydive.providers.catalog")
 
 
+def is_official_flash(base_url: str, model: str) -> bool:
+    """Only send Flash-specific request options to the selected official endpoint."""
+    url = urlsplit(base_url)
+    return (
+        model == "deepseek-flash" and url.scheme == "https" and url.hostname == "api.deepseek.com"
+        and url.port is None and url.path.rstrip("/") in {"", "/v1"}
+        and not url.query and not url.fragment
+    )
+
+
 def _models_url(base_url: str, provider: str = "openai") -> str:
     base = base_url.rstrip("/")
     if provider == "anthropic":

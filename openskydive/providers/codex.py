@@ -138,7 +138,7 @@ class CodexProvider(Provider):
     async def _turn(self, ctx: PlanContext) -> list[dict]:
         context = (ctx.task, ctx.vision_only, ctx.instructions, tuple(ctx.memories), tuple(ctx.corrections),
                    ctx.response_types, ctx.entry_instruction, ctx.direction_instruction)
-        if self._thread and (context != self._context or self._rounds >= 12):
+        if self._thread and (ctx.drawing or context != self._context or self._rounds >= 12):
             await self._release()
         turn_id = None
         completed = False
