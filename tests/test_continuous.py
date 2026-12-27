@@ -706,6 +706,42 @@ def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native)
     asyncio.run(run())
 
 
+def test_continuous_mark_requires_the_target_to_be_visible_in_the_original_observation():
+    from openskydive.backends.real import RealRuntime, _ShellWindows
+
+    class CoveredProbe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            if len(self.goals) <= 2:
+                return "circle 500 500 50", 10, 5, 0
+            return "done Finished", 10, 4, 0
+
+    async def run():
+        probe = CoveredProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "off", takeover_guard=False, ui_settle=False, max_steps=4,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.mode = "real"
+            runtime.execute = AsyncMock(wraps=runtime.execute)
+            # The controller moved away after the grab, before inference returned.
+            first = Image.new("RGB", runtime.size, "blue")
+            first.info["_client_masks"] = ((500, 300, 800, 500),)
+            runtime.capture = AsyncMock(side_effect=lambda: first if not probe.goals else Image.new("RGB", runtime.size))
+            runtime._shell_windows = _ShellWindows
+            runtime.input_obscured = RealRuntime.input_obscured.__get__(runtime)
+            result = await asyncio.wait_for(engine.run_task("Draw a circle in the center"), 6)
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert "was covered" in probe.observations[1]
+            assert runtime.execute.await_count == 1
+            assert any(e["type"] == "reobserve" and e["data"].get("reason") == "obscured_mark"
+                       for e in result["events"])
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("mixed", [False, True])
 def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(mixed):
     class GroupProbe(ProbeRuntime):

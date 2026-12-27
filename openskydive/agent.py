@@ -3020,6 +3020,9 @@ class AgentEngine:
             norm_action = None
         canonical_action = norm_action
         turn = self._turn
+        # Gateway dispatch uses the same pinned observation even when it has
+        # no direct provider context. Keep old masks through final refinement.
+        observed = turn.context.screen if turn else (ctx.screen if ctx else None)
         layout = turn.display_layout if turn else (
             self._display_layout() if action.type in GUIDE_BLOCKED_INPUTS else None
         )
@@ -3097,7 +3100,7 @@ class AgentEngine:
                 if action.canvas_id or (action.type == "ink" and not (stroke or action.tool == "text1")):
                     return await refuse("task_scope", "Use a pen or shape on the active overlay.")
                 reason = ""
-                if self.runtime.input_obscured(action, ctx.screen if ctx else None):
+                if self.runtime.input_obscured(action, observed):
                     if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                         return "replan"
                     if session.drawing_feedback:
@@ -3150,7 +3153,7 @@ class AgentEngine:
         snapshot = turn.controls if turn else None
         # Drawing marks were checked above so that an obscured sketch can be replanned.
         if (not (session.scope.drawing and action.type in {"ink", "annotate"})
-                and self.runtime.input_obscured(action, ctx.screen if ctx else None)):
+                and self.runtime.input_obscured(action, observed)):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
             return await refuse("client_obscured", "Move the client window away from the requested target.")
@@ -3422,7 +3425,7 @@ class AgentEngine:
                 return "stopped"
         if held_input_conflict(action, *self.runtime.held_inputs()):
             return await reject_held_input()
-        if self.runtime.input_obscured(action, ctx.screen if ctx else None):
+        if self.runtime.input_obscured(action, observed):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
             return await refuse("client_obscured", "The refined point is covered by a client window.")
