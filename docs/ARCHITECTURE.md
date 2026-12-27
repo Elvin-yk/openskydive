@@ -243,10 +243,16 @@ uses local energy history while A runs or awaits confirmation.
 reject steady sounds or isolated peaks before a sustained, varying
 sound above background can cancel the current session. For a level
 change of at least 2 dB but less than 3 dB, the detector requires two
-or more periodic windows and a change in waveform shape. It stores
-summary statistics between callbacks and pauses during
-active speech narration (and its brief echo tail) with a fallback check
-if the speech engine drops completion callbacks. It cannot
+or more periodic windows and a change in waveform shape or period.
+When all windows are periodic and below the capture threshold, the
+detector rejects a varying alert if the period stays within 2% and
+the waveform difference measured half a millisecond apart varies by
+at most 1 dB. A period change of at least 20% across periodic windows
+can identify a quiet pitch change even with background hiss.
+
+The detector stores summary statistics between callbacks and pauses
+during narration and its brief echo tail. A fallback check handles
+missing speech engine completion callbacks. The detector cannot
 open a recording, submit a command, alter the media destination or change
 the energy threshold for ordinary capture. This check does not apply to B.
 

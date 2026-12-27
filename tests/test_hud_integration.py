@@ -1247,6 +1247,34 @@ def test_real_pipeline_onset_distinguishes_missed_speech_and_negative_controls(r
     assert summary["missed"] == 1 and not summary["false_interruptions"]
     assert summary["controls"] == 4 and summary["late_proposals"] == 7
 
+
+@pytest.mark.parametrize("route", ["direct", "gateway"])
+def test_built_hud_quiet_transition_and_backgrounds_across_callback_boundaries(route):
+    import math
+    import struct
+
+    from benchmarks.hud_onset import OFFSETS, RATE, background_controls, measure, periodic_controls
+
+    # Two quiet voiced segments with a small change in pitch and level.
+    # Preserve phase through the change and vary alignment outside the detector.
+    phase = 0.0
+    signal = []
+    for i in range(RATE // 4):
+        pitch, level = (162, 480) if i < RATE // 10 else (207, 650)
+        phase += pitch * math.tau / RATE
+        signal.append(round(level * sum(math.cos(n * phase) for n in (1, 2, 3, 4))))
+    pcm = struct.pack(f"<{len(signal)}h", *signal)
+    group = asyncio.run(measure(route, {"transition": pcm}, stress=True))
+    positive = [r for r in group["trials"] if r["gain"] is not None]
+    assert len(positive) == len(OFFSETS) + 1
+    assert not [r["case"] for r in positive if not r["detected"] or r["signal_to_callback_ms"] < 0]
+    summary = group["summary"]
+    assert summary["controls"] == len(OFFSETS) * len(background_controls()) + len(periodic_controls())
+    assert not [r["case"] for r in group["trials"] if r["gain"] is None and r["detected"]]
+    assert not summary["extra_input"]
+    assert summary["late_proposals"] == len(group["trials"])
+
+
 @pytest.mark.parametrize("mode", ["whisper", "stream"])
 @pytest.mark.parametrize("route", ["direct", "gateway"])
 def test_quiet_interruption_can_stop_but_never_open_an_utterance_or_approve(mode, route):

@@ -134,7 +134,8 @@ interface QuietLevel {
   ms: number;
   varied: boolean;
   difference: number;
-  periodic: boolean;
+  halfMsDifference: number;
+  period: number;
 }
 
 const ORIGINAL_QUIET_FLOOR = 10 ** (-50 / 20);
@@ -142,14 +143,14 @@ const MIN_QUIET_FLOOR = 10 ** (-60 / 20);
 
 // Look for a repeating waveform over periods of 2.5–14 ms. Subsample
 // to about 8 kHz and compare only within this callback's analysis window.
-function hasPeriod(input: Float32Array, rate: number): boolean {
+function periodLag(input: Float32Array, rate: number): number {
   const stride = Math.max(1, Math.round(rate / 8000));
   let mean = 0;
   for (let i = 0; i < input.length; i += stride) mean += input[i];
   mean /= Math.ceil(input.length / stride);
   let energy = 0;
   for (let i = 0; i < input.length; i += stride) energy += (input[i] - mean) ** 2;
-  if (energy <= 0) return false;
+  if (energy <= 0) return 0;
   const first = Math.ceil(rate / stride / 400);
   const last = Math.floor(rate / stride / 70);
   for (let period = first; period <= last; period++) {
@@ -158,21 +159,24 @@ function hasPeriod(input: Float32Array, rate: number): boolean {
     for (let i = lag; i < input.length; i += stride) {
       correlation += (input[i] - mean) * (input[i - lag] - mean);
     }
-    if (correlation >= energy * 0.55) return true;
+    if (correlation >= energy * 0.55) return lag;
   }
-  return false;
+  return 0;
 }
 
 function quietLevel(input: Float32Array, rate: number, rms: number, ms: number): QuietLevel {
-  let peak = Math.abs(input[0]), differences = 0;
+  const halfMs = Math.max(1, Math.round(rate / 2000));
+  let peak = Math.abs(input[0]), differences = 0, spaced = 0;
   for (let i = 1; i < input.length; i++) {
     peak = Math.max(peak, Math.abs(input[i]));
     differences += (input[i] - input[i - 1]) ** 2;
+    if (i >= halfMs) spaced += (input[i] - input[i - halfMs]) ** 2;
   }
   // A steady tone has a low crest factor. Isolated impulses have a high one.
   const varied = peak >= 2 * rms && peak <= 10 ** (15 / 20) * rms;
   const difference = Math.sqrt(differences / Math.max(1, input.length - 1)) / rms;
-  return { rms, ms, varied, difference, periodic: hasPeriod(input, rate) };
+  const halfMsDifference = Math.sqrt(spaced / Math.max(1, input.length - halfMs)) / rms;
+  return { rms, ms, varied, difference, halfMsDifference, period: periodLag(input, rate) };
 }
 
 function quietSpeech(levels: QuietLevel[]): boolean {
@@ -182,10 +186,21 @@ function quietSpeech(levels: QuietLevel[]): boolean {
   const highest = Math.max(...recent);
   if (lowest >= BASE_VAD_THRESHOLD || highest < lowest * 10 ** (2 / 20)) return false;
   const markedChange = highest >= lowest * 10 ** (3 / 20);
+  const periods = levels.map(level => level.period).filter(lag => lag > 0);
+  if (periods.length === levels.length) {
+    // A modulated alert can change level while its period and shape
+    // remain stable. Spaced differences are less sensitive to hiss.
+    const shortest = Math.min(...periods), longest = Math.max(...periods);
+    if (highest < BASE_VAD_THRESHOLD && longest <= shortest * 1.02) {
+      const shape = levels.map(level => level.halfMsDifference);
+      if (Math.max(...shape) <= Math.min(...shape) * 10 ** (1 / 20)) return false;
+    }
+    if (longest >= shortest * 1.2) return true;
+  }
   if (markedChange && lowest >= ORIGINAL_QUIET_FLOOR) return true;
   // A sustained vowel can have less amplitude variation. Require stronger
   // periodic evidence before accepting a smaller change in level and shape.
-  const periodic = levels.filter(level => level.periodic).length;
+  const periodic = periods.length;
   if (!periodic || (!markedChange && periodic < 2)) return false;
   const ratios = levels.map(level => level.difference);
   const shapeDb = periodic >= 2 ? 1 : 2;
