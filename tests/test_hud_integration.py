@@ -7,9 +7,80 @@ import sys
 
 import pytest
 
-from benchmarks.hud_replay import hud, measure, start_speech
+from benchmarks.hud_replay import hud, isolated_renderer, measure, start_speech
 
 pytestmark = pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_HUD") != "1", reason="Requires a built HUD and Playwright")
+
+
+@pytest.mark.parametrize("units,scale", [("pixels", 1), ("norm1000", 2)])
+def test_compiled_overlay_paints_the_held_scene_and_expires_it_together(units, scale):
+    """Compare actual canvas pixels with a 4K model observation at two display scales."""
+    from aiohttp import web
+    from PIL import Image
+
+    from openskydive.actions import Action, rescale_action_to_screen
+    from openskydive.backends.base import sanitize_overlay_snapshot
+    from openskydive.backends.overlay_engine import OverlayEngine
+    from openskydive.compact_v2 import parse_compact_commands_v2
+    from openskydive.protocol.actions_v3 import action_v3_to_pixel
+
+    size = (3840, 2160)
+    if units == "pixels":
+        marks = [
+            Action(type="annotate", shape="ellipse", x=864, y=270, to_x=1056, to_y=810,
+                   rotation_degrees=90, fill="#ff0000"),
+            Action(type="ink", tool="pen", color="#00ff00", width=18,
+                   points=[[576, 702], [960, 540], [1344, 702]]),
+        ]
+        actions = [rescale_action_to_screen(action, (1920, 1080), size) for action in marks]
+    else:
+        commands = ("ellipse 450 250 550 750 rotation_degrees=90 fill=#ff0000\n"
+                    "pen color=#00ff00 width=18 300,650 500,500 700,650")
+        actions = [action_v3_to_pixel(a.to_dict(), *size) for a in parse_compact_commands_v2(commands, 1001, 1001)]
+
+    async def scenario():
+        async with isolated_renderer(web.Application(), "overlay", 1280, 720,
+                                     device_scale_factor=scale) as (page, _):
+            await page.wait_for_function("typeof rig.overlay === 'function'")
+            await page.evaluate("""() => {
+                const canvas = document.querySelector('canvas');
+                const ctx = canvas.getContext('2d');
+                rig.pixel = (x, y) => Array.from(ctx.getImageData(
+                    Math.floor(x * canvas.width / 3840), Math.floor(y * canvas.height / 2160), 1, 1
+                ).data);
+                rig.nextPaint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            }""")
+            engine = OverlayEngine(size)
+            engine.begin_drawing()
+
+            async def publish():
+                scene = sanitize_overlay_snapshot(engine.snapshot())
+                await page.evaluate("""async snapshot => {
+                    rig.overlay({kind:'overlay_snapshot', snapshot});
+                    await rig.nextPaint();
+                }""", scene)
+
+            for index, action in enumerate(actions):
+                assert engine.apply(action).ok
+                await publish()
+                assert await page.evaluate("document.querySelector('canvas').width") == 1280 * scale
+                reference = engine.drawing_frame(Image.new("RGB", size, "white"))
+                for point, color in [((1560, 1080), [255, 0, 0]), ((1920, 1080), [0, 255, 0] if index else [255, 0, 0])]:
+                    assert list(reference.getpixel(point)) == color
+                    assert await page.evaluate("p => rig.pixel(...p)", point) == [*color, 255]
+                assert await page.evaluate("rig.pixel(1920, 720)[3]") == 0
+
+            await page.set_viewport_size({"width": 960, "height": 540})
+            await page.evaluate("rig.nextPaint()")
+            assert await page.evaluate("rig.pixel(1560, 1080)") == [255, 0, 0, 255]
+            assert await page.evaluate("rig.pixel(1920, 1080)") == [0, 255, 0, 255]
+            engine.finish_drawing(700)
+            await publish()
+            assert await page.evaluate("rig.pixel(1560, 1080)[3]") == 255
+            await page.wait_for_function("rig.pixel(1560, 1080)[3] === 0 && rig.pixel(1920, 1080)[3] === 0")
+            engine.close()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("mode", ["whisper", "stream"])

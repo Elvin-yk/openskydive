@@ -112,7 +112,7 @@ class Speech:
 
 
 @asynccontextmanager
-async def isolated_renderer(app, name="hud", width=421, height=540):
+async def isolated_renderer(app, name="hud", width=421, height=540, *, device_scale_factor=1):
     """Mount a built page in a fresh loopback-only browser context."""
     from playwright.async_api import async_playwright
 
@@ -126,6 +126,7 @@ async def isolated_renderer(app, name="hud", width=421, height=540):
         browser = await driver.chromium.launch(headless=True, chromium_sandbox=True, **options)
         stack.push_async_callback(browser.close)
         context = await browser.new_context(viewport={"width": width, "height": height}, permissions=[],
+                                            device_scale_factor=device_scale_factor,
                                             accept_downloads=False, service_workers="block")
         stack.push_async_callback(context.close)
         errors = []

@@ -108,6 +108,10 @@
     onToggleVoice: callback => { rig.toggle = callback; return noop(); },
     onEmergencyStop: callback => { rig.stop = callback; return noop(); },
     onPinChanged: noop, setOrbLayout: noop, releaseFocus: noop, pushOverlay: noop,
+    onOverlayEvent(callback) {
+      rig.overlay = callback;
+      return () => { if (rig.overlay === callback) delete rig.overlay; };
+    },
   };
   Object.defineProperty(navigator, "mediaDevices", { value: {
     async getUserMedia() {
