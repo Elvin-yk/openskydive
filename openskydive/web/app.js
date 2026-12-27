@@ -709,6 +709,7 @@ function resolveConfirm(approved, alternative) {
 let directChoices = {};
 let probeEpoch = 0;
 let formRevision = 0;
+let formPolicy = "";
 let savedControlRoute = "";
 
 function controlRoute() {
@@ -908,7 +909,7 @@ function renderSettingsForm(fill = true) {
   $("set-provider").value = s.provider === "gateway" ? "" : s.provider;
   $("set-output").value = s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel";
   selectProtocol();
-  $("set-policy").value = s.policy || "balanced";
+  $("set-policy").value = formPolicy = s.policy || "balanced";
   const monitorEl = $("set-monitor");
   if (monitorEl) monitorEl.value = s.monitor || "off";
   const speeds = ["0", "600", "1800", "5000"];
@@ -1008,7 +1009,8 @@ async function saveSettings() {
     connection_revision: formRevision,
     gateway_url: gwUrl,
     gateway_profile: profile,
-    policy: $("set-policy").value,
+    // The desktop client can change this while the form is open.
+    ...($("set-policy").value !== formPolicy && { policy: $("set-policy").value }),
     ...(!codex && $("set-monitor") && { monitor: $("set-monitor").value }),
     cursor_speed: Number($("set-speed").value),
     fps: Number($("set-fps").value),

@@ -17,6 +17,12 @@ contextBridge.exposeInMainWorld("skydiveShell", {
   moveOrbBy: (dx, dy) => ipcRenderer.send("hud:move-by", { dx, dy }),
   dodgePoint: (x, y) => ipcRenderer.send("hud:dodge-point", { x, y }),
   showOrbContextMenu: (state) => ipcRenderer.send("hud:context-menu", state),
+  setPolicyMenu: (menu) => ipcRenderer.send("hud:policy-menu", menu),
+  onSetPolicy: (cb) => {
+    const fn = (_e, policy) => cb(String(policy));
+    ipcRenderer.on("hud:set-policy", fn);
+    return () => ipcRenderer.removeListener("hud:set-policy", fn);
+  },
   openSettings: () => ipcRenderer.send("settings:open"),
   openWelcome: () => ipcRenderer.send("welcome:open"),
   welcome: {

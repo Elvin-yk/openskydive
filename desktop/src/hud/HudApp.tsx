@@ -11,9 +11,10 @@ import {
 } from "../shared/client";
 import { confirmAction, confirmReason } from "../shared/confirm";
 import { t } from "../shared/i18n";
-import { CloseIcon, HistoryIcon, MicIcon, PlayIcon, SendIcon, SettingsIcon, StopIcon } from "../shared/icons";
+import { CheckIcon, ChevronIcon, CloseIcon, HistoryIcon, MicIcon, PlayIcon, SendIcon, SettingsIcon, ShieldIcon, StopIcon } from "../shared/icons";
 import { Orb } from "../shared/Orb";
-import { shortcut } from "../shared/shortcut";
+import { isEverydayPolicy, POLICIES, policyMenu, policyName } from "../shared/policy";
+import { isMac, shortcut } from "../shared/shortcut";
 import { LocalAsrPanel } from "../settings/LocalAsrPanel";
 import type {
   ClientSettings,
@@ -21,6 +22,7 @@ import type {
   ConfirmRequest,
   DaemonStatus,
   OverlayEventMessage,
+  SafetyPolicy,
   TimelineItem,
 } from "../shared/types";
 
@@ -43,6 +45,8 @@ const VOICE_UNAVAILABLE = t("Voice service unavailable. Check the voice input an
 // Trying the microphone again makes these out of date. Other errors stay until the user has dealt with them.
 const VOICE_PROBLEMS = new Set([VOICE_UNAVAILABLE,
   ...["starting", "dependencies", "port", "timeout", "process", "model", ""].map(localAsrError)]);
+const POLICY_LOCKED = t("Stop the task to change permissions");
+const POLICY_FAILED = t("Permissions are unchanged. Check the connection and try again.");
 const STATUS_TOAST_W = 300;
 const STATUS_TOAST_H = 148;
 // While a task runs, keep Stop on screen in a strip no taller than the orb.
@@ -68,6 +72,7 @@ export function HudApp() {
   const [latestNotice, setLatestNotice] = useState<TimelineItem | null>(null);
   const [history, setHistory] = useState<TimelineItem[]>([]);
   const [showHistory, setShowHistory] = useState(false);
+  const [policyOpen, setPolicyOpen] = useState(false);
 
   const [expanded, setExpanded] = useState(true);
   const [shareHud, setShareHud] = useState(false);
@@ -170,6 +175,40 @@ export function HudApp() {
       toastTimerRef.current = null;
     }, ms);
   }, []);
+
+  // The daemon keeps the permission fixed during a task. The menus follow what it reports.
+  const syncPolicyMenu = useCallback(() => {
+    const current = settingsRef.current;
+    window.skydiveShell?.setPolicyMenu?.(current ? policyMenu(current.policy, Boolean(statusRef.current?.active)) : null);
+  }, []);
+  useEffect(syncPolicyMenu, [syncPolicyMenu, settings?.policy, status?.active]);
+  useEffect(() => {
+    if (status?.active || !expanded) setPolicyOpen(false);
+    // Once the task ends, this advice would only hide the result.
+    if (!status?.active) setDispatchError(error => error === POLICY_LOCKED ? "" : error);
+  }, [expanded, status?.active]);
+
+  const changePolicy = useCallback(async (policy: SafetyPolicy) => {
+    setPolicyOpen(false);
+    if (settingsRef.current?.policy === policy) return;
+    let problem = "";
+    try {
+      if (statusRef.current?.active) problem = POLICY_LOCKED;
+      else if (!clientRef.current || !settingsRef.current) problem = POLICY_FAILED;
+      else await clientRef.current.updateSettings({ policy });
+    } catch {
+      // A task can start between the click and the request.
+      problem = statusRef.current?.active ? POLICY_LOCKED : POLICY_FAILED;
+    }
+    if (!problem) {
+      setDispatchError(error => error === POLICY_LOCKED || error === POLICY_FAILED ? "" : error);
+      return;
+    }
+    // A clicked menu item is already checked, so put the real choice back.
+    syncPolicyMenu();
+    if (expandedRef.current) setDispatchError(problem);
+    else showBriefToast(problem);
+  }, [showBriefToast, syncPolicyMenu]);
 
   const syncWindowLayout = useCallback(() => {
     if (!window.skydiveShell?.setOrbLayout) return;
@@ -1019,6 +1058,9 @@ export function HudApp() {
             showBriefToast(text, 2500);
             setLatestNotice({ id: `recording-${Date.now()}`, text, kind: "recording", ts: Date.now() });
           }
+          if (previous && previous.policy !== next.policy) {
+            showBriefToast(t("Permissions: {name}", { name: policyName(next.policy) }), 2500);
+          }
           if (previous && (previous.connection_revision !== next.connection_revision ||
               previous.voice_input !== next.voice_input || previous.gateway_url !== next.gateway_url ||
               previous.gateway_profile !== next.gateway_profile ||
@@ -1191,6 +1233,9 @@ export function HudApp() {
         showBriefToast(t("Not connected to the local service. Recording is unchanged."), 3000);
       }
     });
+    const offPolicy = window.skydiveShell?.onSetPolicy?.((policy) => {
+      if (isEverydayPolicy(policy)) void changePolicy(policy);
+    });
     const offStop = window.skydiveShell?.onEmergencyStop((d) => {
       stopAll(d?.reason || "hotkey");
       showBriefToast(t("Task stopped"), 2000);
@@ -1204,6 +1249,7 @@ export function HudApp() {
       offToggleVoice?.();
       offPauseResume?.();
       offToggleRec?.();
+      offPolicy?.();
       offStop?.();
       offPin?.();
       if (toastTimerRef.current !== null) {
@@ -1213,9 +1259,9 @@ export function HudApp() {
       if (clientRef.current === client) clientRef.current = null;
       client?.disconnect();
     };
-  }, [collapsePopover, invalidateCapture, showBriefToast, stopAll, toggleVoice, withTargetFocus]);
+  }, [changePolicy, collapsePopover, invalidateCapture, showBriefToast, stopAll, toggleVoice, withTargetFocus]);
 
-  // Keyboard shortcuts inside orb window: Esc collapses, double Esc stops, Y/N resolves confirm.
+  // Keyboard shortcuts inside orb window: Esc collapses, double Esc stops, Y/N resolves confirm, ⌘1 to ⌘3 set permissions.
   useEffect(() => {
     let lastEsc = 0;
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -1227,9 +1273,16 @@ export function HudApp() {
           return;
         }
         lastEsc = now;
-        if (expandedRef.current && !confirmReq) {
+        if (policyOpen) {
+          setPolicyOpen(false);
+          inputRef.current?.focus();
+        } else if (expandedRef.current && !confirmReq) {
           collapsePopover();
         }
+      } else if (expandedRef.current && !confirmReq && !ev.repeat && !ev.isComposing && !ev.shiftKey && !ev.altKey &&
+          (isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey) && /^Digit[1-3]$/.test(ev.code)) {
+        ev.preventDefault();
+        void changePolicy(POLICIES[Number(ev.code.slice(-1)) - 1].id);
       } else if (confirmReq && confirmReq.category !== "voice_text" && !ev.repeat && !ev.isComposing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && document.activeElement !== inputRef.current) {
         if (ev.key.toLowerCase() === "y") {
           if (confirmReq.category === "voice_replace" && document.activeElement !== rejectRef.current &&
@@ -1242,7 +1295,7 @@ export function HudApp() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmReq, approve, collapsePopover, stopAll]);
+  }, [confirmReq, approve, changePolicy, collapsePopover, policyOpen, stopAll]);
 
   // Pointer drag vs click handling on the floating orb.
   const onOrbPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -1384,7 +1437,9 @@ export function HudApp() {
                   : settings?.effective_model || settings?.model || (useCodex ? "Codex CLI" : t("Ready"));
   const resting = connected && !reviewing && !micOn && !transcribing && !status?.active &&
     engineState !== "paused" && engineState !== "waiting_user";
-  const showSuggestions = resting && !needsApiSetup && !confirmReq && !input && !dispatchError && !voiceSetup &&
+  const policyLocked = Boolean(status?.active);
+  const choosingPolicy = policyOpen && !policyLocked && !confirmReq && settings !== null;
+  const showSuggestions = resting && !choosingPolicy && !needsApiSetup && !confirmReq && !input && !dispatchError && !voiceSetup &&
     history.length === 0 && !latestNotice;
   const headline = confirmReq && !reviewing ? t("Needs your confirmation")
     : resting ? (needsApiSetup ? t("One step left: connect a model") : showSuggestions ? t("What should I do?") : t("Ready when you are")) : stateLabel;
@@ -1394,7 +1449,6 @@ export function HudApp() {
     shareHud && t("Visible when sharing"),
     connected && status?.policy === "off" && t("Safeguards off"),
     connected && status && status.runtime !== "real" && surface,
-    connected && status?.policy === "guide" && t("Guide only"),
     useCodex && settings?.codex_fast && t("Fast requested"),
   ].filter(Boolean);
   // The line under the title names only what differs from everyday use. Pointing at it shows the rest.
@@ -1502,7 +1556,10 @@ export function HudApp() {
               <button
                 type="button"
                 className={`pop-icon-btn ${showHistory ? "active" : ""}`}
-                onClick={() => setShowHistory((v) => !v)}
+                onClick={() => {
+                  setPolicyOpen(false);
+                  setShowHistory((v) => !v);
+                }}
                 title={t("Show recent activity")}
                 aria-expanded={showHistory}
               >
@@ -1683,6 +1740,25 @@ export function HudApp() {
             </div>
           )}
 
+          {choosingPolicy && (
+            <div id="policy-choices" className="policy-choices" role="group" aria-label={t("Permissions")}>
+              {POLICIES.map(({ id, name, detail }, index) => {
+                const current = id === settings.policy;
+                return (
+                  <button key={id} type="button" aria-pressed={current} autoFocus={current}
+                    onClick={() => {
+                      inputRef.current?.focus();
+                      void changePolicy(id);
+                    }}>
+                    <span className="policy-check">{current && <CheckIcon size={15} />}</span>
+                    <span className="policy-text"><strong>{name}</strong><small>{detail}</small></span>
+                    <kbd>{isMac ? `⌘${index + 1}` : `Ctrl+${index + 1}`}</kbd>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <form
             className="input-pill"
             onSubmit={(e) => {
@@ -1695,6 +1771,7 @@ export function HudApp() {
               ref={inputRef}
               className="pill-input"
               value={input}
+              onFocus={() => setPolicyOpen(false)}
               onChange={(e) => {
                 cancelClosingSpeech();
                 const value = e.target.value;
@@ -1755,6 +1832,19 @@ export function HudApp() {
               <SendIcon size={17} />
             </button>
           </form>
+
+          {settings && !confirmReq && (
+            <button type="button" className={`policy-chip ${settings.policy}`} disabled={policyLocked}
+              title={policyLocked ? POLICY_LOCKED : t("Change permissions")}
+              aria-label={t("Permissions: {name}", { name: policyName(settings.policy) })}
+              aria-expanded={choosingPolicy} aria-controls="policy-choices"
+              onClick={() => {
+                setShowHistory(false);
+                setPolicyOpen(open => !open);
+              }}>
+              <ShieldIcon size={14} />{policyName(settings.policy)}{!policyLocked && <ChevronIcon size={13} />}
+            </button>
+          )}
         </div>
       )}
 

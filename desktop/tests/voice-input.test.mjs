@@ -734,7 +734,7 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     ["gateway_lost", /gateway connection dropped.*Check/],
     ["rate_limited", /busy.*try again later/],
     ["guide_repeated", /repeated marking.*No application/],
-    ["guide_only", /Nothing was clicked.*Settings.*Balanced/], ["read_only_task", /only to look or point/],
+    ["guide_only", /Nothing was clicked.*Go ahead.*input box/], ["read_only_task", /only to look or point/],
     ["loop_guard", /repeated with no screen change/],
     ["no_progress", /Two actions in a row/], ["repeated_click", /repeated click was blocked/],
     ["control_state_target", /nothing was clicked/], ["control_state_missing", /nothing was clicked/],
@@ -851,7 +851,8 @@ test("switching recipes keeps drafts separate and never submits inactive credent
   assert.equal(a.gateway_url, "ws://localhost:8701");
   assert.equal(a.voice_input, "gateway");
   assert.equal(a.temporal_context, false);
-  assert.equal(a.policy, "strict");
+  assert.equal("policy" in a, false);
+  assert.equal(settingsPatch({ ...back, voice: "gateway", policy: "guide" }, saved).policy, "guide");
   assert.ok(!("api_key" in a || "stt_api_key" in a || "stt_base_url" in a));
   const restored = settingsPatch(changeProfile(back, null), saved);
   assert.equal(restored.api_key, "direct-key");

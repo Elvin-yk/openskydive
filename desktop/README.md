@@ -65,7 +65,7 @@ The client uses the first system language that has a translation, and English ot
 
 English text in the code is the message key. To add a language, copy [zh-CN.json](locales/zh-CN.json), translate its values, and register the file in [i18n.ts](src/shared/i18n.ts). [The catalog test](tests/i18n.test.mjs) reports missing, unused or mismatched messages.
 
-L0 shortcuts, spoken stop words and risky-label checks recognize English and Chinese only. Other languages go to the model, so use Strict or Guide when the applications on screen use one.
+L0 shortcuts, spoken stop words and risky-label checks recognize English and Chinese only. Other languages go to the model, so use **Ask every step** or **Just show me** when the applications on screen use one.
 
 ## Ordinary desktop startup
 
@@ -116,6 +116,7 @@ The remote npm scripts share the HUD only. The [Holo launcher’s remote mode](.
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl/Cmd + Shift + Space` | Focus text input |
+| `Ctrl/Cmd + 1`, `2` or `3` | In the open input box, choose **Just show me**, **Ask every step** or **Go ahead**. Unavailable while a task runs |
 | `Ctrl/Cmd + Shift + V` | Toggle speech input |
 | `Ctrl/Cmd + Shift + X` | Stop and discard pending speech |
 

@@ -194,6 +194,42 @@ def test_invalid_or_stale_selection_is_atomic_and_never_opens_an_audio_route():
     asyncio.run(scenario())
 
 
+def test_policy_change_keeps_speech_and_drafts_but_waits_for_the_task(monkeypatch):
+    async def scenario():
+        received, release = asyncio.Event(), asyncio.Event()
+
+        async def transcribe(**kwargs):
+            received.set()
+            await release.wait()
+            return {"ok": True, "text": "show the clock"}
+
+        monkeypatch.setattr("openskydive.providers.openai_compat.transcribe_openai_compat", transcribe)
+        settings = Settings(voice_input="whisper", stt_base_url="http://localhost:8178/v1")
+        client, engine = _app(settings)
+        async with client:
+            speech = asyncio.create_task(client.post("/api/audio/transcribe?revision=0", data=b"sample"))
+            await asyncio.wait_for(received.wait(), 2)
+            data = await (await client.put("/api/settings", json={"policy": "guide"})).json()
+            assert (data["policy"], data["connection_revision"]) == ("guide", 0)
+            release.set()
+            response = await speech
+            assert response.status == 200 and (await response.json())["text"] == "show the clock"
+
+            # A draft opened earlier can still be saved, and it leaves the policy alone.
+            data = await (await client.put("/api/settings", json={"connection_revision": 0, "max_steps": 9})).json()
+            assert (data["policy"], data["connection_revision"]) == ("guide", 1)
+            # Anything beyond the policy still counts as a new connection.
+            data = await (await client.put("/api/settings", json={"policy": "strict", "voice_input": "off"})).json()
+            assert (data["policy"], data["connection_revision"]) == ("strict", 2)
+
+            monkeypatch.setattr(type(engine), "active", property(lambda self: True))
+            for policy in ("guide", "balanced", "off"):
+                assert (await client.put("/api/settings", json={"policy": policy})).status == 409
+            assert settings.policy == "strict"
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("interrupt", ["settings", "stop"])
 def test_in_flight_transcription_expires_after_a_change_or_stop(monkeypatch, interrupt):
     async def scenario():

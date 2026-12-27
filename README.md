@@ -61,7 +61,7 @@ Ollama runs on your computer and needs no key. For any other service that accept
 
 ## Configure a task
 
-Desktop Settings has three everyday cards: **AI model**, **Voice** and **Permissions**. Pick a service, paste its key and save. The suggested model is already selected. **Keyboard shortcuts** and **Advanced settings** are collapsed below.
+Desktop Settings has three everyday cards: **AI model**, **Voice** and **Permissions**. Pick a service, paste its key and save. The suggested model is already selected. Between tasks you can also change **Permissions** below the input box, or from the orb and tray menus. **Keyboard shortcuts** and **Advanced settings** are collapsed below.
 
 | Mode | What you need | When to use it |
 | --- | --- | --- |

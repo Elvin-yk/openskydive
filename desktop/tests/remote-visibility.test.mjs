@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import vm from "node:vm";
 import { DaemonClient } from "../src/shared/client.ts";
+import { isEverydayPolicy, policyMenu } from "../src/shared/policy.ts";
 
 const main = readFileSync(new URL("../electron/main.cjs", import.meta.url), "utf8");
 const require = createRequire(import.meta.url);
@@ -40,7 +41,9 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     setBounds = (value) => { this.bounds = value; };
     loadURL = () => { this.emit("ready-to-show"); };
   }
+  const menus = [];
   const electron = {
+    Menu: { buildFromTemplate: (template) => { menus.push(template); return { popup: noop }; } },
     app: { isPackaged: packaged, requestSingleInstanceLock: () => false, quit: noop },
     BrowserWindow: Window, ipcMain, nativeImage: { createFromBuffer: noop },
     screen: {
@@ -54,7 +57,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     setupIpc();
     createOverlayWindow(uiBaseUrl);
     createHudWindow(uiBaseUrl);
-    ({ hudWin, overlayWin, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
+    ({ buildTrayMenu, hudWin, overlayWin, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
        get settingsWin() { return settingsWin; } });
   `, {
     process: { platform: "win32", pid: 77, resourcesPath: "App Files", env }, Buffer, __dirname: ".", setTimeout, clearTimeout,
@@ -88,7 +91,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     onSnapshot: noop, onStatusPatch: noop, onConfirmRequest: noop,
   });
   const event = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
-  return { windows, ipcMain, client, event, timeline, env };
+  return { windows, ipcMain, client, event, timeline, env, menus };
 }
 
 test("focus handoff restores a recorded target best-effort and never blocks desktop submits", async () => {
@@ -120,6 +123,54 @@ test("focus handoff restores a recorded target best-effort and never blocks desk
   ipcMain.emit("hud:release-focus", { sender });
   assert.equal(windows.hudWin.isFocused(), false);
 })
+
+test("the orb and tray menus mirror the permission and hand a click back to the HUD", () => {
+  const { windows, ipcMain, menus } = desktop();
+  const sender = windows.hudWin.webContents;
+  const sent = [];
+  sender.send = (...args) => sent.push(args);
+  const shown = () => {
+    windows.buildTrayMenu();
+    ipcMain.emit("hud:context-menu", { sender }, {});
+    const [tray, orb] = menus.splice(0).map(menu => menu.find(item => item.label === "Permissions"));
+    const plain = JSON.stringify(tray);
+    assert.equal(JSON.stringify(orb), plain);
+    return tray;
+  };
+  assert.equal(shown().enabled, false);
+
+  ipcMain.emit("hud:policy-menu", { sender }, policyMenu("strict", false));
+  let item = shown();
+  assert.equal(item.enabled, true);
+  assert.deepEqual(Array.from(item.submenu, row => [row.label, row.type, row.checked, row.enabled]), [
+    ["Just show me", "radio", false, true], ["Ask every step", "radio", true, true], ["Go ahead", "radio", false, true],
+  ]);
+  item.submenu[0].click();
+  assert.deepEqual(sent.at(-1), ["hud:set-policy", "guide"]);
+
+  // Another window can't rewrite the menus.
+  ipcMain.emit("hud:policy-menu", { sender: {} }, policyMenu("balanced", false));
+  assert.equal(shown().submenu[1].checked, true);
+
+  ipcMain.emit("hud:policy-menu", { sender }, policyMenu("strict", true));
+  item = shown();
+  assert.equal(item.submenu[0].label, "Stop the task to change permissions");
+  assert.ok(item.submenu.every(row => row.type === "separator" || row.enabled === false));
+
+  ipcMain.emit("hud:policy-menu", { sender }, null);
+  assert.equal(shown().enabled, false);
+});
+
+test("menus never offer an advanced permission or check the wrong row for it", () => {
+  for (const id of ["permissive", "off"]) {
+    assert.equal(isEverydayPolicy(id), false);
+    const { items } = policyMenu(id, false);
+    // Electron checks the first radio row when none is checked, so the real choice needs a row.
+    assert.deepEqual(items.filter(row => row.checked).map(row => [row.id, row.enabled]), [[id, false]]);
+    assert.deepEqual(items.filter(row => row.enabled).map(row => row.id), ["guide", "strict", "balanced"]);
+  }
+  assert.equal(policyMenu("balanced", false).items.length, 3);
+});
 
 test("closing Settings asks about unsaved changes once, then always closes", () => {
   const { windows, ipcMain } = desktop();

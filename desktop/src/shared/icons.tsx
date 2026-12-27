@@ -24,4 +24,6 @@ export const SettingsIcon = ({ size }: Size) => <Icon size={size}>
   <path d="M4 7.5h9M19 7.5h1M4 16.5h1M11 16.5h9" /><circle cx="16" cy="7.5" r="2.7" /><circle cx="8" cy="16.5" r="2.7" />
 </Icon>;
 export const CloseIcon = ({ size }: Size) => <Icon size={size}><path d="m6.5 6.5 11 11M17.5 6.5l-11 11" /></Icon>;
+export const ShieldIcon = ({ size }: Size) => <Icon size={size}><path d="M12 3.2 5 6v5.4c0 4.3 2.9 7.8 7 9.4 4.1-1.6 7-5.1 7-9.4V6Z" /></Icon>;
+export const ChevronIcon = ({ size }: Size) => <Icon size={size}><path d="m6.5 9.5 5.5 5.5 5.5-5.5" /></Icon>;
 export const CheckIcon = ({ size }: Size) => <Icon size={size}><path d="m5 12.5 4.5 4.5L19 7.5" /></Icon>;

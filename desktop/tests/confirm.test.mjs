@@ -34,7 +34,7 @@ test("a confirmation explains the risk and keeps the evidence", () => {
   const reason = (category, text) => confirmReason(ask(category, "", {}, text));
   assert.equal(reason("destructive", "This click looks destructive (delete); confirm before continuing."),
     "This may delete or lose something for good. It mentions “delete”.");
-  assert.equal(reason("strict", "Strict policy: every key press needs confirmation."), "You chose to be asked more often.");
+  assert.equal(reason("strict", "Strict policy: every key press needs confirmation."), "You chose to be asked at every step.");
   assert.match(reason("sensitive_app", "The active window looks like a sensitive app (Bank); confirm before acting."), /Bank/);
   assert.match(reason("financial", "The page is about to charge the saved card."), /spend money\. The page is about to charge/);
   assert.equal(reason("model_request", "Model requested a client safety review."), "Model requested a client safety review.");

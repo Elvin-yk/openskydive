@@ -535,11 +535,14 @@ def create_app(
         # like clearing a secret on a URL change. Live display controls and
         # the opt-in recorder have their own independent lifecycles.
         live_fields = {"voice_tts", "auto_overlay", "annotate_ttl_ms", "record_trajectory"}
-        changed = any(
-            getattr(candidate, f.name) != getattr(settings, f.name)
-            for f in fields(settings) if f.name not in live_fields
-        )
-        if changed and engine.active:
+        changed_fields = {
+            f.name for f in fields(settings)
+            if f.name not in live_fields and getattr(candidate, f.name) != getattr(settings, f.name)
+        }
+        # Each task reads the safety policy when it starts. Changing only the
+        # policy moves no media, so the microphone and open drafts stay valid.
+        changed = bool(changed_fields - {"policy"})
+        if changed_fields and engine.active:
             return web.json_response({"error": "Stop the current task before changing connections."}, status=409)
         try:
             if persist_settings:
@@ -572,7 +575,7 @@ def create_app(
         if changed:
             for stream in tuple(speech_streams):
                 await stream.close(message=b"connection changed")
-        if set(patch) != {"record_trajectory"}:
+        if set(patch) - {"record_trajectory", "policy"}:
             await local_asr.configure(local_asr_selected())
         if was_codex != settings.direct_codex:
             await engine.prepare_codex()

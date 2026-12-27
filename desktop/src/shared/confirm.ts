@@ -8,7 +8,7 @@ const RISKS: Record<string, string> = {
   financial: t("This may spend money."),
   system: t("This may change or interrupt your computer."),
   sensitive_app: t("The app in front may hold sensitive information."),
-  strict: t("You chose to be asked more often."),
+  strict: t("You chose to be asked at every step."),
 };
 const PLAIN = new Set([...Object.keys(RISKS), "model_request", "misalignment", "other"]);
 

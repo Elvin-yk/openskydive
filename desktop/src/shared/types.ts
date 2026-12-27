@@ -1,3 +1,5 @@
+import type { PolicyMenu } from "./policy";
+
 export interface ShellConfig {
   daemonHttp: string;
   daemonWs: string;
@@ -53,6 +55,9 @@ export interface SkydiveShellBridge {
     pinned: boolean;
     runtime: "real" | "virtual" | "browser";
   }) => void;
+  /** Mirrors the permission choice in the orb and tray menus. Null while the local service is away. */
+  setPolicyMenu?: (menu: PolicyMenu | null) => void;
+  onSetPolicy?: (cb: (policy: string) => void) => () => void;
   openSettings: () => void;
   openWelcome?: () => void;
   welcome?: WelcomeBridge;

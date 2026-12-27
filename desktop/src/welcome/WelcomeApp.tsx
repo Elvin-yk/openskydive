@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ApiFields, CHECK_HINT, CompactDestinations, LogLink, POLICIES, SimpleLocalFields, SimpleVoiceToggle,
+  ApiFields, CHECK_HINT, CompactDestinations, LogLink, SimpleLocalFields, SimpleVoiceToggle,
   useApiCheck, type Editor, type Protocols,
 } from "../settings/ConnectionForm";
 import { LocalAsrPanel } from "../settings/LocalAsrPanel";
@@ -13,6 +13,7 @@ import { daemonHeaders } from "../shared/client";
 import { t } from "../shared/i18n";
 import { CheckIcon } from "../shared/icons";
 import { Orb } from "../shared/Orb";
+import { POLICIES } from "../shared/policy";
 import type { ClientSettings, DesktopAccess, GatewayTestResult } from "../shared/types";
 
 const DEFAULT_HTTP = "http://127.0.0.1:9998";

@@ -788,7 +788,8 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
     ...connectionFields(useGateway, gw.url, d.profile || "auto", saved),
     connection_revision: saved.connection_revision,
     voice_tts: d.tts,
-    policy: d.policy,
+    // The HUD and menus can change this while a draft is open. Saving something else must not undo that.
+    ...(d.policy !== saved.policy && { policy: d.policy }),
     ...(!codex && { monitor: d.monitor ? "auto" : "off" }),
     takeover_guard: d.takeover,
     focus_guard: d.focus,

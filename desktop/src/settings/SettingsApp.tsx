@@ -9,9 +9,10 @@ import {
   type ConnectionDraft, type UiMode,
 } from "../shared/connection";
 import { Orb } from "../shared/Orb";
+import { POLICIES } from "../shared/policy";
 import type { ClientSettings, GatewayTestResult } from "../shared/types";
 import {
-  ApiAdvancedFields, ApiFields, CHECK_HINT, CompactDestinations, GatewayFields, LocalAFields, LogLink, POLICIES,
+  ApiAdvancedFields, ApiFields, CHECK_HINT, CompactDestinations, GatewayFields, LocalAFields, LogLink,
   SimpleLocalFields, SimpleVoiceToggle, Toggle, useApiCheck, VoiceFields, type Editor, type Protocols,
 } from "./ConnectionForm";
 
@@ -117,6 +118,22 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
     const off = window.skydiveShell?.onConfirmCloseSettings?.(() => setClosing(true));
     return () => { document.removeEventListener("visibilitychange", again); off?.(); };
   }, []);
+  // The HUD and menus can change the permission while this window is open. Keep a choice made here.
+  useEffect(() => {
+    const refresh = async () => {
+      try {
+        const res = await fetch(`${http}/api/settings`, { headers: daemonHeaders(token) });
+        if (!res.ok) return;
+        const { policy } = await res.json() as ClientSettings;
+        if (policy === saved.policy) return;
+        setSaved(s => ({ ...s, policy }));
+        setDraft(d => d.policy === saved.policy ? { ...d, policy } : d);
+      } catch { /* Saving reports a lost connection. */ }
+    };
+    const onFocus = () => void refresh();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [http, token, saved.policy]);
   // Once the question is on screen, closing again goes ahead.
   useEffect(() => { window.skydiveShell?.setSettingsUnsaved?.(dirty && !closing); }, [dirty, closing]);
 
@@ -387,6 +404,7 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
                 <div><dt>{t("Open or close input box")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>{t("Space")}</kbd></dd></div>
                 <div><dt>{t("Start or stop speaking")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>V</kbd></dd></div>
                 <div><dt>{t("Stop immediately")}</dt><dd><kbd>{mod}</kbd><kbd>Shift</kbd><kbd>X</kbd></dd></div>
+                <div><dt>{t("Change permissions in the input box")}</dt><dd><kbd>{mod}</kbd><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd></dd></div>
                 <div><dt>{t("Collapse window · Double-press to stop")}</dt><dd><kbd>Esc</kbd></dd></div>
                 <div><dt>{t("Allow or deny a confirmation")}</dt><dd><kbd>Y</kbd><span>/</span><kbd>N</kbd></dd></div>
               </dl>

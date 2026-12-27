@@ -217,7 +217,7 @@ def test_save_and_reload_a_step_b_continuous_and_back_to_a_direct(tmp_path, monk
 
             await page.get_by_role("button", name="Discard changes", exact=True).click()
             assert await safeguards.input_value() == ""
-            assert await page.get_by_role("group", name="Permissions").get_by_role("button", name="Ask me more often").get_attribute("aria-pressed") == "true"
+            assert await page.get_by_role("group", name="Permissions").get_by_role("button", name="Ask every step").get_attribute("aria-pressed") == "true"
             assert await _destination(page) == expected_initial_dest
 
             # A Step with gateway ASR: saved direct keys and discarded draft keys must stay off the wire.
@@ -389,7 +389,8 @@ def test_rejected_invalid_and_stale_saves_preserve_route_and_recover(tmp_path, m
             async with aiohttp.ClientSession() as client:
                 async with client.put(
                     f"{parsed.scheme}://{parsed.netloc}/api/settings",
-                    json={"policy": "balanced", "connection_revision": 1},
+                    # A policy change alone keeps drafts valid, so change a task limit too.
+                    json={"policy": "balanced", "max_steps": 12, "connection_revision": 1},
                 ) as resp:
                     assert resp.status == 200
             after_external_bytes = source.read_bytes()
@@ -405,7 +406,7 @@ def test_rejected_invalid_and_stale_saves_preserve_route_and_recover(tmp_path, m
             await page.reload()
             await save_btn.wait_for()
             assert await permissions.get_by_role("button", name="Go ahead", exact=True).get_attribute("aria-pressed") == "true"
-            await permissions.get_by_role("button", name="Ask me more often", exact=True).click()
+            await permissions.get_by_role("button", name="Ask every step", exact=True).click()
             await save_btn.click()
             await saved_notice.wait_for()
             assert calls[-1][:3] == ("PUT", "/api/settings", 200)

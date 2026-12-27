@@ -16,12 +16,6 @@ export type Editor = {
   update: (changes: Partial<ConnectionDraft>) => void;
 };
 
-export const POLICIES: { id: ClientSettings["policy"]; name: string; detail: string }[] = [
-  { id: "guide", name: t("Just show me"), detail: t("It circles the spot and you click. Good for a first try.") },
-  { id: "strict", name: t("Ask me more often"), detail: t("It can act, and more steps need your confirmation.") },
-  { id: "balanced", name: t("Go ahead"), detail: t("It keeps working and stops to ask before sensitive steps.") },
-];
-
 // Whisper codes in their own names. Automatic detection covers the rest.
 const SPOKEN_LANGUAGES: Record<string, string> = {
   en: "English", zh: "中文", ja: "日本語", ko: "한국어", es: "Español", fr: "Français", de: "Deutsch",

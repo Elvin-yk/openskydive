@@ -1074,7 +1074,7 @@ export class DaemonClient {
       } else if (code === "rate_limited") {
         protection = t("The service is busy, so it stopped. Check the current window and try again later.");
       } else if (code === "guide_only") {
-        protection = t("Nothing was clicked or typed, because Guide only just marks positions. To let it act, open Settings, set the policy to Balanced and send the task again.");
+        protection = t("Nothing was clicked or typed, because “Just show me” only marks positions. To let it act, choose “Go ahead” below the input box and send the task again.");
       } else if (code === "read_only_task") {
         protection = t("Nothing was clicked or typed, because you asked it only to look or point. Send a new instruction if you want it to act.");
       } else if (code === "guide_repeated") {

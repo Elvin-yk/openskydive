@@ -956,6 +956,29 @@ function triggerVoiceInput() {
 // registerShortcuts() owns these keys. A menu only shows them, in the system's own style.
 const globalKey = (key) => ({ accelerator: `CommandOrControl+Shift+${key}`, registerAccelerator: false });
 
+// The HUD owns the names and the current choice. The menus only mirror them and pass a click back.
+let policyMenu = null;
+
+function permissionsItem() {
+  const items = policyMenu?.items ?? [];
+  return {
+    label: t("Permissions"),
+    enabled: items.length > 0,
+    submenu: [
+      ...(policyMenu?.locked ? [{ label: t("Stop the task to change permissions"), enabled: false }, { type: "separator" }] : []),
+      ...items.map(({ id, name, checked, enabled }) => ({
+        label: String(name),
+        type: "radio",
+        checked: checked === true,
+        enabled: enabled === true,
+        click: () => {
+          if (hudWin && !hudWin.isDestroyed()) hudWin.webContents.send("hud:set-policy", id);
+        },
+      })),
+    ],
+  };
+}
+
 function buildTrayMenu() {
   const visible = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isVisible());
   const pinned = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isAlwaysOnTop());
@@ -979,6 +1002,8 @@ function buildTrayMenu() {
         }
       },
     },
+    { type: "separator" },
+    permissionsItem(),
     { type: "separator" },
     {
       label: t("Move the orb back to the bottom right"),
@@ -1163,6 +1188,13 @@ function setupIpc() {
     orbAnchor = { right: clamped.x + clamped.width, bottom: clamped.y + clamped.height };
   });
 
+  ipcMain.on("hud:policy-menu", (event, menu) => {
+    if (!hudWin || hudWin.isDestroyed() || event.sender !== hudWin.webContents) return;
+    policyMenu = Array.isArray(menu?.items) ? menu : null;
+    // macOS keeps one menu. Other systems build a new one for each click.
+    if (tray && process.platform === "darwin") tray.setContextMenu(buildTrayMenu());
+  });
+
   ipcMain.on("hud:context-menu", (_event, state) => {
     if (!hudWin || hudWin.isDestroyed()) return;
     const st = state || {};
@@ -1209,6 +1241,7 @@ function setupIpc() {
 
     template.push(
       { type: "separator" },
+      permissionsItem(),
       {
         label: t("Settings…"),
         click: () => openSettingsWindow(),
