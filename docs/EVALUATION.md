@@ -1411,6 +1411,27 @@ informed the detector. The longest delay was 537 ms for a quiet
 request to wait. An independent speaker and acoustic conditions are
 needed to characterize generalization.
 
+The [alternate voice and rate replay](../benchmarks/2026-12-23-onset-offsets-alternate-before.json)
+at `b153e09` missed three quiet Mandarin interruptions per route.
+It kept Huihui for Mandarin, switched the English voice to Hazel and
+varied the speaking rate in both languages. The table summarizes the
+archived E0 runs at `34c61a3` on the same inputs as their respective
+baselines. Counts are per route. These runs predate the eight additional
+fixed-pitch alerts.
+
+| Replay at 34c61a3 | Detected | False interruptions | Signal to callback p50 / p95 | Callback to acknowledgement p95, Direct / Step |
+| --- | ---: | ---: | ---: | ---: |
+| [Ordinary](../benchmarks/2026-12-23-onset-final.json) | 48/48 | 0/4 | 112 / 164 ms | 5.6 / 15.7 ms |
+| [Offsets](../benchmarks/2026-12-23-onset-offsets-final.json) | 80/80 | 0/24 | 131 / 286 ms | 13.6 / 16.9 ms |
+| [Alternate offsets](../benchmarks/2026-12-23-onset-offsets-alternate-after.json) | 80/80 | 0/24 | 133 / 273 ms | 15.9 / 16.7 ms |
+
+Across both routes the controller discarded all 520 late proposals
+without sending input. The alternate signal-to-callback p95 rose from
+263 to 273 ms with three additional detections per route. Every previous
+hit still triggered by its original block. These synthetic examples
+informed the tuning and cannot establish performance on unseen speakers
+or physical devices.
+
 The [HUD replay](../benchmarks/hud_replay.py) can repeat the same handoff
 while a transcript is awaiting review or an inference request is in flight.
 Build the renderer first. Run from a clean checkout and choose a fresh file.

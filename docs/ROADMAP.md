@@ -117,10 +117,12 @@ The [waveform test](../benchmarks/hud_onset.py) scores missed detections
 before cancellation. Both A transports improved from 29 to 45 and
 then 48 detections in 48 trials. A separate 80-case offset replay
 went from 18 misses and nine false interruptions to zero on both
-measures per route. Stress runs now also include fixed-pitch modulated
-alert controls (`periodic_controls`) without changing real microphone
-detection defaults. These synthetic controls cannot establish a live
-false alarm rate. Check quiet speech delays on additional voices.
+measures per route. The alternate voice and rate replay exposed three
+more misses per route. Requiring repeated periodic evidence for small
+level changes recovered all three in the [archived replay](EVALUATION.md#windows-speech-handoff-checks).
+Stress runs now include eight fixed-pitch modulated alerts. Check quiet
+speech delays and false interruptions on unseen speakers and physical
+devices before drawing conclusions about live use.
 
 [Holo 4B on local vLLM](VLLM.md) supports Step and Continuous with independent ASR.
 The [six-hour comparison](EVALUATION.md#holo-scheduling-and-changed-frames-on-23-december-2026)

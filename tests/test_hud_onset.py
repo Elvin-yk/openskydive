@@ -189,7 +189,24 @@ def test_recorded_quiet_interruptions_match_inputs_and_preserve_the_remaining_mi
         assert not any(new[route, key, None]["detected"] for key in controls())
 
 
-@pytest.mark.parametrize("old,new", [("adaptive", "waveform"), ("offsets-before", "offsets-after")])
+def test_alternate_voice_changes_speech_only_and_retains_original_misses():
+    standard, alternate = _record("offsets-after"), _record("offsets-alternate-before")
+    assert standard.keys() == alternate.keys()
+    for key, row in alternate.items():
+        assert (row["pcm_sha256"] == standard[key]["pcm_sha256"]) == (row["gain"] is None)
+    for route in ("direct", "gateway"):
+        missed = {case for (transport, case, gain), row in alternate.items()
+                  if transport == route and gain is not None and not row["detected"]}
+        assert missed == {"zh-stop-512", "zh-stop-room", "zh-correct-0"}
+
+
+@pytest.mark.parametrize("old,new", [
+    ("adaptive", "waveform"),
+    ("offsets-before", "offsets-after"),
+    ("waveform", "final"),
+    ("offsets-after", "offsets-final"),
+    ("offsets-alternate-before", "offsets-alternate-after"),
+])
 def test_waveform_check_preserves_each_prior_hit_and_rejects_background(old, new):
     earlier, later = _record(old), _record(new)
     assert earlier.keys() == later.keys()
