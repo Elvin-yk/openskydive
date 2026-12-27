@@ -24,6 +24,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from PIL import Image
+
 from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .backends.browser import PageChanged
@@ -126,6 +128,7 @@ class SessionInfo:
     first_proposal: str = ""
     scope: TaskScope = field(default_factory=TaskScope)
     drawing_overlay: OverlayEngine | None = field(default=None, repr=False)
+    drawing_background: Image.Image | None = field(default=None, repr=False)
     drawing_surface: tuple | None = None
     resume_surface: tuple | None = None
     drawing_marks: int = 0
@@ -1613,6 +1616,7 @@ class AgentEngine:
         return overlay
 
     async def _finish_drawing(self, session: SessionInfo) -> None:
+        session.drawing_background = None
         overlay, session.drawing_overlay = session.drawing_overlay, None
         if overlay is not None:
             overlay.finish_drawing(self.settings.annotate_ttl_ms)
@@ -1677,8 +1681,14 @@ class AgentEngine:
         if session.scope.drawing:
             if self.runtime.drawing_overlay() is not overlay or frame.size != (overlay.width, overlay.height):
                 raise self._observation_error()
-            if not frame.info.get("_client_overlay_visible"):
-                frame = await asyncio.to_thread(overlay.drawing_frame, frame)
+            if window_id is not None and self._foreground_id() != window_id:
+                raise self._observation_error()
+            reference = session.drawing_background
+            if reference is None and self.runtime.mode == "real":
+                # This frame has already passed capture protection. The reference
+                # never leaves this task, including explicit follow-up tasks.
+                session.drawing_background = frame
+            frame = await asyncio.to_thread(overlay.drawing_frame, frame, reference=reference)
             if self._suspend_capture() or revision != session.revision or self._cancel.is_set():
                 return None
         capture_ms = round((time.perf_counter() - start) * 1000, 2)
@@ -3698,6 +3708,9 @@ class AgentEngine:
                         turn.nav_burst_sent += 1
                 if session.scope.drawing and action.type in {"ink", "annotate"}:
                     self._drawing_overlay(session)
+                    if session.drawing_background is None and turn and self.runtime.mode == "real":
+                        # Native audio can enter annotation mode on its first mark.
+                        session.drawing_background = turn.context.screen
                 if action.type == "annotate" and turn is not None:
                     turn.annotate_burst_sent += 1
                 use_takeover_abort = (

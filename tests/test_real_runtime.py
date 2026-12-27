@@ -100,7 +100,7 @@ def test_hud_lookup_requires_the_visible_launching_shell_and_clips_bounds(monkey
     assert rt._shared_hud_bounds() == (3333, 2000, 3840, 2160)
 
 
-def test_only_a_visible_shared_shell_overlay_suppresses_compositing(monkeypatch):
+def test_capture_marks_possible_overlay_pixels_without_certifying_a_paint(monkeypatch):
     from PIL import Image
 
     rt = make_runtime()

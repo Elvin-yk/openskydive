@@ -576,8 +576,8 @@ class RealRuntime(Runtime):
 
     @staticmethod
     def _capture_visible(hwnd: int, *, unknown: bool = True) -> bool:
-        # The tray can change affinity after startup. Mask an uncertain HUD,
-        # but only skip local drawing when the overlay is known to be shared.
+        # The tray can change affinity after startup. Eligibility for capture
+        # does not imply that the desktop already contains the latest paint.
         affinity = wintypes.DWORD()
         if not _user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity)):
             return unknown

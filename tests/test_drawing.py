@@ -130,14 +130,17 @@ class CleanCapture(VirtualRuntime):
         return Image.new("RGB", self.size, "#10d755")
 
 
-def test_shared_overlay_is_not_drawn_twice_after_a_tray_switch():
+def test_shared_overlay_reconstructs_missing_and_partly_present_marks_after_a_tray_switch():
     class RemoteCapture(CleanCapture):
         async def capture(self):
             frame = await super().capture()
-            if len(model.frames) == 1:
+            if len(model.frames) in {1, 2}:
                 frame.info["_client_overlay_visible"] = True
-                # Distinguish pixels already painted by the shell from a local redraw.
-                frame.putpixel((400, 300), (99, 0, 0))
+                # The first scanout still shows neither wheel. On the second
+                # scanout the first wheel is present and the next one is late.
+                if len(model.frames) == 2:
+                    frame.putpixel((400, 300), model.frames[1].screen.getpixel((400, 300)))
+                frame.putpixel((40, 20), (0, len(model.frames), 0))
             return frame
 
     async def run():
@@ -145,17 +148,44 @@ def test_shared_overlay_is_not_drawn_twice_after_a_tray_switch():
         engine = AgentEngine(Settings(monitor="off", takeover_guard=False, step_delay_ms=0),
                              runtime, store, provider=model)
         try:
-            assert (await engine.run_task("Draw two circles"))["status"] == "done"
-            assert model.frames[1].screen.getpixel((400, 300)) == (99, 0, 0)
-            assert model.frames[2].screen.getpixel((400, 300)) == (255, 0, 0)
+            assert (await engine.run_task("Draw three circles"))["status"] == "done"
+            for i, turn in enumerate(model.frames[1:], 1):
+                assert turn.screen.getpixel((400, 300)) == (255, 0, 0)
+                if i < 3:
+                    assert turn.screen.getpixel((40, 20)) == (0, i, 0)
+                if i >= 2:
+                    assert turn.screen.getpixel((500, 300)) == (255, 0, 0)
+            assert engine.session.drawing_background is None
         finally:
             await engine.close()
             runtime.close()
             store.close()
 
     mark = dict(type="annotate", shape="circle", x=400, y=300, radius=30, fill="#ff0000")
-    model = DrawingScript(mark, dict(mark, x=500), dict(type="done", text="Complete"))
+    model = DrawingScript(mark, dict(mark, x=500), dict(mark, x=600), dict(type="done", text="Complete"))
     asyncio.run(run())
+
+
+def test_shared_feedback_blends_once_preserves_masks_and_uses_fresh_unpainted_pixels():
+    engine = OverlayEngine((320, 200), render_style="classic")
+    engine.begin_drawing()
+    assert engine.apply(Action(type="annotate", shape="circle", x=120, y=90, radius=50,
+                               fill="#ff000080"), ttl_ms=4000).ok
+    before = Image.new("RGB", (320, 200), "white")
+    captured = engine.drawing_frame(before)
+    once = captured.getpixel((120, 90))
+    assert once == (255, 127, 127)
+    captured.info["_client_overlay_visible"] = True
+    captured.info["_client_masks"] = ((130, 70, 165, 100),)
+    captured.paste((40, 40, 40), (130, 70, 165, 100))
+    captured.putpixel((74, 44), (11, 22, 33))  # inside the bounding box, outside the ink
+    captured.putpixel((118, 90), (255, 255, 255))  # a missing pixel
+    view = engine.drawing_frame(captured, reference=before)
+    assert view.getpixel((120, 90)) == view.getpixel((118, 90)) == once
+    assert view.getpixel((145, 90)) == (148, 20, 20)
+    assert view.getpixel((74, 44)) == (11, 22, 33)
+    assert view.info["_client_masks"] == captured.info["_client_masks"]
+    assert captured.getpixel((118, 90)) == before.getpixel((118, 90)) == (255, 255, 255)
 
 
 def test_drawing_equivalent_ellipse_retry_restores_an_obscured_center_and_resumes():

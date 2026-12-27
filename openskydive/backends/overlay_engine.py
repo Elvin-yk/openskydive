@@ -1354,9 +1354,11 @@ class OverlayEngine:
                     if id(item) in held:
                         item["expires_at"] = expires
 
-    def drawing_frame(self, background: Image.Image) -> Image.Image:
-        """Composite only held marks on a copy of this protected desktop capture."""
-        if background.size != (self.width, self.height):
+    def drawing_frame(
+        self, background: Image.Image, *, reference: Image.Image | None = None,
+    ) -> Image.Image:
+        """Project the held scene even if the shared desktop captured a partial paint."""
+        if background.size != (self.width, self.height) or (reference is not None and reference.size != background.size):
             raise OverlayError("Drawing capture size changed")
         with self._lock:
             self._ensure_open()
@@ -1366,6 +1368,17 @@ class OverlayEngine:
         if not items:
             return background
         result = background.convert("RGB")
+        if reference is not None and background.info.get("_client_overlay_visible"):
+            # A visible overlay might contain no marks, some marks or a previous
+            # revision. Restore only actual ink pixels before blending once.
+            # Keep holes, unpainted desktop pixels and new privacy masks fresh.
+            coverage, brush = self._new_layer()
+            for item in items:
+                self._draw_item(item, brush)
+            footprint = coverage.getchannel("A").point([0] + [255] * 255)
+            for box in (*background.info.get("_client_masks", ()), *reference.info.get("_client_masks", ())):
+                footprint.paste(0, box)
+            result.paste(reference, (0, 0), footprint)
         draw = ImageDraw.Draw(result, "RGBA")
         for item in items:
             self._draw_item(item, draw)
