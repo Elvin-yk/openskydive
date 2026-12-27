@@ -1114,7 +1114,7 @@ export class DaemonClient {
       } else if (code === "click_uncertain") {
         protection = t("The click result is uncertain, so it won't retry. Check the target window.");
       } else if (code === "client_obscured") {
-        protection = t("The floating orb covers the target, so nothing ran. Move the orb and try again.");
+        protection = t("An OpenSkydive window covers the target. This action was skipped. Move the orb or close the window and try again.");
       } else if (code === "control_changed" || code === "control_conflict") {
         protection = controlFailure(code, data.cause);
       } else if (code === "invalid_envelope") {

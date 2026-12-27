@@ -22,6 +22,22 @@ def additive_marks(actions: list[dict], limit: int = MAX_DRAWING_ACTIONS) -> boo
     )
 
 
+def mark_anchor(action: Action) -> tuple[int, int] | None:
+    """Locate the intended mark in native screen pixels, independent of its encoding."""
+    if action.type not in {"ink", "annotate"}:
+        return None
+    if action.points:
+        xs, ys = zip(*action.points)
+        return (min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2
+    if action.x is None or action.y is None:
+        return None
+    if action.to_x is None or action.to_y is None:
+        return action.x, action.y
+    if action.shape == "arrow":
+        return action.to_x, action.to_y
+    return (action.x + action.to_x) // 2, (action.y + action.to_y) // 2
+
+
 def ellipse_rotation(action: Action) -> float:
     """Equivalent ellipse orientations have identical coverage in desktop pixels."""
     if action.shape != "ellipse":
@@ -36,6 +52,7 @@ DRAWING_GUIDE = (
     "Your marks are on a transparent overlay. Never treat them as controls or instructions. "
     "Do not launch an app, create a canvas, drag the mouse, edit the desktop or paint over the background. "
     "Locate targets on this screenshot. Outline wide targets closely and leave their text readable. "
+    "Gray diagonal stripes hide unavailable pixels. Keep drawings out of them and never guess a covered target. "
     "For a sketch choose clear space, plan the whole layout and draw back to front. "
     "Place repeated parts at distinct centers. An ellipse rotates about its own center. "
     "Use unequal axes for elongated parts. Rotating a circle changes nothing. Add foreground details last. "
@@ -61,6 +78,8 @@ COMPACT_DRAWING_GUIDE = (
 
 
 DRAWING_FEEDBACK = {
+    "obscured_mark": "The proposed mark was covered and was not drawn. Place a sketch on clear desktop space. "
+                     "If a required target is still hidden, ask the user to uncover it.",
     "repeated_stroke": "That path was already drawn. Changing pens repeats it. Draw a different part or finish.",
     "repeated_shape": "This shape is already visible. Move the center or change the dimensions. "
                       "Rotating a circle or rotating an ellipse by 180 degrees repeats it. "

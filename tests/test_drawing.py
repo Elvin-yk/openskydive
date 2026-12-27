@@ -130,6 +130,80 @@ class CleanCapture(VirtualRuntime):
         return Image.new("RGB", self.size, "#10d755")
 
 
+def test_unavailable_space_is_marked_before_the_first_stroke_and_only_inside_masks():
+    engine = OverlayEngine((320, 200))
+    engine.begin_drawing()
+    frame = Image.new("RGB", (320, 200), "white")
+    box = (217, 99, 319, 200)
+    frame.info["_client_masks"] = (box,)
+    frame.paste((40, 40, 40), box)
+    view = engine.drawing_frame(frame)
+    assert len(view.crop(box).getcolors()) == 2
+    assert view.getpixel((216, 190)) == view.getpixel((319, 190)) == (255, 255, 255)
+    assert frame.crop(box).getcolors() == [(102 * 101, (40, 40, 40))]
+    assert view.info["_client_masks"] == (box,)
+    assert "diagonal" in DRAWING_GUIDE
+
+
+@pytest.mark.parametrize("movable", [True, False])
+def test_covered_marks_reobserve_without_drawing_over_a_client_control(movable):
+    from openskydive.backends.real import RealRuntime, _ShellWindows
+
+    class Covered(CleanCapture):
+        blocked = (350, 250, 450, 350)
+        input_obscured = RealRuntime.input_obscured
+
+        def _shell_windows(self):
+            return _ShellWindows(hud=self.blocked if movable else None,
+                                 controls=() if movable else (self.blocked,))
+
+        def shared_hud_bounds(self):
+            return self._shell_windows().hud
+
+        async def capture(self):
+            img = await super().capture()
+            img.info["_client_masks"] = self._shell_windows().masks
+            img.paste((40, 40, 40), self.blocked)
+            return img
+
+    async def run():
+        first = dict(type="annotate", shape="ellipse", x=320, y=255, to_x=480, to_y=345, rotation_degrees=33)
+        retry = first if movable else dict(first, x=520, to_x=680)
+        model = DrawingScript(first, retry, dict(type="done", text="Finished"))
+        runtime, store = Covered(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        dodges = []
+
+        async def on_event(event):
+            if event["type"] == "hud_dodge":
+                assert movable
+                dodges.append(event["data"])
+                runtime.blocked = (0, 0, 100, 100)
+
+        settings = Settings(monitor="off", takeover_guard=False, local_fast_commands=False,
+                            step_delay_ms=0, ui_settle=False, vision_only=True)
+        engine = AgentEngine(settings, runtime, store, provider=model, broadcaster=on_event)
+        try:
+            result = await engine.run_task("Draw an ellipse")
+            assert result["status"] == "done", [e for e in result["events"] if e["type"] == "error"]
+            assert runtime.execute.await_count == 1
+            assert runtime.execute.await_args.args[0].x == retry["x"]
+            assert len(model.frames) == 3
+            assert model.frames[1].metadata["drawing_marks"] == 0
+            if movable:
+                assert dodges == [{"x": 400, "y": 300}]
+                assert model.frames[1].screen.getpixel((400, 300)) == (16, 215, 85)
+            else:
+                assert not dodges
+                assert model.frames[1].metadata["drawing_feedback"] == "obscured_mark"
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
 def test_shared_overlay_reconstructs_missing_and_partly_present_marks_after_a_tray_switch():
     class RemoteCapture(CleanCapture):
         async def capture(self):
@@ -182,7 +256,9 @@ def test_shared_feedback_blends_once_preserves_masks_and_uses_fresh_unpainted_pi
     captured.putpixel((118, 90), (255, 255, 255))  # a missing pixel
     view = engine.drawing_frame(captured, reference=before)
     assert view.getpixel((120, 90)) == view.getpixel((118, 90)) == once
-    assert view.getpixel((145, 90)) == (148, 20, 20)
+    # Only the two gray hatch shades may be visible underneath the translucent red.
+    shades = view.crop((131, 73, 150, 96)).getcolors()
+    assert {rgb for _, rgb in shades} == {(148, 20, 20), (167, 39, 39)}
     assert view.getpixel((74, 44)) == (11, 22, 33)
     assert view.info["_client_masks"] == captured.info["_client_masks"]
     assert captured.getpixel((118, 90)) == before.getpixel((118, 90)) == (255, 255, 255)

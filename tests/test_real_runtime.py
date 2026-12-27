@@ -108,7 +108,7 @@ def test_only_the_launching_shell_is_filtered_regardless_of_language_and_startup
     assert frame.getpixel((155, 80)) == (255, 255, 255)
     # The tray changes affinity without changing the daemon environment.
     affinity.update({2: 0x11, 3: 0x11, 4: None, 5: 0})
-    assert rt._shared_hud_bounds() is None
+    assert rt.shared_hud_bounds() is None
     after = rt._capture_sync()
     assert "_client_overlay_visible" not in after.info
     assert set(after.info["_client_masks"]) == {(0, 100, 125, 180), (145, 50, 225, 130)}
@@ -118,9 +118,24 @@ def test_only_the_launching_shell_is_filtered_regardless_of_language_and_startup
     bounds[6] = (45, 30, 95, 47)
     assert rt.input_obscured(Action("click", x=60, y=33))
     affinity[2] = None
-    assert rt._shared_hud_bounds() == (260, 140, 320, 200)
+    assert rt.shared_hud_bounds() == (260, 140, 320, 200)
     monkeypatch.delenv("OPENSKYDIVE_SHELL_PID")
     assert not rt._capture_sync().info
+
+
+@pytest.mark.parametrize("mark", [
+    Action(type="annotate", shape="circle", x=275, y=165, radius=15),
+    Action(type="annotate", shape="arrow", x=230, y=120, to_x=280, to_y=170),
+    Action(type="annotate", shape="ellipse", x=230, y=120, to_x=318, to_y=198),
+    Action(type="ink", tool="pen", points=[[270, 150], [290, 180], [310, 190]]),
+])
+def test_shared_controls_block_a_mark_at_observation_and_dispatch(monkeypatch, mark):
+    rt, affinity, _ = shell_runtime(monkeypatch)
+    frame = rt._capture_sync()
+    assert rt.input_obscured(mark)
+    affinity[2] = 0x11
+    assert rt.input_obscured(mark, frame)
+    assert not rt.input_obscured(mark)
 
 
 def test_shell_capture_avoids_reusing_a_previously_buffered_desktop(monkeypatch):

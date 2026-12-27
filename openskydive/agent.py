@@ -43,7 +43,7 @@ from .config import Settings
 from .control_hints import observation_metadata
 from .diagnostics import redact
 from .drawing import (
-    DRAWING_FEEDBACK, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, ellipse_rotation, stroke_key,
+    DRAWING_FEEDBACK, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, ellipse_rotation, mark_anchor, stroke_key,
 )
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
@@ -2757,18 +2757,22 @@ class AgentEngine:
     ) -> bool:
         if (
             self.runtime.mode != "real"
-            or not hasattr(self.runtime, "_shared_hud_bounds")
             or self.broadcaster is None
             or turn is None
-            or action.x is None
-            or action.y is None
         ):
+            return False
+        x, y = mark_anchor(action) or (action.x, action.y)
+        if x is None or y is None:
+            return False
+        bounds = self.runtime.shared_hud_bounds()
+        if not bounds or not (bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3]):
+            # A shared dialog may also be masked. Never move the orb for it.
             return False
         key = (turn.context.step, session.revision)
         if self._hud_dodged_turn == key:
             return False
         self._hud_dodged_turn = key
-        await self._emit("hud_dodge", {"x": int(action.x), "y": int(action.y)})
+        await self._emit("hud_dodge", {"x": int(x), "y": int(y)})
         for _ in range(8):
             interrupted = await self.runtime.sleep_interruptible(25, lambda: self._interrupted(session))
             if interrupted:
@@ -3093,7 +3097,13 @@ class AgentEngine:
                 if action.canvas_id or (action.type == "ink" and not (stroke or action.tool == "text1")):
                     return await refuse("task_scope", "Use a pen or shape on the active overlay.")
                 reason = ""
-                if self.settings.active_loop_guard and action.type == "annotate" and not preview_only:
+                if self.runtime.input_obscured(action, ctx.screen if ctx else None):
+                    if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
+                        return "replan"
+                    if session.drawing_feedback:
+                        return await refuse("client_obscured", "Move the client window away from the target.")
+                    reason = "obscured_mark"
+                elif self.settings.active_loop_guard and action.type == "annotate" and not preview_only:
                     surface = (turn.window_id, turn.context.screen_size) if turn else (self.runtime.size,)
                     surface += (action.radius, ellipse_rotation(action), action.start_degrees, action.end_degrees,
                                 tuple(map(tuple, action.points or [])))
@@ -3102,9 +3112,9 @@ class AgentEngine:
                     if previous and not (session.drawing_overlay and
                                          session.drawing_overlay.drawing_occluded(previous.item_id)):
                         reason = "repeated_shape"
-                if bracketed_style(action):
+                if not reason and bracketed_style(action):
                     reason = "bracketed_style"
-                elif self.settings.active_loop_guard and stroke and stroke == session.last_stroke:
+                elif not reason and self.settings.active_loop_guard and stroke and stroke == session.last_stroke:
                     reason = "repeated_stroke"
                 if reason:
                     detail = DRAWING_FEEDBACK[reason]
@@ -3138,10 +3148,12 @@ class AgentEngine:
             return "replan"
 
         snapshot = turn.controls if turn else None
-        if self.runtime.input_obscured(action, ctx.screen if ctx else None):
+        # Drawing marks were checked above so that an obscured sketch can be replanned.
+        if (not (session.scope.drawing and action.type in {"ink", "annotate"})
+                and self.runtime.input_obscured(action, ctx.screen if ctx else None)):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
-            return await refuse("client_obscured", "Move the floating controller away from the requested target.")
+            return await refuse("client_obscured", "Move the client window away from the requested target.")
         controls = getattr(self.runtime, "controls", None)
 
         if self._blocked_repeat_after_unchanged(session, action):
@@ -3413,7 +3425,7 @@ class AgentEngine:
         if self.runtime.input_obscured(action, ctx.screen if ctx else None):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
-            return await refuse("client_obscured", "The refined point is covered by the floating controller.")
+            return await refuse("client_obscured", "The refined point is covered by a client window.")
         point_ctx = None
         control_role = None
         if snapshot is not None and action.x is not None and action.y is not None:
@@ -3687,7 +3699,7 @@ class AgentEngine:
         if self.runtime.input_obscured(action):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
-            return await refuse("client_obscured", "The floating controller moved over the target. No input sent.")
+            return await refuse("client_obscured", "A client window moved over the target. No input sent.")
         window = turn.window_id if turn else (controls.foreground() if controls else None)
 
         started = time.perf_counter()

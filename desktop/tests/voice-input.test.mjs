@@ -457,7 +457,7 @@ test("HUD explains a discarded locator suggestion and how to uncover a hidden ta
   client.handleMessage({ type: "event", event: { type: "grounding_rejected", data: { reason: "distance" } } });
   client.handleMessage({ type: "event", event: { type: "error", data: { code: "client_obscured" } } });
   assert.match(timeline[0], /Holo.*original position/);
-  assert.match(timeline[1], /nothing ran.*Move the orb/);
+  assert.match(timeline[1], /action was skipped.*Move the orb or close the window/);
 });
 
 test("an edited transcript addresses one review without becoming guidance or a task", () => {

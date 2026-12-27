@@ -29,6 +29,7 @@ from typing import Any, Callable
 from PIL import Image, ImageGrab
 
 from ..actions import Action
+from ..drawing import mark_anchor
 from .permissions import win_point_elevated, win_window_elevated
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from .base import ActionResult, Runtime, sanitize_overlay_snapshot
@@ -638,16 +639,17 @@ class RealRuntime(Runtime):
             raise DisplayUnavailable()
         return _ShellWindows(hud, tuple(controls), overlay_visible)
 
-    def _shared_hud_bounds(self) -> _Box | None:
+    def shared_hud_bounds(self) -> _Box | None:
         return self._shell_windows().hud
 
     def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
-        if action.type not in {
+        anchor = mark_anchor(action)
+        if anchor is None and action.type not in {
             "click", "right_click", "double_click", "middle_click",
             "mouse_down", "mouse_up", "drag", "move", "scroll",
         }:
             return False
-        points: list[tuple[int | float | None, int | float | None]] = [
+        points: list[tuple[int | float | None, int | float | None]] = [anchor] if anchor else [
             (action.x, action.y),
             (action.to_x, action.to_y),
         ]

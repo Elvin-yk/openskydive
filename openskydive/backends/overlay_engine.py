@@ -1365,10 +1365,21 @@ class OverlayEngine:
             canvas = self._canvases[self._active_canvas]
             held = self._drawing_items or set()
             items = [copy.deepcopy(item) for item in canvas.items if id(item) in held]
-        if not items:
+        masks = background.info.get("_client_masks", ())
+        if not items and not masks:
             return background
         result = background.convert("RGB")
-        if reference is not None and background.info.get("_client_overlay_visible"):
+        # A flat privacy mask looks like an ideal blank canvas. Distinguish
+        # unavailable pixels without disclosing window identities or captions.
+        for left, top, right, bottom in masks:
+            w, h = right - left, bottom - top
+            patch = Image.new("RGB", (w, h), (40, 40, 40))
+            pen = ImageDraw.Draw(patch)
+            spacing = max(12, self.height // 50)
+            for x in range(-h, w, spacing):
+                pen.line((x, h, x + h, 0), fill=(79, 79, 79), width=max(2, spacing // 5))
+            result.paste(patch, (left, top))
+        if items and reference is not None and background.info.get("_client_overlay_visible"):
             # A visible overlay might contain no marks, some marks or a previous
             # revision. Restore only actual ink pixels before blending once.
             # Keep holes, unpainted desktop pixels and new privacy masks fresh.
@@ -1376,7 +1387,7 @@ class OverlayEngine:
             for item in items:
                 self._draw_item(item, brush)
             footprint = coverage.getchannel("A").point([0] + [255] * 255)
-            for box in (*background.info.get("_client_masks", ()), *reference.info.get("_client_masks", ())):
+            for box in (*masks, *reference.info.get("_client_masks", ())):
                 footprint.paste(0, box)
             result.paste(reference, (0, 0), footprint)
         draw = ImageDraw.Draw(result, "RGBA")

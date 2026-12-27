@@ -156,6 +156,10 @@ class Runtime(ABC):
         """Local key names and button state owned by this runtime. Never query user input."""
         return (), False
 
+    def shared_hud_bounds(self) -> tuple[int, int, int, int] | None:
+        """Return the movable client's visible bounds in desktop pixels, when available."""
+        return None
+
     def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
         """Is the destination hidden by the client's own controls?"""
         return False
