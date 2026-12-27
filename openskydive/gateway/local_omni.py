@@ -49,9 +49,8 @@ from typing import Any, AsyncIterator, Callable
 
 from PIL import Image
 
-from ..actions import ActionError, parse_plans
-from ..compact import SYSTEM_PROMPT_COMPACT
-from ..compact_v2 import parse_compact_plans_v2
+from ..actions import ActionError
+from ..compact_v2 import compact_system_prompt
 from ..control_hints import control_context
 from ..omni_export import COMPACT_V2_ADAPTER, V4_MAX_PIXELS, V4_OMNI_ADAPTER, V4_PRESET, export_metadata
 from ..omni_images import configure_image_pixels
@@ -62,9 +61,10 @@ from ..protocol import (
     TERMINAL_ACTION_TYPES,
     FramePacket,
     ProtocolError,
-    action_pixel_to_v3,
 )
-from ..protocol.client_v2 import default_client_capabilities, negotiate_profile, parse_response_v2
+from ..protocol.client_v2 import build_profile, default_client_capabilities, negotiate_profile, parse_response_v2
+from ..protocol.errors import UNSUPPORTED_PROFILE
+from ..providers.base import history_feedback, json_training_system_prompt
 from .adapters import (
     AdapterCapabilities,
     AdapterEvent,
@@ -294,33 +294,7 @@ def _is_balanced_json_object(text: str) -> bool:
     return False
 
 
-# Matches training/omni_common.py SYSTEM_PROMPT so LoRA weights fire cleanly.
-LOCAL_OMNI_JSON_SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
-You see the current desktop screenshot (and sometimes the previous screenshot for temporal context). You may also receive the user's instruction as a spoken audio clip instead of text.
-Reply with exactly ONE JSON object and nothing else:
-{"thought": "<short reasoning>", "message": "<optional user update>", "action": {...}}
-Optional batched form when the next two steps are deterministic:
-{"thought": "<short reasoning>", "message": "", "actions": [{...}, {...}]}
-
-Action objects (pixel coordinates, origin top-left):
-- {"type":"click","x":int,"y":int,"label":"<what you click>"}
-- {"type":"double_click","x":int,"y":int,"label":"..."}
-- {"type":"right_click","x":int,"y":int,"label":"..."}
-- {"type":"move","x":int,"y":int}
-- {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
-- {"type":"scroll","x":int,"y":int,"amount":int,"axis":"vertical|horizontal","fingers":1..5}
-- {"type":"type","text":"..."}
-- {"type":"key","keys":"ctrl+s"}
-- {"type":"wait","duration_ms":int}
-- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
-- {"type":"ask","text":"..."}
-- {"type":"done","text":"..."}
-
-Rules:
-- Reply with ONE JSON object per step (or the optional batched form when asked).
-- Always include a descriptive label on clicks.
-- Use screen pixel coordinates matching the screenshot's resolution (stated in the user message).
-- Reply with JSON only — no markdown fences, no extra text."""
+_TURN_COORDINATES = "Use the coordinate units specified in the current turn."
 
 
 class TurnCancelledError(Exception):
@@ -339,6 +313,7 @@ class _SessionKVState:
     vision_cache: OrderedDict[str, tuple[Any, Any]] = field(default_factory=OrderedDict)
     max_vision_entries: int = 6
     live: LiveOmniInput | None = None
+    normalized: bool = False
 
     def cache_vision(self, key: str, pooler_tensor: Any, grid_thw: Any) -> None:
         self.vision_cache[key] = (pooler_tensor, grid_thw)
@@ -428,7 +403,9 @@ class _LocalOmniRuntime:
 
     @property
     def system_prompt(self) -> str:
-        return SYSTEM_PROMPT_COMPACT if self.compact else LOCAL_OMNI_JSON_SYSTEM_PROMPT
+        # Shared KV must not pin a coordinate convention across session types.
+        make_prompt = compact_system_prompt if self.compact else json_training_system_prompt
+        return make_prompt(_TURN_COORDINATES)
 
     def ensure_loaded(self) -> None:
         if self._loaded:
@@ -711,6 +688,7 @@ class _LocalOmniRuntime:
         user_messages: list[str],
         instructions: str,
         observation: str = "",
+        normalized: bool = False,
     ) -> str:
         sw, sh = screen_size
         user_lines: list[str] = []
@@ -743,6 +721,11 @@ class _LocalOmniRuntime:
                 user_lines.append("New instructions from the user (highest priority):")
                 user_lines.extend(f"- {m}" for m in user_messages[-4:])
 
+        if normalized:
+            user_lines.append("Use norm1000 integer coordinates 0..1000 on both axes for all positions, "
+                              "points and paths. Top left is (0,0) and bottom right is (1000,1000).")
+        elif not is_incremental:
+            user_lines.append("Use full screenshot pixels for all positions, points and paths.")
         if observation:
             user_lines.append(observation)
         if self.compact:
@@ -967,6 +950,7 @@ class _LocalOmniRuntime:
 
             delta_text = self._build_turn_prompt(
                 is_incremental=is_incremental,
+                normalized=session_state is not None and session_state.normalized,
                 task=task,
                 screen_size=screen_size,
                 num_images=len(image_bytes),
@@ -1192,6 +1176,7 @@ class _LocalOmniRuntime:
             raise TurnCancelledError()
         prompt = self._build_turn_prompt(
             is_incremental=False, task=task, screen_size=screen_size, num_images=images, has_audio=bool(pcm),
+            normalized=True,
             history_lines=history_lines, user_messages=user_messages, instructions=instructions, observation=observation,
         )
         suffix = prompt.removeprefix(self._media_prefix(images, bool(pcm)))
@@ -1244,6 +1229,7 @@ class _LocalOmniRuntime:
         image_bytes = [prev_jpeg, curr_jpeg] if prev_jpeg is not None else [curr_jpeg]
         user_delta = self._build_turn_prompt(
             is_incremental=False,
+            normalized=session_state is not None and session_state.normalized,
             task=task,
             screen_size=screen_size,
             num_images=len(image_bytes),
@@ -1314,7 +1300,11 @@ class _LocalOmniSession(AdapterSession):
             self._v2_profile = negotiate_profile(
                 metadata["model_profile"], default_client_capabilities() if caps is None else caps
             )
-        self._state = _SessionKVState()
+        if cfg.media is not None and self._v2_profile and self._v2_profile["coord_space"] != COORDINATE_SPACE:
+            raise ProtocolError(UNSUPPORTED_PROFILE, "Continuous Omni requires norm1000 model coordinates")
+        self._state = _SessionKVState(normalized=cfg.media is not None or (
+            self._v2_profile is not None and self._v2_profile["coord_space"] == COORDINATE_SPACE
+        ))
         if cfg.media:
             if single_frame:
                 cfg.media.temporal = False
@@ -1354,11 +1344,15 @@ class _LocalOmniSession(AdapterSession):
         cancel_ev = threading.Event()
         self._active_cancels[req.turn_id] = cancel_ev
 
+        normalized = self._state.normalized
         hist_lines: list[str] = []
         for item in req.history[-10:]:
-            desc = item.get("describe") or item.get("action", {}).get("type", "?")
+            desc, detail = history_feedback(
+                item, normalized=normalized, screen_size=(req.frame.screen_width, req.frame.screen_height),
+                frame_size=None if normalized else (req.frame.width, req.frame.height),
+            )
             ok = "ok" if item.get("ok") else "FAILED"
-            hist_lines.append(f"{desc} -> {ok}: {item.get('detail', '')}")
+            hist_lines.append(f"{desc} -> {ok}: {detail}")
 
         audio_snapshot: bytes | None = None
         if self.cfg.media and self.cfg.media.complete:
@@ -1375,6 +1369,13 @@ class _LocalOmniSession(AdapterSession):
             return
 
         frame_w, frame_h = int(req.frame.width), int(req.frame.height)
+        frame_size = {"width": frame_w, "height": frame_h}
+        profile = self._v2_profile or build_profile(
+            format="compact" if self.runtime.compact else "json",
+            coord_space=COORDINATE_SPACE if normalized else "pixel",
+            frame=None if normalized else frame_size, confidence=True,
+        )
+        observation = control_context(req.metadata, pixels=None if normalized else (frame_w, frame_h))
         loop = asyncio.get_running_loop()
         line_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
@@ -1392,7 +1393,7 @@ class _LocalOmniSession(AdapterSession):
                     history_lines=hist_lines,
                     user_messages=list(req.user_messages),
                     instructions=self.cfg.instructions,
-                    observation=control_context(req.metadata, pixels=(frame_w, frame_h)),
+                    observation=observation,
                     audio_pcm16=audio_snapshot,
                     session_state=self._state,
                     cancel_event=cancel_ev,
@@ -1435,25 +1436,20 @@ class _LocalOmniSession(AdapterSession):
                             yield AdapterEvent("thought", {"text": pending_thought})
                         continue
                     try:
-                        line_plans = parse_compact_plans_v2(line, frame_w, frame_h)
-                    except ActionError:
+                        parsed = parse_response_v2(line, profile, frame=frame_size)
+                    except ProtocolError:
                         # Do not stream a later line past an invalid prefix.
                         defer_reply = True
                         continue
-                    if not streamed_lines and line_plans[0].confidence is not None:
+                    if not streamed_lines and parsed.confidence is not None:
                         defer_reply = True
                         continue
-                    for plan in line_plans:
-                        try:
-                            norm_action = action_pixel_to_v3(plan.action, frame_w, frame_h)
-                        except ProtocolError:
-                            yield _invalid_reply()
-                            return
+                    for norm_action in parsed.actions:
                         data: dict[str, Any] = {
                             "action": norm_action, "thought": pending_thought, "message": "",
                         }
-                        if plan.confidence is not None:
-                            data["confidence"] = plan.confidence
+                        if parsed.confidence is not None:
+                            data["confidence"] = parsed.confidence
                         yield AdapterEvent("action", data)
                         pending_thought = ""
                         action_count += 1
@@ -1502,26 +1498,14 @@ class _LocalOmniSession(AdapterSession):
 
         if not streamed_lines:
             try:
-                if self._v2_profile is not None:
-                    parsed = parse_response_v2(raw_text, self._v2_profile, frame=(frame_w, frame_h))
-                    replies = [
-                        (action, parsed.thought if i == 0 else "", parsed.message if i == 0 else "")
-                        for i, action in enumerate(parsed.actions)
-                    ]
-                    confidence = parsed.confidence
-                else:
-                    parse = parse_compact_plans_v2 if self.runtime.compact else parse_plans
-                    plans = parse(raw_text, frame_w, frame_h)
-                    replies = [
-                        (action_pixel_to_v3(p.action, frame_w, frame_h), p.thought, p.message)
-                        for p in plans
-                    ]
-                    confidence = plans[0].confidence if plans else None
-            except (ActionError, ProtocolError):
+                parsed = parse_response_v2(raw_text, profile, frame=frame_size)
+            except ProtocolError:
                 yield _invalid_reply()
                 return
 
-            for i, (norm_action, thought, message) in enumerate(replies):
+            for i, norm_action in enumerate(parsed.actions):
+                thought = parsed.thought if i == 0 else ""
+                message = parsed.message if i == 0 else ""
                 if thought:
                     yield AdapterEvent("thought", {"text": thought})
                 if message:
@@ -1530,10 +1514,10 @@ class _LocalOmniSession(AdapterSession):
                     "action": norm_action,
                     "thought": thought or pending_thought,
                     "message": message,
-                    "response_action_count": len(replies),
+                    "response_action_count": len(parsed.actions),
                 }
-                if i == 0 and confidence is not None:
-                    data["confidence"] = confidence
+                if i == 0 and parsed.confidence is not None:
+                    data["confidence"] = parsed.confidence
                 yield AdapterEvent("action", data)
                 pending_thought = ""
                 action_count += 1

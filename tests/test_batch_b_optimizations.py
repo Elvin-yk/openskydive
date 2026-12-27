@@ -46,9 +46,9 @@ def _engine(*, settings: Settings | None = None, provider=None) -> tuple[AgentEn
 
 def test_frozen_message_0_system_prompt_is_byte_identical_across_steps():
     img = Image.new("RGB", (1280, 720))
-    p1 = build_system_prompt(PlanContext("Search", 1, img, (1280, 720)), normalized=True)
-    p2 = build_system_prompt(PlanContext("Search", 2, img, (1280, 720)), normalized=True)
-    p3 = build_system_prompt(PlanContext("Search", 9, img, (1280, 720)), normalized=True)
+    p1 = build_system_prompt(PlanContext("Search", 1, img, (1280, 720)), single_action=True)
+    p2 = build_system_prompt(PlanContext("Search", 2, img, (1280, 720)), single_action=True)
+    p3 = build_system_prompt(PlanContext("Search", 9, img, (1280, 720)), single_action=True)
     assert p1 == p2 == p3
     assert "Current step:" not in p1
     h2 = build_history_text(PlanContext("Search", 2, img, (1280, 720)), normalized=True)
@@ -169,13 +169,13 @@ def test_system2_verify_completion_provider_http_and_fail_safe():
         app = web.Application()
         app.router.add_post("/v1/chat/completions", handler)
         async with TestServer(app) as server:
-            client = OpenAICompatProvider(model="deepseek-flash", base_url=str(server.make_url("/v1")), api_key="k", json_format="normalized")
+            client = OpenAICompatProvider(model="deepseek-flash", base_url=str(server.make_url("/v1")), api_key="k", json_format="json_object")
             ctx = PlanContext("Type hello", 2, Image.new("RGB", (640, 480)), (640, 480))
             completed, reason, hint = await client.verify_completion(ctx, "typed")
             assert completed is False and reason == "Still empty" and hint == "Type hello"
             assert client.last_usage.cached_input_tokens == 80
 
-            bad = OpenAICompatProvider(model="deepseek-flash", base_url="http://127.0.0.1:1/v1", api_key="k", json_format="normalized")
+            bad = OpenAICompatProvider(model="deepseek-flash", base_url="http://127.0.0.1:1/v1", api_key="k", json_format="json_object")
             ok, why, _ = await bad.verify_completion(ctx, "typed")
             assert ok is True and why == "verifier_skipped"
 
@@ -247,7 +247,7 @@ def test_inspect_action_v3_box_validation_and_consecutive_cap():
 def test_pointer_marker_defaults_off_and_draws_only_on_copy():
     assert Settings().show_last_pointer_marker is False
     src = Image.new("RGB", (200, 200), (255, 255, 255))
-    client = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="normalized")
+    client = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="json_object")
     ctx_off = PlanContext("Click", 2, src, (200, 200), metadata={"last_pointer_xy": (100, 100)})
     blocks_off = client._images(ctx_off)
     with Image.open(BytesIO(base64.b64decode(blocks_off[-1]["image_url"]["url"].split(",")[1]))) as im_off:

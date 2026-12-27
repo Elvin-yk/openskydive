@@ -49,8 +49,7 @@ tokens because reasoning counts towards the limit. OpenRouter gets the same limi
 because it [reserves the cost of the longest allowed answer](https://openrouter.ai/docs/api/reference/limits)
 and refuses a request the balance cannot cover.
 
-Gemini proposals use its [0 to 1000 scale](https://ai.google.dev/gemini-api/docs/image-understanding)
-and are converted to pixels in the adapter after the whole answer arrives.
+Direct Gemini proposals use full screenshot pixels. The adapter validates the complete reply before conversion.
 The OpenRouter preset asks for JSON on the same scale. Tool calls would have to
 [return each model's reasoning records](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)
 on the next step, which this adapter does not keep.
@@ -67,7 +66,7 @@ plus `message_stop` for Anthropic, and `STOP` for Gemini streams and
 streamed arrays). Truncated valid-looking prefixes never execute, and
 format repair remains bounded. Redirects and failed responses are
 rejected before reading proposals. Active Direct output formats remain
-`tools`, `compact`, `normalized`, `norm1000`, and `pixel` even for a
+`tools`, `compact`, `json_object`, `json_schema`, and `pixel` even for a
 Flash model after retiring the old overlay. The
 [tool tests](../tests/test_openai_tool_client.py) also check optional
 field negotiation and history. Codex uses its own
@@ -149,11 +148,11 @@ The first column below matches [PROVIDER_DEFAULTS](../openskydive/config.py). On
 | Provider | Role | Implementation and boundaries |
 | --- | --- | --- |
 | `sglang` | Baseline | [Vision adapter](../openskydive/gateway/sglang_realtime.py) with Qwen3-VL-4B. Start with step requests using images and text. For the merged [Holo 4B policy](VLLM.md#sglang-with-separate-asr-on-windows), explicitly select `--sglang-format holo` on loopback. Only this SGLang format supports B Continuous with separate ASR. |
-| `openai` | Compatible | The [HTTP adapter](../openskydive/providers/openai_compat.py) supports images and text, SSE, tools, pixel JSON, normalized JSON objects, and normalized JSON Schema. Text-only endpoints are candidates for future text planning. A model list cannot establish vision support. |
-| `codex` | Experimental | [Direct CLI adapter](../openskydive/providers/codex.py) for A. One structured response per observation, with inclusive 0–1000 coordinates. [Account, media and rollback](#direct-codex-cli-experimental). |
+| `openai` | Compatible | The [HTTP adapter](../openskydive/providers/openai_compat.py) supports images and text, SSE, tools, plain JSON, JSON Object, JSON Schema, and Compact in full screenshot pixels. Text-only endpoints are candidates for future text planning. A model list cannot establish vision support. |
+| `codex` | Experimental | [Direct CLI adapter](../openskydive/providers/codex.py) for A. One structured response per observation, with screenshot pixel coordinates. [Account, media and rollback](#direct-codex-cli-experimental). |
 | `anthropic` | Compatible | Keep the [Messages adapter](../openskydive/providers/anthropic.py) for vision planning. Register by capability and share the executor. |
 | `gemini` | Compatible | Keep the [vision adapter](../openskydive/providers/gemini.py). Gemini Live and OpenAI Realtime are separate native audio experiments. |
-| `deepseek` | Experimental | The desktop DeepSeek preset defaults to `compact` (1920×1080 screenshot pixels) with `deepseek-flash`; `normalized` JSON objects and `tools` remain available under Advanced. A's [direct Flash trial](../QUICKSTART.md#test-deepseek-flash-with-the-direct-api) uses the OpenAI-compatible adapter with screenshots and normalized JSON objects. The [legacy gateway adapter](../openskydive/gateway/deepseek_realtime.py) requires images with every request. Use a vision-capable endpoint with keyboard input or separate ASR. See [D131](DECISIONS.md#d131--2026-12-23--require-vision-on-the-legacy-deepseek-desktop-adapter). |
+| `deepseek` | Experimental | The desktop DeepSeek preset defaults to `compact` with `deepseek-flash` and screenshots up to 1920 pixels wide. JSON Object and tool calls are available under Advanced. A's [direct Flash trial](../QUICKSTART.md#test-deepseek-flash-with-the-direct-api) uses the OpenAI-compatible adapter with screenshots and pixel JSON objects. The [DeepSeek gateway adapter](../openskydive/gateway/deepseek_realtime.py) requires images with every request. Use a vision-capable endpoint with keyboard input or separate ASR. See [D131](DECISIONS.md#d131--2026-12-23--require-vision-on-the-legacy-deepseek-desktop-adapter). |
 | `local-omni` | Experimental | [Local Transformers](../openskydive/gateway/local_omni.py) supports step and continuous visual and speech prefill. Use JSON v2 on the original Thinker or [Compact v4 on a merged Compact v2 Thinker](../QUICKSTART.md#try-the-1080p-compact-policy). A [fully merged export](V4_LOCAL.md) also supports single-frame v4 inference. |
 | `qwen-stream` | Experimental | [Local PyTorch vision streaming](QWEN_STREAM.md) supports continuous video with text from keyboard or streaming ASR. It never requests a raw audio channel. A local LoRA directory is optional. Treat [Holo 4B](QWEN_STREAM.md#evaluate-the-holo-4b-adapter) as a pointing experiment. |
 | `tlive-omni` | Experimental | [Local TLive-Omni-9B](../openskydive/gateway/tlive_omni.py) serves a v2 compact S2/S2b/S3 checkpoint (`--adapter` via `GatewayAdapterOptions` or `OPENSKYDIVE_TLIVE_CHECKPOINT`, plus `--no-4bit` and `--image-max-pixels`) with one norm1000 action per turn and forwards `user_messages`. Supports step and continuous (`live_vision`) sessions; no raw audio channel (pair with streaming ASR). |
@@ -209,18 +208,22 @@ does not record a microphone or transmit a screenshot.
 
 | Direct OpenAI-compatible output | Model coordinates | Response contract |
 | --- | --- | --- |
-| Tool calling | Integers 0–1000 | One complete tool call is required. Tool arguments and JSON content returned under the tool prompt share one coordinate system. If the service rejects tools, a new pixel JSON request can be sent to the same endpoint. |
+| Tool calling | Screenshot pixels | One complete tool call is required. Tool arguments and JSON content returned under the tool prompt share one coordinate system. If the service rejects tools, a new pixel JSON request can be sent to the same endpoint. |
 | `openai_json_format=compact` | Screenshot pixels | One compact fast-action per turn (plus bounded homogeneous navigation/annotation bursts). Default for DeepSeek Flash. |
-| `openai_json_format=normalized` | Integers 0–1000 | One complete action in a JSON object. Requires `json_object` support. |
-| `openai_json_format=norm1000` | Integers 0–1000 | One complete action validated against the selected JSON Schema. Requires `json_schema` support. |
+| `openai_json_format=json_object` | Screenshot pixels | One complete action in a JSON object. Requires `json_object` support. |
+| `openai_json_format=json_schema` | Screenshot pixels | One complete action validated against the selected JSON Schema. Requires `json_schema` support. |
 | `openai_json_format=pixel` | Pixels of the supplied image | Existing pixel JSON clients keep their original units. |
 
 
-Tool calling takes precedence over the JSON format setting. The official Flash tool adapter ignores short accompanying prose only for an explicit tool-call finish with a single valid call. Ambiguous proposals are discarded before execution. Other endpoints retain strict mixed-response rejection. Use the declared units for every response. The adapter maps normalized endpoints directly to the requested screen size. The step gateway also encodes the result for the wire.
+Tool calling takes precedence over the JSON format setting. The official Flash tool adapter ignores short accompanying prose only for an explicit tool-call finish with a single valid call. Ambiguous proposals are discarded before execution. Other endpoints retain strict mixed-response rejection. Use the declared units for every response. The direct adapter maps image pixels to the native screen size. The step gateway also encodes the result for the wire.
 
-For normalized JSON objects, a malformed response can cost one additional inference per task. See [long turns and literal directions](ARCHITECTURE.md#long-turns-and-literal-directions). The adapter never chooses an action from a rejected batch. The `model_format` event records the failure class without storing the raw reply. Model decoders tolerate minor formatting differences at the adapter boundary while wire validators remain strictly bounded to integer `norm1000` (`0..1000`).
+For JSON Object responses, a malformed response can cost one additional inference per task. See [long turns and literal directions](ARCHITECTURE.md#long-turns-and-literal-directions). The adapter never chooses an action from a rejected batch. The `model_format` event records the failure class without storing the raw reply. Model decoders tolerate minor formatting differences at the adapter boundary while wire validators remain strictly bounded to integer `norm1000` (`0..1000`).
 
-A step gateway can use Compact, JSON, or another existing model adapter. Compact is a model-side action language. The prompt, decoder constraints, and parser must agree. Test a base model before deciding whether fine-tuning is necessary. The gateway and client exchange `actions.v2`. No output format grants permission to change the execution policy.
+All routes use [actions.v3](protocols/README.md). Direct third-party APIs use the DeepSeek screenshot transform for every format. Preserve aspect ratio, limit width to 1920 pixels and never enlarge a smaller screen. A 3840 by 2160 desktop produces a 1920 by 1080 image. An action at image pixel (1495, 172) maps to native pixel (2990, 344). Use the actual frame size for controls, history, and every point in a stroke or drag. Each model request states its units.
+
+Full-duplex Local Omni and TLive-Omni use integer `norm1000`. A standalone, pixel-trained Local Omni step checkpoint uses its declared frame. The gateway always sends `openskydive.actions.v3` in `norm1000` and still observes the negotiated media ceiling. Missing or older schema declarations fail before media transfer. An adapter can advertise a subset of the 40 actions. No output format grants permission to change the execution policy.
+
+Upgrade both peers and reconnect. Saved `normalized` and `norm1000` direct settings migrate to `json_object` and `json_schema` on load. The next save records the current names. Direct endpoints must now follow pixel prompts. Endpoint destinations and permissions are unchanged. See [migration and rollback](decisions/2026-12-27-use-one-action-schema.md).
 
 | Existing option or module | Destination | Conditions for retention |
 | --- | --- | --- |

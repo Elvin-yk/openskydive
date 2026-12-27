@@ -110,7 +110,7 @@ def context(metadata, step=1):
 
 @pytest.mark.parametrize("options,xy", [
     ({}, "319,0"), ({"compact": True}, "319,0"), ({"training_prompt": True}, "319,0"),
-    ({"json_format": "norm1000"}, "1000,0"), ({"json_format": "normalized"}, "1000,0"),
+    ({"json_format": "json_schema"}, "319,0"), ({"json_format": "json_object"}, "319,0"),
 ])
 def test_model_units_and_untrusted_user_role(options, xy):
     provider = OpenAICompatProvider(model="test", **options)
@@ -127,7 +127,7 @@ def test_model_units_and_untrusted_user_role(options, xy):
 def test_tool_and_compact_prefixes_forget_previous_hint_data():
     provider = OpenAICompatProvider(model="test", tool_calling=True)
     first = provider._build_tool_messages(context({**HINTS, "control_feedback": "changed"}))
-    assert '"Save document",1000,0]' in str(first)
+    assert '"Save document",319,0]' in str(first)
     provider._conv_messages = first + [{"role": "assistant", "content": "prior"}]
     second = provider._build_tool_messages(context({}, step=2))
     assert "Save document" not in str(second) and "rejected proposal" not in str(second)

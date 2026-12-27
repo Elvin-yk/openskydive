@@ -90,15 +90,15 @@ def test_sanitize_model_action_and_extract_json_object():
     assert extract_json_object(raw_text) == '{"type": "click", "x": 500.0, "y": 1003}'
 
     cleaned = sanitize_model_action({
-        "type": "click", "x": -4, "y": 1005.0, "reasoning": "x", "label": None, "extra_ignored": None,
+        "type": "click", "x": 0, "y": 1000, "reasoning": "x", "label": None, "extra_ignored": None,
     })
     assert cleaned == {"type": "click", "x": 0, "y": 1000}
 
     with pytest.raises(ProtocolError) as exc_lo:
-        sanitize_model_action({"type": "click", "x": -6, "y": 10})
+        sanitize_model_action({"type": "click", "x": -1, "y": 10})
     assert exc_lo.value.code == COORDINATE_OUT_OF_RANGE
     with pytest.raises(ProtocolError) as exc_hi:
-        sanitize_model_action({"type": "click", "x": 10, "y": 1006})
+        sanitize_model_action({"type": "click", "x": 10, "y": 1001})
     assert exc_hi.value.code == COORDINATE_OUT_OF_RANGE
 
 

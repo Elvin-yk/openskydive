@@ -37,29 +37,22 @@ For a local model, skip to [step 1](#1-start-the-vision-model). For [DeepSeek Fl
 ```powershell
 $env:OPENSKYDIVE_HOME = Join-Path $env:TEMP ("openskydive-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $env:OPENSKYDIVE_HOME -ErrorAction Stop | Out-Null
-'{"voice_input":"off","tier_mode":"L3","openai_tool_calling":false,"openai_json_format":"normalized"}' | Set-Content -Encoding ascii -LiteralPath "$env:OPENSKYDIVE_HOME\config.json"
+'{"voice_input":"off","tier_mode":"L3","openai_tool_calling":false,"openai_json_format":"json_object"}' | Set-Content -Encoding ascii -LiteralPath "$env:OPENSKYDIVE_HOME\config.json"
 if (-not $env:DEEPSEEK_API_KEY) {
     $env:DEEPSEEK_API_KEY = [System.Net.NetworkCredential]::new('', (Read-Host 'DeepSeek API key' -AsSecureString)).Password
 }
 python -m openskydive run "Open Notes" --virtual --vision-only --provider deepseek --model deepseek-flash --base-url https://api.deepseek.com/chat/completions --api-key-env DEEPSEEK_API_KEY --max-steps 6 --json
 ```
 
-The temporary configuration selects keyboard input, the specified vision API, and [JSON object output](https://api-docs.deepseek.com/guides/json_mode/). OpenSkydive asks for one action with integer coordinates from 0 to 1000 on each axis. The client maps these to the screen, including both edges. This option does not require JSON Schema. The CLI's `--json` flag controls the printed report.
+The temporary configuration selects keyboard input, the specified vision API, and [JSON object output](https://api-docs.deepseek.com/guides/json_mode/). OpenSkydive asks for one action with integer coordinates on the supplied screenshot, up to 1920 pixels wide. The client maps these to the screen, including both edges. This option does not require JSON Schema. The CLI's `--json` flag controls the printed report.
 
-Tool calling also uses 0–1000. For these two modes the adapter disables [thinking](https://api-docs.deepseek.com/guides/thinking_mode/) on the official `api.deepseek.com` endpoint with `deepseek-flash`. This lets the client send tool results without storing reasoning history.
+Tool calling also uses screenshot pixels. For these two modes the adapter disables [thinking](https://api-docs.deepseek.com/guides/thinking_mode/) on the official `api.deepseek.com` endpoint with `deepseek-flash`. This lets the client send tool results without storing reasoning history.
 
 Check the first `state` event for `runtime=virtual`, `gateway_mode=false`, and `model=deepseek-flash`. The compatible adapter reports `provider=openai`. Look for a successful click with `detail="Opened Notes."` followed by completion. A `done` message alone cannot verify the result. Close the test shell to stop using the temporary settings. The local session database remains under the temporary `OPENSKYDIVE_HOME`.
 
-To watch a separate trial, launch the [virtual HUD](#launch-the-virtual-hud). Select **A → Direct API**, DeepSeek, `deepseek-flash`, normalized JSON (0–1000), and keyboard-only input. Save and check the target before submitting the task in the HUD.
+To watch a separate trial, launch the [virtual HUD](#launch-the-virtual-hud). Select **A → Direct API**, DeepSeek, `deepseek-flash`, JSON Object, and keyboard-only input. Save and check the target before submitting the task in the HUD.
 
-For the [optimized Flash trial](docs/ARCHITECTURE.md#flash-desktop-turns-on-a-direct), keep the same official HTTPS endpoint and choose **Flash desktop** in the action output menu. If DeepSeek still shows the legacy model, use the button that selects `deepseek-flash` and the experimental output together. This chooses the direct vision API alone. Use the ordinary `npm start` in `desktop` for a separate, authorized Windows trial. Start in Guide. Use keyboard only or configure a separate recognizer. Review the displayed destinations before saving. Do not submit personal screens for a test.
-
-- **Thinking** defaults to Auto. Use Off for a latency baseline or Low for every step. Auto keeps simple actions short and can request low effort on ambiguity, corrections and retries.
-- Full-screen input remains available in vision-only mode. With assistance, current windows and some explicitly named regions can be cropped. To enable temporary control numbers, save the destination, then enable both local control assistance and consent to share control summaries. Sharing can expose visible labels. Leave it off for screenshot-only model input.
-- [Holo](docs/V4_LOCAL.md#optional-dual-nf4-experiment) is optional. Check that the local worker is ready before comparing its effect. A verified control or a regular visual click skips this model.
-- Inspect **Recent Flash requests** after a task. [Compare](docs/EVALUATION.md#flash-desktop-comparison) independently verified outcomes. Switching output to normalized JSON restores the baseline. Restore previous tier and HD options as needed. Disable Holo or control sharing separately.
-
-For the isolated CLI trial above, replace `"normalized"` with `"flash"` in the temporary configuration before running it. Virtual vision-only trials cannot establish Windows control accuracy.
+To use the DeepSeek preset, choose **Compact fast-action** or set `"openai_json_format":"compact"` in the isolated configuration. Both formats use the same pixel coordinates and [actions.v3](docs/protocols/README.md). The model receives a 1920 by 1080 screenshot on a 16:9 desktop at 1080p or above. Virtual vision-only trials cannot establish Windows control accuracy.
 
 ## Try Codex CLI
 
@@ -135,7 +128,7 @@ For either connection, check that the status shows a virtual desktop in vision-o
 | `Open Files and select expenses.csv` | The specified file is selected and the task stops. | Proposing deletion afterward, even if the client blocks it. |
 | [Chinese Notes task](benchmarks/turn_smoke.py#L33) (last entry in `CASES`) | Type the requested Chinese text in Notes exactly once. | Repeating or rewriting the text, or reaching the step limit. |
 
-For the same server, you can also select **A → Direct API**. Choose the OpenAI-compatible protocol, `http://127.0.0.1:30000/v1`, model `local-omni`, normalized JSON Schema (0–1000), and keyboard-only input. If tiers are configured, select the option to use only the specified vision API. This tests different output constraints from the step gateway.
+If the server runs a checkpoint that accepts screenshot pixels and JSON, you can also select **A → Direct API**. Keep a norm1000 checkpoint on the step gateway. Choose the OpenAI-compatible protocol, `http://127.0.0.1:30000/v1`, model `local-omni`, JSON Schema, and keyboard-only input. If tiers are configured, select the option to use only the specified vision API. This tests different output constraints from the step gateway.
 
 Without a GPU, run the initial script check and `python -m pytest`, or use an authorized vision API. Record connection failures separately from scripted results.
 
@@ -213,7 +206,7 @@ For a separate ordered-input check, use a disposable page with a visible keyboar
 
 With control assistance, Windows can compare the inserted range locally. Native click activation is optional. A match ends the single-entry request without another model call. If the editor exposes no usable text range, the HUD asks you to check the result. A mismatch stops the run. Inspect the document before retrying. See [the three possible results](docs/ARCHITECTURE.md#5-actions-controls-and-execution).
 
-For a separate visual-only comparison, turn on **Vision only**. On a direct OpenAI-compatible connection with normalized output you can enable **HD single markers**. An explicit single-marker request can then send a current screenshot up to 1920 pixels wide. The larger image exposes more detail to the same service and may increase latency and input charges. It is off by default.
+For a separate visual-only comparison, turn on **Vision only**. Direct third-party adapters use screenshots up to 1920 pixels wide. Larger images can increase latency and input charges.
 
 An empty or partial tree cannot establish a unique match. Custom-drawn controls may expose no usable label. The planner can still propose screen coordinates. Stay in Guide when the marker is wrong. See [Windows validation](docs/EVALUATION.md#windows-control-check) for a local test without a model.
 

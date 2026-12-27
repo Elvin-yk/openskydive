@@ -11,7 +11,7 @@ import pytest
 
 from openskydive.cli import build_parser
 from openskydive.config import PROVIDER_DEFAULTS
-from openskydive.protocol.actions_v2 import NORM_MAX, NORM_MIN
+from openskydive.protocol.actions_v3 import NORM_MAX, NORM_MIN
 
 ROOT = Path(__file__).resolve().parents[1]
 GUIDES = (
@@ -38,7 +38,7 @@ def test_agent_entry_points_share_development_guidelines():
     policy = read("AGENTS.md")
     for guide in (policy, entry):
         assert guide.index("docs/ARCHITECTURE.md") < guide.index("docs/ROUTES.md") < guide.index("docs/ROADMAP.md")
-    for contract in ("Turn-based inference", "Continuous sessions", "actions.v2", "vision_only", "English"):
+    for contract in ("Turn-based inference", "Continuous sessions", "actions.v3", "vision_only", "English"):
         assert contract in policy
 
 

@@ -12,7 +12,7 @@ from openskydive.backends.overlay import ScreenOverlay
 from openskydive.backends.overlay_engine import OverlayEngine
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.protocol.actions_v3 import action_v3_to_pixel, validate_v3_action
-from openskydive.protocol.actions_v2 import pixel_to_norm1000
+from openskydive.protocol.actions_v3 import pixel_to_norm1000
 
 
 def test_sanitize_overlay_snapshot_translates_monotonic_to_epoch():

@@ -40,7 +40,7 @@ APPEND = CASES[0]
 CHECK = CASES[7]
 DONE = {"type": "done", "text": "Model says private-value is done"}
 WRITE = {"type": "type", "text": "周三下午三点评审"}
-CLICK = {"type": "click", "x": 500, "y": 400}
+CLICK = {"type": "click", "x": 320, "y": 160}
 
 
 def test_published_windows_summaries_recompute_from_redacted_per_trial_rows():
@@ -135,7 +135,7 @@ async def service(actions, route="direct", *, speech=False):
         registry = AdapterRegistry()
         registry.register(StepProviderAdapter(
             route="local", provider_factory=lambda: OpenAICompatProvider(
-                model="synthetic", base_url=url, api_key="local", tool_calling=False, json_format="norm1000",
+                model="synthetic", base_url=url, api_key="local", tool_calling=False, json_format="json_schema",
             ),
         ))
         async with TestServer(create_gateway_app(registry=registry, stt=GatewaySTT(backend="off"))) as gw:
@@ -745,8 +745,7 @@ def _form_proposals(instruction, panel):
         left = ink.crop((0, top, ink.width, bottom + 1)).getbbox()[0]
         x = left + round(ink.height * .014)
         y = bottom - round(ink.height * .03) if field else (top + bottom) // 2
-        return {"type": "click", "x": round(x * 1000 / ink.width), "y": round(y * 1000 / ink.height),
-                "label": labels[index]}
+        return {"type": "click", "x": x, "y": y, "label": labels[index]}
 
     return [click, *([{"type": "type", "text": field.text}] if field else []), DONE]
 
@@ -1309,7 +1308,7 @@ async def _exercise_private_cases(desktop, cases, assisted, voice):
                     height = surface.window.send(0x01A1)  # LB_GETITEMHEIGHT
                     assert height > 0
                     y = BODY[1] + (index + .5) * height
-                    actions.append({"type": "click", "x": 100, "y": round(y * 1000 / SIZE[1]), "label": name})
+                    actions.append({"type": "click", "x": round(SIZE[0] * .1), "y": round(y), "label": name})
                 actions.append(DONE)
                 yield surface
                 checks.extend(surface.range_checks_ms)

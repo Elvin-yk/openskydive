@@ -18,7 +18,8 @@ from typing import Any, AsyncIterator
 
 from ..actions import model_screen_size
 from ..client.scope import STEP_ABSTENTION
-from ..compact import parse_compact_commands
+from ..compact_v2 import parse_compact_commands_v2
+from ..protocol import action_pixel_to_v3
 from .base import PlanContext, Provider, ProviderError, Usage, open_provider_stream
 
 
@@ -45,7 +46,9 @@ class CompactAdapterProvider(Provider):
         if low.startswith(("think:", "thought:", "#", "//", "```")):
             return []
         try:
-            actions = parse_compact_commands(line, width, height)
+            actions = parse_compact_commands_v2(line, None, None)
+            for action in actions:
+                action_pixel_to_v3(action, width, height)
         except Exception as exc:  # noqa: BLE001
             raise ProviderError(f"L2 compact output could not be parsed: {exc}") from exc
         return [json.dumps({"thought": "", "message": "", "action": a.to_dict()}, ensure_ascii=False) + "\n" for a in actions]

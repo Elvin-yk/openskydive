@@ -471,14 +471,14 @@ def _settings_for_arm(base: Settings, arm: str, *, max_steps: int) -> Settings:
     elif arm == "normalized":
         patch.update(
             openai_tool_calling=False,
-            openai_json_format="normalized",
+            openai_json_format="json_object",
             openai_hd_points=True,
             system2_verify_done="off",
         )
     elif arm == "normalized_s2":
         patch.update(
             openai_tool_calling=False,
-            openai_json_format="normalized",
+            openai_json_format="json_object",
             openai_hd_points=True,
             system2_verify_done="auto",
         )

@@ -18,7 +18,7 @@ from typing import Any, Callable
 from PIL import Image
 
 from .omni_images import configure_image_pixels
-from .protocol.actions_v2 import NORM_MAX, norm1000_to_pixel
+from .protocol.actions_v3 import NORM_MAX, norm1000_to_pixel
 
 logger = logging.getLogger(__name__)
 

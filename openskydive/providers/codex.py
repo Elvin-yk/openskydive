@@ -7,9 +7,10 @@ import json
 import re
 from typing import AsyncIterator
 
+from .action_schema import structured_action_variants
 from .base import (
     PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text,
-    image_data_url, model_frame_size_for_context,
+    DIRECT_FRAME_MAX_WIDTH, image_data_url,
 )
 from .codex_server import CodexAppServer
 from .desktop_stream import MAX_ARGUMENT_CHARS, decode_desktop
@@ -21,31 +22,7 @@ def _output_schema(ctx: PlanContext) -> dict:
     def obj(fields: dict) -> dict:
         return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
-    def step(types: str, **fields: dict) -> dict:
-        return obj({"type": {"type": "string", "enum": types.split()}, **fields})
-
-    text = {"type": "string"}
-    coord = {"type": "integer", "minimum": 0, "maximum": 1000}
-    point = {"x": coord, "y": coord}
-    actions = [
-        step("click double_click right_click", **point, label=text),
-        step("move", **point),
-        step("drag", **point, to_x=coord, to_y=coord, label=text),
-        step("scroll", **point, amount={"type": "integer"}, axis={"type": "string", "enum": ["vertical", "horizontal"]}, fingers={"type": "integer", "minimum": 1, "maximum": 5}),
-        step("key", keys=text),
-        step("type ask done" if ctx.vision_only else "type ask done open_app", text=text),
-        step("wait", duration_ms={"type": "integer", "minimum": 0, "maximum": 15000}),
-        step("annotate", **point, to_x=coord, to_y=coord, text=text,
-             shape={"type": "string", "enum": ["arrow", "rect", "highlight"]}),
-        step("annotate", **point, text=text, shape={"type": "string", "enum": ["circle", "text"]}),
-    ]
-    if ctx.metadata.get("entry_stage") != "taskbar":
-        actions.append(step("click double_click right_click", **point))
-    if ctx.response_types:
-        for action in actions:
-            kind = action["properties"]["type"]
-            kind["enum"] = [name for name in kind["enum"] if name in ctx.response_types]
-        actions = [action for action in actions if action["properties"]["type"]["enum"]]
+    actions = structured_action_variants(ctx)
     return obj({"steps": {"type": "array", "minItems": 1, "maxItems": 1,
                           "items": {"anyOf": actions}}})
 
@@ -168,15 +145,15 @@ class CodexProvider(Provider):
             if not self._thread:
                 await self._start_thread(ctx)
                 self._context = context
-            text = build_history_text(ctx, normalized=True)
+            ctx.prepare_pixel_frame()
+            text = build_history_text(ctx) + "\n" + ctx.pixel_instruction
             if not ctx.vision_only and ctx.metadata.get("active_window"):
                 text += "\nActive window: " + str(ctx.metadata["active_window"])
-            ctx.request_frame_size = model_frame_size_for_context(ctx)
             images = [ctx.screen]
             if ctx.prev_screen is not None and not self._rounds:
                 images.insert(0, ctx.prev_screen)
                 text += "\nImages in order: previous screen, current screen."
-            inputs = [{"type": "image", "url": image_data_url(frame, quality=82)} for frame in images]
+            inputs = [{"type": "image", "url": image_data_url(frame, max_width=DIRECT_FRAME_MAX_WIDTH, quality=82)} for frame in images]
             inputs.append({"type": "text", "text": text, "text_elements": []})
             result = await self._server.request("turn/start", {
                 "threadId": self._thread, "input": inputs, "effort": "low",
@@ -210,7 +187,7 @@ class CodexProvider(Provider):
                 elif method == "turn/completed":
                     if params["turn"].get("status") != "completed" or answer.text is None:
                         raise ProviderError("Codex did not complete a valid action plan.")
-                    proposal = decode_desktop(answer.text, vision_only=ctx.vision_only)
+                    proposal = decode_desktop(answer.text, vision_only=ctx.vision_only, frame_size=ctx.pixel_frame)
                     actions = _tool_actions(proposal["steps"], ctx)
                     completed = True
                     return actions

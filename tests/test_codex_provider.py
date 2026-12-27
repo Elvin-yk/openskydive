@@ -30,7 +30,7 @@ class Stdio:
     def __init__(self):
         self.writes = []
         self.returncode = None
-        self.answer = '{"steps":[{"type":"click","x":500,"y":500,"label":"Search"}]}'
+        self.answer = '{"steps":[{"type":"click","x":960,"y":540,"label":"Search"}]}'
         self.accepted = True
         self.stall = None
         self.waited = False
@@ -135,7 +135,7 @@ def test_codex_private_stdio_uses_images_in_memory_and_sends_only_final_answer(m
     assert "ctrl+l" in prompt["text"] and "Private title" not in prompt["text"]
     assert frame["type"] == "image" and frame["url"].startswith("data:image/jpeg;base64,")
     with Image.open(BytesIO(base64.b64decode(frame["url"].split(",")[1]))) as im:
-        assert im.size == (1280, 720)
+        assert im.size == (1920, 1080)
     assert any(m.get("id") == 99 and "error" in m for m in cli.writes)
     assert provider.last_usage.total_tokens == 21
 
@@ -265,7 +265,7 @@ def test_codex_drops_the_ephemeral_thread_after_hints_or_control_feedback(cli):
     assert len(cli.params("initialize")) == 1
     assert len(cli.params("thread/start")) == len(cli.params("thread/unsubscribe")) == 3
     hints, feedback, plain = [turn["input"][-1]["text"] for turn in cli.params("turn/start")]
-    assert '"Save document",1000,' in hints and "Save document" not in feedback
+    assert '"Save document",1919,' in hints and "Save document" not in feedback
     assert "No input was sent" in feedback
     assert "Save document" not in plain and "No input was sent" not in plain
 
@@ -275,6 +275,7 @@ def test_codex_bounds_thread_history_and_refreshes_on_instruction_change(cli):
         provider = codex.CodexProvider()
         ctx = _ctx()
         ctx.screen = Image.new("RGB", (64, 36))
+        cli.answer = '{"steps":[{"type":"click","x":32,"y":18,"label":"Search"}]}'
         ctx.prev_screen = ctx.screen
         try:
             for _ in range(13):

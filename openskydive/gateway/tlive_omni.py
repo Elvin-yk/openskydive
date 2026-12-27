@@ -26,7 +26,6 @@ from ..actions import Action
 from ..compact_v2 import encode_action_compact_v2
 from ..protocol.client_v2 import (
     canonicalize_action_v2,
-    canonicalize_model_action_keys,
     default_client_capabilities,
     negotiate_profile,
     sanitize_model_action,
@@ -438,13 +437,13 @@ class _TLiveOmniSession(AdapterSession):
                     )
                 canonical = [
                     canonicalize_action_v2(
-                        sanitize_model_action(canonicalize_model_action_keys(action)), self._v2_profile
+                        sanitize_model_action(action), self._v2_profile
                     )
                     for action in actions
                 ]
             else:
                 canonical = [
-                    validate_v3_action(sanitize_model_action(canonicalize_model_action_keys(action)))
+                    validate_v3_action(sanitize_model_action(action))
                     for action in actions
                 ]
         except ProtocolError as exc:

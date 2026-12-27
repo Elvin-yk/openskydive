@@ -24,10 +24,10 @@ from openskydive.gateway.adapters import SessionConfig, TurnRequest
 from openskydive.gateway.tlive_omni import _TLiveOmniSession, _history_feedback_note, _history_to_compact
 from openskydive.grounding import RefinementResult
 from openskydive.protocol import FramePacket
-from openskydive.providers.base import NormalizedEnvelopeError, ParsedPlan, PlanContext, Provider, ProviderError, Usage, build_system_prompt, prepare_screen_jpeg
+from openskydive.providers.base import ActionEnvelopeError, ParsedPlan, PlanContext, Provider, ProviderError, Usage, build_system_prompt, prepare_screen_jpeg
 from openskydive.providers.desktop_stream import validate_desktop_step
 from openskydive.providers.openai_compat import (
-    DESKTOP_TOOL_DEFINITION, OpenAICompatProvider, _build_tool_system_prompt, _decode_inclusive, _normalized_prompt,
+    DESKTOP_TOOL_DEFINITION, OpenAICompatProvider, _build_tool_system_prompt, _decode_json_object, _pixel_schema_prompt,
 )
 from openskydive.safety import SafetyPolicy
 from openskydive.store import Store
@@ -51,7 +51,7 @@ def _engine(*, settings: Settings | None = None, runtime=None) -> tuple[AgentEng
 # ----------------------------------------------------------------- Step 1: scroll & open_app
 def test_scroll_prompt_and_schema_specify_notch_bounds():
     ctx = PlanContext("Scroll", 1, Image.new("RGB", (1280, 720)), (1280, 720))
-    prompt = build_system_prompt(ctx, normalized=True)
+    prompt = build_system_prompt(ctx, single_action=True)
     assert "[-50, 50]" in prompt and "NOT pixels" in prompt
     amount_schema = DESKTOP_TOOL_DEFINITION["function"]["parameters"]["properties"]["steps"]["items"]["properties"]["amount"]
     assert amount_schema["minimum"] == -50 and amount_schema["maximum"] == 50
@@ -82,9 +82,9 @@ def test_validate_desktop_step_rejects_invalid_scroll_amounts(bad):
 def test_open_app_prompt_guidance_is_restricted_to_unrestricted_non_vision():
     img = Image.new("RGB", (1280, 720))
     unrestricted = PlanContext("Open notepad", 1, img, (1280, 720))
-    assert "open_app" in build_system_prompt(unrestricted, normalized=True)
-    assert "open_app" in build_system_prompt(unrestricted, normalized=False)
-    assert "open_app" in _normalized_prompt(unrestricted)
+    assert "open_app" in build_system_prompt(unrestricted, single_action=True)
+    assert "open_app" in build_system_prompt(unrestricted)
+    assert "open_app" in _pixel_schema_prompt(unrestricted)
 
     for ctx in (
         PlanContext("Open", 1, img, (1280, 720), metadata={"vision_only": True}),
@@ -95,8 +95,8 @@ def test_open_app_prompt_guidance_is_restricted_to_unrestricted_non_vision():
         PlanContext("Type literal", 1, img, (1280, 720), metadata={"entry_stage": "literal"}),
         PlanContext("Arrow", 1, img, (1280, 720), metadata={"next_arrow": "down", "arrow_index": 0, "arrow_count": 2}),
     ):
-        assert "open_app" not in build_system_prompt(ctx, normalized=True)
-        assert "open_app" not in _normalized_prompt(ctx)
+        assert "open_app" not in build_system_prompt(ctx, single_action=True)
+        assert "open_app" not in _pixel_schema_prompt(ctx)
 
 
 # ----------------------------------------------------------------- Step 2: 4K clarity tiering
@@ -117,7 +117,7 @@ def test_prepare_screen_jpeg_uses_444_subsampling_by_default():
 def test_recovery_boost_upgrades_to_1920(history, metadata):
     size = (3840, 2160)
     ctx = PlanContext("Click Save", 2, Image.new("RGB", size), size, history=history, metadata=metadata)
-    client = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="normalized")
+    client = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="json_object")
     blocks = client._images(ctx)
     with Image.open(BytesIO(base64.b64decode(blocks[-1]["image_url"]["url"].split(",")[1]))) as jpeg:
         assert jpeg.size == ctx.request_frame_size == (1920, 1080)
@@ -126,7 +126,7 @@ def test_recovery_boost_upgrades_to_1920(history, metadata):
 # ----------------------------------------------------------------- Step 3: adaptive thinking
 def test_adaptive_thinking_escalates_only_on_recovery_or_corrections():
     img = Image.new("RGB", (1280, 720))
-    client = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="normalized")
+    client = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="json_object")
     normal = PlanContext("Click Save", 1, img, (1280, 720))
     assert client._payload(normal)["thinking"] == {"type": "disabled"}
     assert "reasoning_effort" not in client._payload(normal)
@@ -166,7 +166,7 @@ def test_adaptive_thinking_escalates_only_on_recovery_or_corrections():
     ):
         assert client._payload(blocked)["thinking"] == {"type": "disabled"}
 
-    other = OpenAICompatProvider(model="deepseek-flash", base_url="https://example.org/v1", json_format="normalized")
+    other = OpenAICompatProvider(model="deepseek-flash", base_url="https://example.org/v1", json_format="json_object")
     assert "thinking" not in other._payload(PlanContext("Click", 2, img, (1280, 720), corrections=["Fix"]))
 
 
@@ -379,31 +379,31 @@ def test_tlive_history_feedback_note_appends_to_user_messages():
 
 
 # ----------------------------------------------------------------- Q&A / invalid_step recovery
-def test_decode_inclusive_converts_recoverable_step_errors_to_retryable_envelope():
+def test_decode_json_object_converts_recoverable_step_errors_to_retryable_envelope():
     ctx = PlanContext("What score?", 1, Image.new("RGB", (1280, 720)), (1280, 720))
     for bad in (
         '{"action":{"type":"answer","text":"1128"}}',
-        '{"action":{"type":"noop","text":"ok"}}',
+        '{"action":{"type":"noop","x":0}}',
         '{"action":{"type":"scroll","direction":"down","amount":5}}',
     ):
-        with pytest.raises(NormalizedEnvelopeError):
-            _decode_inclusive(bad, ctx)
+        with pytest.raises(ActionEnvelopeError):
+            _decode_json_object(bad, ctx)
 
     # vision_only open_app refusal stays a non-retryable plain ProviderError.
     v_ctx = PlanContext("Open app", 1, Image.new("RGB", (1280, 720)), (1280, 720), metadata={"vision_only": True})
     with pytest.raises(ProviderError) as exc_info:
-        _decode_inclusive('{"action":{"type":"open_app","text":"notepad"}}', v_ctx)
-    assert not isinstance(exc_info.value, NormalizedEnvelopeError)
+        _decode_json_object('{"action":{"type":"open_app","text":"notepad"}}', v_ctx)
+    assert not isinstance(exc_info.value, ActionEnvelopeError)
 
     # Prompts explicitly instruct using done for Q&A and wait for blank/loading pages.
-    norm_prompt = build_system_prompt(ctx, normalized=True)
+    norm_prompt = build_system_prompt(ctx, single_action=True)
     tool_prompt = _build_tool_system_prompt(ctx)
     for text in (norm_prompt, tool_prompt):
         assert '"answer"' in text and "noop" in text
         assert "still loading" in text and "wait" in text.lower()
     retry_prompt = build_system_prompt(
         PlanContext("What score?", 1, Image.new("RGB", (1280, 720)), (1280, 720), metadata={"retry_envelope": True}),
-        normalized=True,
+        single_action=True,
     )
     assert '"type":"done"' in retry_prompt
 
@@ -417,15 +417,15 @@ def test_agent_recovers_from_qa_invalid_step_on_retry():
         async def stream_raw(self, ctx):
             self.calls += 1
             if self.calls == 1:
-                yield _decode_inclusive('{"action":{"type":"answer","text":"1128"}}', ctx)
+                yield _decode_json_object('{"action":{"type":"answer","text":"1128"}}', ctx)
             else:
-                yield _decode_inclusive('{"action":{"type":"done","text":"1128"}}', ctx)
+                yield _decode_json_object('{"action":{"type":"done","text":"1128"}}', ctx)
 
     async def scenario():
         prov = ScriptedAnswerThenDone()
         eng, events = _engine(
             settings=Settings(provider="deepseek", model="deepseek-flash", api_key="test",
-                              openai_tool_calling=False, openai_json_format="normalized",
+                              openai_tool_calling=False, openai_json_format="json_object",
                               monitor="off", step_delay_ms=0, cursor_speed=0),
         )
         eng._provider = prov
@@ -467,7 +467,7 @@ def test_normalized_multiturn_frozen_prefix_hysteresis_d060_and_verify_reuse():
                 model="deepseek-flash",
                 base_url=str(srv.make_url("/v1")),
                 api_key="test",
-                json_format="normalized",
+                json_format="json_object",
                 reuse_connections=True,
             )
             img = Image.new("RGB", (3840, 2160), (240, 240, 240))
@@ -483,13 +483,13 @@ def test_normalized_multiturn_frozen_prefix_hysteresis_d060_and_verify_reuse():
                 out1 = [c async for c in client.stream_raw(ctx1)]
                 assert len(out1) == 1
                 assert "EphemeralHint" in json.dumps(seen[0]["messages"][1])
-                assert "resolution 1920x1080" not in seen[0]["messages"][0]["content"]
+                assert "resolution 1920x1080" in seen[0]["messages"][0]["content"]
                 assert "resolution 1440x810" not in seen[0]["messages"][0]["content"]
-                assert "normalized coordinates [0, 1000]" in seen[0]["messages"][0]["content"]
+                assert "X in 0..1919, Y in 0..1079" in seen[0]["messages"][0]["content"]
                 with Image.open(BytesIO(base64.b64decode(seen[0]["messages"][1]["content"][-1]["image_url"]["url"].split(",")[1]))) as jpeg1:
-                    assert jpeg1.size == (1440, 810)
+                    assert jpeg1.size == (1920, 1080)
 
-                # Turn 2: rejected envelope must NOT be committed; recovery turn escalates to 1920 without changing Message 0.
+                # Turn 2: rejected envelope must NOT be committed; recovery retains 1920 without changing Message 0.
                 ctx2 = PlanContext(
                     "Search 2048",
                     2,
@@ -498,7 +498,7 @@ def test_normalized_multiturn_frozen_prefix_hysteresis_d060_and_verify_reuse():
                     history=[{"action": {"type": "click", "x": 1920, "y": 1080}, "ok": True, "screen_changed": False}],
                     metadata={"mode": "real"},
                 )
-                with pytest.raises(NormalizedEnvelopeError):
+                with pytest.raises(ActionEnvelopeError):
                     _ = [c async for c in client.stream_raw(ctx2)]
                 assert len(client._json_messages) == 3  # [sys, user1, asst1]
                 assert seen[1]["messages"][0]["content"] == seen[0]["messages"][0]["content"]
@@ -549,28 +549,28 @@ def test_normal_vs_recovery_resolution_and_4k_crosshair():
     size = (3840, 2160)
     src = Image.new("RGB", size, (255, 255, 255))
     client = OpenAICompatProvider(
-        model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="normalized",
+        model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="json_object",
     )
     normal_ctx = PlanContext("Click button", 1, src, size, metadata={"mode": "real"})
     recovery_ctx = PlanContext("Click button", 2, src, size, history=[{"ok": False, "action": {"type": "click"}}], metadata={"mode": "real"})
-    for ctx, expected in ((normal_ctx, (1440, 810)), (recovery_ctx, (1920, 1080))):
+    for ctx, expected in ((normal_ctx, (1920, 1080)), (recovery_ctx, (1920, 1080))):
         blocks = client._images(ctx)
         with Image.open(BytesIO(base64.b64decode(blocks[-1]["image_url"]["url"].split(",")[1]))) as jpeg:
             assert jpeg.size == ctx.request_frame_size == expected
 
-    # 4K hollow-center crosshair remains visible after downscaling to 1440x810 and does not mutate source.
+    # 4K hollow-center crosshair remains visible after downscaling to 1920x1080 and does not mutate source.
     cross_ctx = PlanContext(
         "Click button", 2, src, size,
         metadata={"mode": "real", "show_last_pointer_marker": True, "last_pointer_xy": (1920, 1080)},
     )
     blocks = client._images(cross_ctx)
     with Image.open(BytesIO(base64.b64decode(blocks[-1]["image_url"]["url"].split(",")[1]))) as downscaled:
-        assert downscaled.size == (1440, 810)
-        # Arm at (1920 + 30, 1080) scales to (731, 405).
-        r, g, b = downscaled.getpixel((731, 405))
+        assert downscaled.size == (1920, 1080)
+        # Arm at (1920 + 30, 1080) scales to (975, 540).
+        r, g, b = downscaled.getpixel((975, 540))
         assert r > 180 and g < 100 and b < 100
         # Hollow center stays white.
-        cr, cg, cb = downscaled.getpixel((720, 405))
+        cr, cg, cb = downscaled.getpixel((960, 540))
         assert cr > 230 and cg > 230 and cb > 230
     assert src.getpixel((1950, 1080)) == (255, 255, 255)
 
@@ -712,13 +712,13 @@ def test_direct_compact_protocol_cross_task_memory_d060_and_system2_commit():
                 # Multi-line batch, invalid command, and out-of-range pixel coordinate reject without committing.
                 committed_len = len(client._compact_messages)
                 ctx_bad = PlanContext("Restart 2048", 2, img, (3840, 2160), metadata={"mode": "real"})
-                with pytest.raises(NormalizedEnvelopeError) as batch_exc:
+                with pytest.raises(ActionEnvelopeError) as batch_exc:
                     _ = [c async for c in client.stream_raw(ctx_bad)]
                 assert batch_exc.value.reason == "batch"
-                with pytest.raises(NormalizedEnvelopeError) as inv_exc:
+                with pytest.raises(ActionEnvelopeError) as inv_exc:
                     _ = [c async for c in client.stream_raw(ctx_bad)]
                 assert inv_exc.value.reason == "invalid_step"
-                with pytest.raises(NormalizedEnvelopeError) as oor_exc:
+                with pytest.raises(ActionEnvelopeError) as oor_exc:
                     _ = [c async for c in client.stream_raw(ctx_bad)]
                 assert oor_exc.value.reason == "invalid_step"
                 assert len(client._compact_messages) == committed_len
@@ -834,8 +834,8 @@ def test_direct_compact_error_rollback_and_length_truncation_retry():
                 client.on_task_complete(status="stopped")
                 assert len(client._compact_messages) == good_len
 
-                # finish_reason="length" raises retryable NormalizedEnvelopeError("truncated").
-                with pytest.raises(NormalizedEnvelopeError) as trunc_exc:
+                # finish_reason="length" raises retryable ActionEnvelopeError("truncated").
+                with pytest.raises(ActionEnvelopeError) as trunc_exc:
                     _ = [c async for c in client.stream_raw(PlanContext("Task Retry", 1, img, (1920, 1080)))]
                 assert trunc_exc.value.reason == "truncated"
                 assert trunc_exc.value.outcome == "invalid_envelope"
@@ -852,7 +852,7 @@ def test_direct_compact_error_rollback_and_length_truncation_retry():
                         self.calls += 1
                         seen_meta.append(dict(ctx.metadata))
                         if self.calls == 1:
-                            raise NormalizedEnvelopeError("truncated")
+                            raise ActionEnvelopeError("truncated")
                         yield '{"action":{"type":"done","text":"recovered"}}'
 
                 prov = TruncThenDone()
@@ -1013,7 +1013,7 @@ def test_server_accepts_compact_output_format_and_dsml_strip(tmp_path):
 
     img = Image.new("RGB", (1920, 1080))
     ctx = PlanContext("Fast forward", 1, img, (1920, 1080))
-    with pytest.raises(NormalizedEnvelopeError) as exc:
+    with pytest.raises(ActionEnvelopeError) as exc:
         _decode_direct_compact('<｜DSML｜ calls>\n<｜DSML｜ invoke name="move">\n</｜DSML｜ calls>', ctx)
     assert exc.value.reason in {"syntax", "invalid_step"}
 
@@ -1243,7 +1243,7 @@ def test_direct_compact_safe_bursts_and_strict_batch_rejections():
     ]
     for raw, meta in bad_cases:
         ctx_bad = PlanContext("Test", 1, img, (1920, 1080), metadata=dict(meta))
-        with pytest.raises(NormalizedEnvelopeError) as exc:
+        with pytest.raises(ActionEnvelopeError) as exc:
             _decode_direct_compact(raw, ctx_bad)
         assert exc.value.reason == "batch", f"{raw!r} {meta!r}"
 

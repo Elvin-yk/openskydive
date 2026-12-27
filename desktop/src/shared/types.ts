@@ -186,7 +186,7 @@ export interface ClientSettings {
   has_api_key: boolean;
   codex_fast?: boolean;
   openai_tool_calling?: boolean;
-  openai_json_format?: "pixel" | "normalized" | "norm1000" | "compact";
+  openai_json_format?: "pixel" | "json_object" | "json_schema" | "compact";
   focus_guard?: boolean;
   focus_guard_windows?: string;
   voice_lang?: string;

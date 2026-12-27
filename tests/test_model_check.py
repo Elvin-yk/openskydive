@@ -19,7 +19,6 @@ from openskydive.server import create_app
 from openskydive.store import Store
 
 CENTER = ((BUTTON[0] + BUTTON[2]) // 2, (BUTTON[1] + BUTTON[3]) // 2)
-NORM = (round(CENTER[0] / 1280 * 1000), round(CENTER[1] / 720 * 1000))
 PATHS = {"openai": "/v1/chat/completions", "anthropic": "/v1/messages",
          "gemini": "/v1beta/models/{model}:streamGenerateContent"}
 
@@ -58,7 +57,7 @@ def test_check_accepts_a_click_on_the_button_and_sends_only_the_picture(tools):
 
     async def handler(request):
         seen.append(await request.json())
-        return web.json_response(tool_reply(*NORM) if tools else text_reply(*CENTER))
+        return web.json_response(tool_reply(*CENTER) if tools else text_reply(*CENTER))
 
     result = check(handler, openai_tool_calling=tools)
     assert result["ok"] is True and result["model"] == "m"
@@ -106,7 +105,7 @@ def test_reasoning_models_get_tools_with_reasoning_off_and_keep_that_setting():
         seen.append(body.get("reasoning_effort"))
         if seen[-1] != "none":
             return web.json_response({"error": {"message": "Function tools need reasoning_effort none."}}, status=400)
-        return web.json_response(tool_reply(*NORM))
+        return web.json_response(tool_reply(*CENTER))
 
     assert check(handler)["ok"] is True
     assert seen == [None, "none"]
@@ -129,7 +128,7 @@ def test_models_that_cannot_turn_reasoning_off_answer_in_json():
 @pytest.mark.parametrize("provider", ["anthropic", "gemini"])
 def test_models_that_reason_first_have_room_for_the_action(provider):
     limits = []
-    answer = text_reply(*(CENTER if provider == "anthropic" else NORM))["choices"][0]["message"]["content"]
+    answer = text_reply(*CENTER)["choices"][0]["message"]["content"]
 
     async def handler(request):
         body = await request.json()
@@ -143,17 +142,17 @@ def test_models_that_reason_first_have_room_for_the_action(provider):
     assert limits[0] >= 8192
 
 
-def test_gemini_is_asked_for_and_read_on_its_own_coordinate_scale():
+def test_gemini_is_asked_for_and_read_in_screenshot_pixels():
     bodies = []
 
     async def handler(request):
         bodies.append(await request.json())
-        content = text_reply(*NORM)["choices"][0]["message"]["content"]
+        content = text_reply(*CENTER)["choices"][0]["message"]["content"]
         return web.json_response({"candidates": [{"content": {"parts": [{"text": content}]}}]})
 
     assert check(handler, provider="gemini", path=PATHS["gemini"])["ok"] is True
     prompt = bodies[0]["systemInstruction"]["parts"][0]["text"]
-    assert "normalized integer x, y, to_x, to_y in [0, 1000]" in prompt and "screen pixel coordinates" not in prompt
+    assert "X in 0..1279, Y in 0..719" in prompt and "screen pixel coordinates" in prompt
     assert bodies[0]["generationConfig"]["responseMimeType"] == "application/json"
 
 
@@ -162,12 +161,12 @@ def test_gemini_is_asked_for_and_read_on_its_own_coordinate_scale():
 ])
 def test_json_answers_may_come_in_one_code_fence_and_nothing_else(wrap, reason):
     async def handler(request):
-        reply = text_reply(*NORM)
+        reply = text_reply(*CENTER)
         message = reply["choices"][0]["message"]
         message["content"] = wrap.replace("{0}", message["content"]).replace("{}", message["content"])
         return web.json_response(reply)
 
-    result = check(handler, openai_tool_calling=False, openai_json_format="normalized")
+    result = check(handler, openai_tool_calling=False, openai_json_format="json_object")
     assert (result["ok"], result.get("reason")) == (reason is None, reason)
 
 
@@ -190,7 +189,7 @@ def test_openai_drops_reasoning_when_it_refuses_tools_without_naming_the_setting
         seen.append((body.get("reasoning_effort"), "tools" in body))
         if seen[-1] == (None, True):
             return web.json_response({"error": {"message": "Function calling is not supported here."}}, status=400)
-        return web.json_response(tool_reply(*NORM))
+        return web.json_response(tool_reply(*CENTER))
 
     split = openai_compat.urlsplit
     monkeypatch.setattr(openai_compat, "urlsplit", lambda url: split(
@@ -218,7 +217,7 @@ def test_endpoint_checks_the_draft_without_saving_it_or_moving_a_saved_key(tmp_p
 
     async def handler(request):
         keys.append(request.headers.get("Authorization"))
-        return web.json_response(tool_reply(*NORM))
+        return web.json_response(tool_reply(*CENTER))
 
     async def run():
         settings = Settings(provider="openai", api_key="saved-key")

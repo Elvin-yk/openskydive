@@ -22,7 +22,7 @@ from PIL import Image
 
 from ..config import gateway_health_url, normalize_gateway_url
 from ..websocket import handshake_error, websocket_session
-from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION, MAX_SPEECH_SAMPLES
+from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION, MAX_SPEECH_SAMPLES, require_action_capabilities
 from ..protocol import (
     ALL_ERROR_CODES,
     DEFAULT_JPEG_QUALITY,
@@ -234,6 +234,10 @@ class GatewayClient:
             if welcome is None:
                 raise GatewayConnectionError("Did not receive welcome from gateway")
 
+            try:
+                require_action_capabilities(welcome.get("capabilities"))
+            except ProtocolError as exc:
+                raise GatewayConnectionError(str(exc), code=exc.code) from exc
             if welcome["type"] == "welcome.resume":
                 if expired or not resume_session_id or welcome.get("session_id") != resume_session_id:
                     raise GatewayConnectionError("Gateway resumed a different session")
@@ -281,6 +285,8 @@ class GatewayClient:
                         if (self.session_id and data.get("session_id") == self.session_id
                                 and (overloaded or data.get("type") in ("session.closed", "session.expired"))):
                             self._invalidate_session()
+                        if data.get("type") == "route.changed" and data.get("session_id") == self.session_id:
+                            require_action_capabilities(data.get("capabilities"))
                         if self._receive_media(data):
                             continue
                         await self._push_event(data)
@@ -427,6 +433,8 @@ class GatewayClient:
                 raise GatewayConnectionError("Gateway disconnected while creating session")
             etype = ev.get("type")
             if etype == "session.created" and ev.get("request_id") == req_id:
+                require_action_capabilities(ev)
+                require_action_capabilities(ev.get("capabilities"))
                 self.session_id = str(ev["session_id"])
                 self._session_lost = False
                 seq = ev.get("event_seq")

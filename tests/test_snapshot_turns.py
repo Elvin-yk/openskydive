@@ -19,7 +19,7 @@ from openskydive.client.scope import STEP_ABSTENTION, TaskScope
 from openskydive.client.turns import changed_tiles, wait_for_editor
 from openskydive.config import Settings
 from openskydive.providers.base import Provider, Usage
-from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_inclusive
+from openskydive.providers.openai_compat import OpenAICompatProvider
 from openskydive.ui_elements import Control, ControlSnapshot, EditorFocus
 
 from controller_fixture import CLICK, DONE, Script, assisted, desktop

@@ -26,7 +26,7 @@ from openskydive.gateway import (
     TurnRequest,
 )
 from openskydive.gateway.adapters import RealtimeProviderAdapter, StepProviderAdapter
-from openskydive.protocol import action_norm1000_to_pixel, encode_frame_message, validate_frame_message
+from openskydive.protocol import action_v3_to_pixel, encode_frame_message, validate_frame_message
 from openskydive.providers.base import (
     PlanContext,
     Provider,
@@ -99,12 +99,12 @@ def test_prompts_and_openai_payload_use_model_frame_for_4k():
 
 def test_square_desktop_and_drag_path_use_independent_axis_scales():
     # The encoded aspect ratio may differ slightly due to rounding.
-    raw = '{"type":"drag","x":500,"y":499,"to_x":750,"to_y":998,"path":[[500,499],[750,998]]}'
+    raw = '{"type":"drag","x":500,"y":499,"to_x":750,"to_y":997,"path":[[500,499],[750,997]]}'
     action = parse_plan(raw, 1000, 998).action
     assert action.path == [[500, 499], [750, 997]]
     scaled = rescale_action_to_screen(action, (1000, 998), (2000, 2000))
-    assert (scaled.x, scaled.y, scaled.to_x, scaled.to_y) == (1000, 1000, 1500, 1998)
-    assert scaled.path == [[1000, 1000], [1500, 1998]]
+    assert (scaled.x, scaled.y, scaled.to_x, scaled.to_y) == (1000, 1000, 1500, 1999)
+    assert scaled.path == [[1000, 1000], [1500, 1999]]
     assert action.path == [[500, 499], [750, 997]]
 
 
@@ -274,7 +274,7 @@ def test_local_omni_1080p_working_frame_preserves_4k_geometry():
         actions = [ev.data["action"] for ev in events if ev.kind == "action"]
         assert actions and actions[0]["x"] == 500 and actions[0]["y"] == 500
         assert captured["screen_size"] == (1920, 1080)
-        native = action_norm1000_to_pixel(actions[0], 3840, 2160)
+        native = action_v3_to_pixel(actions[0], 3840, 2160)
         assert abs(native.x - 1920) <= 2 and abs(native.y - 1080) <= 2
         await sess.close()
 

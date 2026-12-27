@@ -77,9 +77,9 @@ async def _run(runtime, steps, *, stream=True, batch=False, expected_status="don
 @pytest.mark.parametrize("kind", ["click", "drag"])
 def test_tool_coordinates_reach_runtime_once_in_native_pixels(size, kind):
     runtime = RecordingRuntime(size)
-    step = {"type": kind, "label": "Canvas", "x": 500, "y": 500}
+    step = {"type": kind, "label": "Canvas", "x": 960, "y": 540}
     if kind == "drag":
-        step.update(to_x=750, to_y=250)
+        step.update(to_x=1440, to_y=270)
     asyncio.run(_run(runtime, [step]))
     (action,) = runtime.inputs
     w, h = size
@@ -151,8 +151,6 @@ def test_focus_change_discards_pending_typing():
 # Exercise real parsers and the controller together. The server never sees the verifier.
 _PROTOCOLS = ("openai", "deepseek", "anthropic", "gemini")
 _CLICK = json.dumps({"action": {"type": "click", "x": 47, "y": 78, "label": "Canvas"}})
-# Upstream Gemini always uses norm1000 coordinates and converts to pixels in the adapter.
-_CLICK_GEMINI = json.dumps({"action": {"type": "click", "x": 49, "y": 144, "label": "Canvas"}})
 _DONE = json.dumps({"action": {"type": "done"}})
 _HIDDEN = json.dumps({"action": {"type": "click", "x": 228, "y": 310, "label": "Discard"}})
 _INVALID_PIXEL = {
@@ -231,8 +229,7 @@ def test_direct_response_must_succeed_before_the_first_action(protocol, stream, 
         async def answer(request):
             requests.append(await request.json())
             first = len(requests) == 1
-            click_text = _CLICK_GEMINI if protocol == "gemini" else _CLICK
-            click_text = _INVALID_PIXEL.get(fault, click_text)
+            click_text = _INVALID_PIXEL.get(fault, _CLICK)
             events = _frames(protocol, click_text if first else _DONE, fault if first else "")
             wire = _wire(events)
             if first and fault in ("missing", "late-error", "malformed"):
@@ -289,7 +286,7 @@ def test_stop_while_awaiting_terminal_event_discards_the_visible_prefix(protocol
             requests.append(await request.json())
             if len(requests) != 1:
                 return web.Response(content_type="text/event-stream", body=_wire(_frames(protocol, _DONE)))
-            click_text = _CLICK_GEMINI if protocol == "gemini" else _CLICK
+            click_text = _CLICK
             events = _frames(protocol, click_text)
             response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
             await response.prepare(request)
@@ -340,7 +337,7 @@ def test_step_provider_applies_the_same_boundary_to_final_transcripts(protocol, 
 
         async def answer(request):
             requests.append(await request.json())
-            click_text = _CLICK_GEMINI if protocol == "gemini" else _CLICK
+            click_text = _CLICK
             events = _frames(protocol, click_text if len(requests) == 1 else _DONE, fault)
             body = _wire(events)
             if fault == "invalid-utf8":

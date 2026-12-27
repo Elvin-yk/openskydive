@@ -939,7 +939,7 @@ def test_create_provider_returns_direct_openai():
 
 
 def test_format_retry_resets_after_successful_step():
-    from openskydive.providers.base import NormalizedEnvelopeError
+    from openskydive.providers.base import ActionEnvelopeError
 
     class TwoGlitchesProvider(Provider):
         name = "two-glitches"
@@ -952,7 +952,7 @@ def test_format_retry_resets_after_successful_step():
         async def stream_raw(self, ctx):
             self.calls += 1
             if self.calls in (1, 3):
-                raise NormalizedEnvelopeError("extra_fields")
+                raise ActionEnvelopeError("extra_fields")
             if self.calls == 2:
                 yield '{"action": {"type": "key", "keys": "enter"}}'
             else:
@@ -1051,13 +1051,14 @@ def test_gateway_retryable_invalid_action_gets_one_retry():
     asyncio.run(scenario())
 
 
-def test_wait_duration_clamped_and_noop_removed_from_desktop_tool():
+def test_desktop_tool_preserves_v3_idle_action_and_limits_wait_duration():
     from openskydive.providers.base import ProviderError
     from openskydive.providers.desktop_stream import validate_desktop_step
     from openskydive.providers.openai_compat import DESKTOP_TOOL_DEFINITION
 
     props = DESKTOP_TOOL_DEFINITION["function"]["parameters"]["properties"]["steps"]["items"]["properties"]
-    assert "noop" not in props["type"]["enum"]
+    assert "noop" in props["type"]["enum"]
+    assert validate_desktop_step({"type": "noop"}, vision_only=True) == {"type": "noop"}
     assert props["duration_ms"]["maximum"] == 15000
     assert validate_desktop_step({"type": "wait", "duration_ms": 20000}, vision_only=False)["duration_ms"] == 15000
     with pytest.raises(ProviderError):

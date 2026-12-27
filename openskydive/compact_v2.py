@@ -10,15 +10,83 @@ canvases and task-queue operations. Coordinates use the negotiated profile's
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from typing import Any
 
 from .actions import Action, ActionError, ParsedPlan, normalize_action
-from .protocol.actions_v2 import canonicalize_key_chord
+from .protocol.actions_v3 import NORM_MAX, action_v3_to_pixel, canonicalize_key_chord
 from .protocol.errors import ProtocolError
 
+COMPACT_COMMAND_GUIDE = """\
+open_app TEXT
+click X Y [button=left|right|middle] [count=1..3] [label...]
+double_click X Y [label...]
+right_click X Y [label...]
+middle_click X Y [label...]
+move X Y [speed=N] | move +DX +DY [speed=N]
+drag X Y TO_X TO_Y [button=...] [speed=N]
+mouse_down [X Y] [button=...] | mouse_up [button=...] | release
+scroll AMOUNT [X Y] [axis=vertical|horizontal] [fingers=1..5]
+scroll px DY [DX] [x=N] [y=N]
+type TEXT | type mode=keystrokes [interval_ms=N] TEXT
+key KEYS [hold_ms=N] | key_down KEYS | key_up [KEYS]
+wait MS | sleep MS | wait_until TIMESTAMP
+annotate SHAPE X Y TO_X TO_Y [options] [TEXT]
+box X1 Y1 X2 Y2 [options] [TEXT] | line X1 Y1 X2 Y2 [options]
+circle CX CY R [options] [TEXT] | arc CX CY R START END [options]
+polyline X1,Y1 X2,Y2 ... [options] | label X Y [options] TEXT
+platter X1 Y1 X2 Y2 [options]
+pen[2..7] [options] X,Y ... | eraser [options] X,Y ...
+ink_move X Y [speed=N] | ink_down X Y [options] | ink_up [X Y] [speed=N]
+stroke [options] | hold DURATION_MS [X Y] [speed=N]
+append X,Y ... [speed=N] | fill [options]
+selection select|copy|cut|paste ...
+bg on [COLOR] | bg off | bg move [speed=N] X Y | bg down [options] | bg up
+text1 [options] X,Y:TEXT
+canvas create|select|clear|close ... | canvas_list | clear | inspect
+review [X Y] [duration_ms=N] | confirm X Y DURATION_MS [label...] | confirm_cancel
+stop | hangup | task_activate ID | task_dismiss ID | task_finish ID [TEXT]
+ask TEXT
+done [TEXT]
+noop [TEXT]"""
+
+
+def compact_system_prompt(coordinate_instruction: str) -> str:
+    return """You are OpenSkydive, a low-latency computer-use agent controlling a desktop.
+You see the current desktop screenshot (and sometimes the previous one). You may receive a spoken audio instruction.
+Reply with ONLY one compact command per line (no JSON, no markdown):
+""" + COMPACT_COMMAND_GUIDE + """
+You may put one optional short line starting with "think: " before the command.
+""" + coordinate_instruction + """
+A command may end with an optional "conf=NN.N" confidence suffix in [0, 100].
+For a freehand overlay use pen X,Y X,Y ... rather than dragging the mouse.
+Propose one command for the current step and wait for a new observation.
+For clicks always add a short label describing the visible target.
+Use done as soon as the task is complete; ask only when blocked."""
+
+
+SYSTEM_PROMPT_COMPACT = compact_system_prompt(
+    "Coordinates are screen pixels in the screenshot resolution stated in the user message."
+)
+SYSTEM_PROMPT_COMPACT_MIN = """Computer-use agent. Reply with ONLY compact commands, one per line:
+click X Y [label]
+double_click X Y [label]
+right_click X Y [label]
+move X Y
+drag X Y TO_X TO_Y
+scroll AMOUNT [axis=vertical|horizontal] [fingers=1..5]
+type TEXT
+key KEYS
+wait MS
+open_app TEXT
+done TEXT
+ask TEXT
+Coordinates are screen pixels. Optional short "think: " line allowed."""
+
 _COMMAND_ALIASES = {
+    "open_url": "open_app",
     "open_app": "open_app",
     "click": "click",
     "left_click": "click",
@@ -121,16 +189,12 @@ def _unescape_type_text(text: str) -> str:
 
 
 def _parse_int(tok: str) -> int:
+    if not re.fullmatch(r"[+-]?[0-9]+", tok):
+        raise ActionError(f"expected an integer, got {tok!r}")
     try:
-        val = float(tok)
-    except (TypeError, ValueError) as exc:
-        raise ActionError(f"expected a number, got {tok!r}") from exc
-    if not math.isfinite(val):
-        raise ActionError(f"expected a finite number, got {tok!r}")
-    try:
-        return int(round(val))
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ActionError(f"expected a finite number, got {tok!r}") from exc
+        return int(tok)
+    except ValueError as exc:
+        raise ActionError("integer is too long") from exc
 
 
 def _parse_float(tok: str) -> float:
@@ -336,12 +400,12 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
     if low.startswith("```"):
         return None
     if line.startswith("{"):
-        from .actions import parse_plans
-
-        plans = parse_plans(line.strip(), width, height)
-        if not plans:
-            raise ActionError("empty JSON action")
-        return plans[0].action
+        # Lossless norm1000 training targets may embed a single canonical v3
+        # object for fields the DSL cannot spell (e.g. a full drag path).
+        try:
+            return action_v3_to_pixel(json.loads(line), NORM_MAX + 1, NORM_MAX + 1)
+        except (ValueError, ProtocolError) as exc:
+            raise ActionError("expected one canonical v3 action on a JSON line") from exc
     head_match = re.match(r"(\S+)(.*)", line, re.S)
     assert head_match is not None
     head_raw = head_match.group(1)
@@ -540,7 +604,7 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         if len(tokens) < 5:
             raise ActionError("annotate requires SHAPE X Y TO_X TO_Y [TEXT]")
         shape = tokens[0].lower()
-        if shape == "rectangle":
+        if shape in {"box", "rectangle"}:
             shape = "rect"
         if shape not in _ANNOTATE_LEGACY:
             raise ActionError(f"use the dedicated {shape} compact command for extended shapes")

@@ -25,7 +25,7 @@ from adapter_metadata import save_adapter  # noqa: E402
 from omni_common import build_messages  # noqa: E402
 from omni_lora import lora_targets, trainable_by_branch  # noqa: E402
 from openskydive.omni_images import configure_image_pixels, omit_audio_tower  # noqa: E402
-from openskydive.compact import parse_compact_commands  # noqa: E402
+from openskydive.compact_v2 import parse_compact_commands_v2  # noqa: E402
 
 
 def log(msg):
@@ -63,7 +63,7 @@ def point_box_distance(pt, box):
 def verify_reward(raw, rec, width, height):
     """Binary success (1.0) with dense localization shaping for near misses."""
     try:
-        actions = parse_compact_commands(raw, width, height)
+        actions = parse_compact_commands_v2(raw, width, height)
     except Exception:
         return 0.0
     if not actions:

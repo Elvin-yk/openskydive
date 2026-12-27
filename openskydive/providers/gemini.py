@@ -11,10 +11,10 @@ import aiohttp
 
 from .base import (
     THINKING_TOKEN_LIMIT, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text, build_system_prompt,
-    prepare_screen_jpeg,
+    DIRECT_FRAME_MAX_WIDTH, prepare_screen_jpeg,
 )
 from .desktop_stream import VisibleText, load_desktop_json, read_desktop_json
-from .openai_compat import _decode_inclusive
+from .openai_compat import _decode_json_object
 from .sse import iter_sse_data, raise_for_status
 
 
@@ -101,23 +101,23 @@ class GeminiProvider(Provider):
             await session.close()
 
     def _payload(self, ctx: PlanContext) -> dict:
-        image_b64 = base64.b64encode(prepare_screen_jpeg(ctx.screen)).decode("ascii")
+        ctx.prepare_pixel_frame()
+        image_b64 = base64.b64encode(prepare_screen_jpeg(ctx.screen, max_width=DIRECT_FRAME_MAX_WIDTH)).decode("ascii")
         parts: list[dict] = []
         if ctx.prev_screen is not None:
-            prev_b64 = base64.b64encode(prepare_screen_jpeg(ctx.prev_screen)).decode("ascii")
+            prev_b64 = base64.b64encode(prepare_screen_jpeg(ctx.prev_screen, max_width=DIRECT_FRAME_MAX_WIDTH)).decode("ascii")
             parts.append({"inlineData": {"mimeType": "image/jpeg", "data": prev_b64}})
         parts.append({"inlineData": {"mimeType": "image/jpeg", "data": image_b64}})
-        parts.append({"text": build_history_text(ctx, normalized=True)})
+        parts.append({"text": build_history_text(ctx)})
         return {
-            # Gemini locates things on a 0 to 1000 scale whatever the size of the picture.
-            "systemInstruction": {"parts": [{"text": build_system_prompt(ctx, normalized=True)}]},
+            "systemInstruction": {"parts": [{"text": build_system_prompt(ctx, single_action=True)}]},
             "contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"maxOutputTokens": THINKING_TOKEN_LIMIT, "responseMimeType": "application/json"},
         }
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
         # Coordinates need converting, so wait for the whole proposal.
-        yield _decode_inclusive("".join([chunk async for chunk in self._stream_text(ctx)]), ctx)
+        yield _decode_json_object("".join([chunk async for chunk in self._stream_text(ctx)]), ctx)
 
     async def _stream_text(self, ctx: PlanContext) -> AsyncIterator[str]:
         self.last_usage = Usage()

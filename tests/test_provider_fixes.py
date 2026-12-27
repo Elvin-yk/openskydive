@@ -267,15 +267,15 @@ def test_pixel_json_response_checks_the_whole_inner_reply_before_yielding(factor
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("json_format", ["pixel", "normalized", "norm1000", "compact"])
+@pytest.mark.parametrize("json_format", ["pixel", "json_object", "json_schema", "compact"])
 @pytest.mark.parametrize("fault", [
     "error_empty", "empty_choices_no_usage", "message_in_stream", "reasoning_part", "wrong_role", "private_finish_reason",
 ])
 def test_openai_stream_rejects_ambiguous_or_hidden_events(json_format, fault):
     text = {
         "pixel": '{"action":{"type":"done","text":"ok"}}',
-        "normalized": '{"action":{"type":"done","text":"ok"}}',
-        "norm1000": '{"action":{"type":"done","text":"ok"}}',
+        "json_object": '{"action":{"type":"done","text":"ok"}}',
+        "json_schema": '{"action":{"type":"done","text":"ok"}}',
         "compact": "done ok",
     }[json_format]
     bad_event = {
@@ -417,7 +417,7 @@ def test_gemini_json_array_response_and_error_shape_and_url_quoting():
             [
                 {"candidates": [{"content": {"parts": [{"text": '{"action": {"type": "click", '}]}}]},
                 {
-                    "candidates": [{"content": {"parts": [{"text": '"x": 500, "y": 250}}'}]}, "finishReason": "STOP"}],
+                    "candidates": [{"content": {"parts": [{"text": '"x": 32, "y": 12}}'}]}, "finishReason": "STOP"}],
                     "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 2, "totalTokenCount": 5},
                 },
             ]

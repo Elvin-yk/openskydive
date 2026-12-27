@@ -787,10 +787,24 @@ def test_fail_closed_on_model_prefill_error():
     asyncio.run(run())
 
 
+def test_continuous_ink_uses_the_full_normalized_grid_even_on_a_small_frame():
+    async def run():
+        async with deployment() as (url, probe, _), session(url, False) as client:
+            stroke = {"type": "ink", "tool": "pen", "points": [[0, 0], [500, 500], [1000, 1000]]}
+            probe.reply = {"action": stroke}
+            await client.set_goal("Draw a stroke on the overlay")
+            seq, _ = await frame(client)
+            await client.request_turn(obs_seq=seq, step=1, include_prev=False)
+            events = await drain(client)
+            assert [e["action"] for e in events if e["type"] == "action"] == [stroke]
+
+    asyncio.run(run())
+
+
 def test_multiple_proposals_need_a_fresh_frame():
     async def run():
         async with deployment() as (url, probe, _), session(url, False) as client:
-            probe.reply = {"actions": [{"type": "click", "x": 34, "y": 42}, {"type": "key", "key": "enter"}]}
+            probe.reply = {"actions": [{"type": "click", "x": 34, "y": 42}, {"type": "key", "keys": "enter"}]}
             await client.set_goal("click")
             seq, _ = await frame(client)
             await client.request_turn(obs_seq=seq, step=1, include_prev=False)
@@ -1256,10 +1270,6 @@ class _LiveContentionRuntime(_LocalOmniRuntime):
         return json.dumps(self.replies[(jpeg, pcm)]), 10, 5, 0
 
 
-def _norm(x, y):
-    return round(x * 1000 / 319), round(y * 1000 / 191)
-
-
 def _pcm(lo, hi, samples=8000):
     return bytes((lo, hi)) * samples
 
@@ -1285,7 +1295,8 @@ async def _bind_spoken_frame(client, pcm, color, *, capture_ms, utterance, wait_
 
 def _assert_click(events, point, *, revision):
     actions = [e["action"] for e in events if e["type"] == "action"]
-    assert len(actions) == 1 and (actions[0]["x"], actions[0]["y"]) == _norm(*point)
+    # Continuous replies are already in the wire grid, even on a 320x192 frame.
+    assert len(actions) == 1 and (actions[0]["x"], actions[0]["y"]) == point
     assert all(e["revision"] == revision for e in events if "revision" in e)
 
 

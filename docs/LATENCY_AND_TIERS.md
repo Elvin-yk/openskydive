@@ -9,7 +9,7 @@ model:
 | Tier | Role | Where it runs | Latency budget | Model / mechanism |
 | --- | --- | --- | --- | --- |
 | **L1** | Fast reflex + streaming gate | Always on in the frame loop / engine | **< 50 ms** | Tile-diff + keyframes + UI-ready state (`streaming.py`), optional 0.5–1B watcher (NightWatch-0.8B-style) returning `wait` / `continue` / `cancel`; no autoregressive action decoding |
-| **L2** | Light-thinking local action policy | Local GPU / local gateway (OpenAI-compatible) | **≤ 500 ms** end-to-end target | Omni-VLA (Qwen2.5-Omni-3B LoRA or 7B QLoRA) emitting the compact command DSL (`compact.py`), optional hybrid SWA / sparse attention, short action chunks |
+| **L2** | Light-thinking local action policy | Local GPU / local gateway (OpenAI-compatible) | **≤ 500 ms** end-to-end target | Omni-VLA (Qwen2.5-Omni-3B LoRA or 7B QLoRA) emitting the compact command DSL (`compact_v2.py`), optional hybrid SWA / sparse attention, short action chunks |
 | **L3** | External large-model computer use | OpenAI-compatible / Anthropic / Gemini endpoint | seconds (escalation only) | Frontier model with full reasoning; used for complex, long-horizon, low-confidence or safety-sensitive tasks |
 
 The L1 monitor was measured at **~4 ms/frame** diff cost on a 1280×800 virtual
@@ -89,7 +89,7 @@ at teardown. Requests for the text safety monitor use separate connections.
 
 ## 2. Making L2 fit in ≤ 500 ms
 
-### 2.1 Compact command DSL (`openskydive/compact.py`)
+### 2.1 Compact command DSL (`openskydive/compact_v2.py`)
 
 JSON + thought + label is 30–50 output tokens per click. Decode latency on a
 local GPU is proportional to output tokens, so L2 uses a compact newline DSL:

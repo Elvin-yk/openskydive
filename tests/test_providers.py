@@ -161,7 +161,7 @@ def test_gemini_streaming():
         await resp.prepare(request)
         events = [
             {"candidates": [{"content": {"parts": [{"text": '{"action": {"type": "click", '}]}}]},
-            {"candidates": [{"content": {"parts": [{"text": '"x": 500, "y": 250}}'}]}, "finishReason": "STOP"}],
+            {"candidates": [{"content": {"parts": [{"text": '"x": 32, "y": 12}}'}]}, "finishReason": "STOP"}],
              "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 4, "totalTokenCount": 13}},
         ]
         for ev in events:

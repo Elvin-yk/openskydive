@@ -19,9 +19,9 @@ from openskydive.agent import AgentEngine
 from openskydive.backends.base import ActionResult
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
-from openskydive.protocol import validate_norm1000_action
+from openskydive.protocol import validate_v3_action
 from openskydive.providers import openai_compat
-from openskydive.providers.base import NormalizedEnvelopeError, PlanContext, Provider, ProviderError
+from openskydive.providers.base import ActionEnvelopeError, PlanContext, Provider, ProviderError
 from openskydive.providers.desktop_stream import MAX_ARGUMENT_CHARS, DesktopCall
 from openskydive.providers.openai_compat import OpenAICompatProvider, probe_openai_compat
 from openskydive.server import create_app
@@ -250,7 +250,7 @@ def test_native_tool_malformed_later_event_never_releases_prefix():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("json_format", ["normalized", "norm1000"])
+@pytest.mark.parametrize("json_format", ["json_object", "json_schema"])
 @pytest.mark.parametrize("suffix", [
     b"",
     b'data: {"choices":\n\ndata: [DONE]\n\n',
@@ -278,8 +278,8 @@ def test_normalized_response_rejects_a_valid_action_in_an_incomplete_stream(json
     asyncio.run(scenario())
 
 
-def test_openai_tool_calling_multiturn_norm1000_and_image_pruning(tmp_path):
-    """Verify native desktop tool calling, [0,1000]->4K scaling, multi-turn history, and old-image pruning."""
+def test_openai_tool_calling_multiturn_pixels_and_image_pruning(tmp_path):
+    """Verify native desktop tool calling, 1080p to 4K scaling, multi-turn history, and old-image pruning."""
 
     async def scenario():
         recorded: list[dict[str, Any]] = []
@@ -296,7 +296,7 @@ def test_openai_tool_calling_multiturn_norm1000_and_image_pruning(tmp_path):
                         "thought": "Legacy optional field.",
                         "message": "Checking center",
                         "steps": [
-                            {"type": "click", "x": 500, "y": 500, "label": "Center"},
+                            {"type": "click", "x": 960, "y": 540, "label": "Center"},
                         ],
                     }
                 )
@@ -373,7 +373,7 @@ def test_openai_tool_calling_multiturn_norm1000_and_image_pruning(tmp_path):
             )
             raw1 = "".join([c async for c in provider.stream_raw(ctx1)])
             image_url = recorded[0]["messages"][-1]["content"][-1]["image_url"]["url"]
-            assert Image.open(BytesIO(base64.b64decode(image_url.split(",")[1]))).size == (1440, 810)
+            assert Image.open(BytesIO(base64.b64decode(image_url.split(",")[1]))).size == (1920, 1080)
             assert ctx1.response_frame_size == ctx1.screen_size
             plan, = parse_plans(raw1, *ctx1.response_frame_size)
             assert plan.action.type == "click"
@@ -459,7 +459,7 @@ def test_openai_tool_calling_400_falls_back_to_json_prompt():
 
 
 def test_open_app_canonical_validation_and_virtual_execution(tmp_path):
-    norm = validate_norm1000_action({"type": "open_app", "text": "sublime text"})
+    norm = validate_v3_action({"type": "open_app", "text": "sublime text"})
     assert norm == {"type": "open_app", "text": "sublime text"}
 
     async def scenario():
@@ -521,7 +521,7 @@ def test_official_flash_uses_only_one_valid_call_and_discards_narration(monkeypa
     async def run():
         requests = []
         prose = "我会检查当前按钮。"
-        action = {"type": "click", "x": 500, "y": 1000, "label": "Save"}
+        action = {"type": "click", "x": 200, "y": 319, "label": "Save"}
         args = json.dumps({"steps": [action]})
 
         async def handle(request):
@@ -573,7 +573,7 @@ def test_official_flash_uses_only_one_valid_call_and_discards_narration(monkeypa
 ])
 def test_narrated_tool_never_relaxes_call_or_destination_validation(monkeypatch, case):
     async def run():
-        action = {"type": "click", "x": 1001 if case == "bad_coord" else 200, "y": 1}
+        action = {"type": "click", "x": 64 if case == "bad_coord" else 20, "y": 1}
         args = json.dumps({"steps": [action] * (2 if case == "batch" else 1)})
         call = _delta(args[:-1] if case == "malformed" else args, id="call_a")
         content = {"structured": 'Other {"action":{"type":"done","text":"ok"}}',
@@ -601,7 +601,7 @@ def test_narrated_tool_never_relaxes_call_or_destination_validation(monkeypatch,
                 with pytest.raises(ProviderError) as error:
                     async for _ in p.stream_raw(ctx):
                         pytest.fail("Released an invalid call")
-                assert isinstance(error.value, NormalizedEnvelopeError) == (
+                assert isinstance(error.value, ActionEnvelopeError) == (
                     case in {"structured", "finish_stop", "large", "code_fence"})
                 assert not p._last_tool_call_id and all(m["role"] == "system" for m in p._conv_messages)
             finally:

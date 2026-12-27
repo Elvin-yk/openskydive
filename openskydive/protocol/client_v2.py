@@ -27,8 +27,7 @@ from ..action_codec_v2 import (
 )
 from ..actions import TYPE_ALIASES, ActionError
 from ..compact_v2 import parse_compact_plans_v2
-from .actions_v2 import canonicalize_key_chord
-from .actions_v3 import CANONICAL_ACTION_SET, CANONICAL_ACTION_TYPES, validate_v3_action
+from .actions_v3 import ACTION_FIELDS, CANONICAL_ACTION_SET, CANONICAL_ACTION_TYPES, canonicalize_key_chord, validate_v3_action
 from .errors import (
     AMBIGUOUS_COORD_SPACE,
     COORDINATE_OUT_OF_RANGE,
@@ -90,25 +89,6 @@ _LEGACY_ANNOTATE_SHAPE_ALIASES = {
 }
 _LEGACY_TOOL_ALIASES = {
     "pen1": "pen",
-}
-
-_XY_ACTIONS = {
-    "click",
-    "double_click",
-    "right_click",
-    "middle_click",
-    "move",
-    "drag",
-    "mouse_down",
-    "scroll",
-    "annotate",
-    "ink",
-    "ink_move",
-    "ink_down",
-    "ink_up",
-    "hold",
-    "review",
-    "confirm",
 }
 
 _COMPACT_COMMAND_ALIASES = {
@@ -847,12 +827,12 @@ def canonicalize_action_v2(
             extent = width if axis == "x" else height
         return _convert_delta_coord(value, field_name, coord_space, extent, do_clamp)
 
-    if resolved_type in _XY_ACTIONS:
+    if "x" in ACTION_FIELDS[resolved_type]:
         for field_name, axis in (("x", "x"), ("y", "y")):
             if field_name in action and action[field_name] is not None:
                 action[field_name] = conv_abs(action[field_name], field_name, axis)
 
-    if resolved_type in {"drag", "annotate"}:
+    if "to_x" in ACTION_FIELDS[resolved_type]:
         for field_name, axis in (("to_x", "x"), ("to_y", "y")):
             if field_name in action and action[field_name] is not None:
                 action[field_name] = conv_abs(action[field_name], field_name, axis)
@@ -863,17 +843,14 @@ def canonicalize_action_v2(
         if "dy" in action and action["dy"] is not None:
             action["dy"] = conv_delta(action["dy"], "dy", "y")
 
-    if resolved_type == "drag" and "path" in action and action["path"] is not None:
-        action["path"] = _convert_points_field(action["path"], "path", coord_space, pixel_frame, do_clamp)
+    if resolved_type == "annotate" and action.get("radius") is not None:
+        action["radius"] = conv_radius(action["radius"], "radius")
 
-    if resolved_type == "annotate":
-        if "radius" in action and action["radius"] is not None:
-            action["radius"] = conv_radius(action["radius"], "radius")
-        if "points" in action and action["points"] is not None:
-            action["points"] = _convert_points_field(action["points"], "points", coord_space, pixel_frame, do_clamp)
-
-    if resolved_type in {"ink", "append"} and "points" in action and action["points"] is not None:
-        action["points"] = _convert_points_field(action["points"], "points", coord_space, pixel_frame, do_clamp)
+    for field_name in ("path", "points"):
+        if field_name in ACTION_FIELDS[resolved_type] and action.get(field_name) is not None:
+            action[field_name] = _convert_points_field(
+                action[field_name], field_name, coord_space, pixel_frame, do_clamp,
+            )
 
     return validate_v3_action(action)
 
@@ -1680,43 +1657,17 @@ def extract_json_object(text: str) -> str | None:
     return _first_balanced(cleaned)
 
 
-def sanitize_model_action(raw: dict[str, Any], *, clamp_boundary: bool = True) -> dict[str, Any]:
-    """Tolerant adapter-boundary cleanup before strict wire ``validate_v3_action``.
-
-    When ``clamp_boundary`` is True (used for raw model decoders such as
-    TLive-Omni), integer coordinates within ``[-5, 0)`` or ``(1000, 1005]`` are
-    clamped to ``0`` / ``1000``. Normalized gateway adapters pass
-    ``clamp_boundary=False`` so out-of-range values fail closed.
-    """
+def sanitize_model_action(raw: dict[str, Any]) -> dict[str, Any]:
+    """Remove model commentary without adjusting normalized coordinates."""
     if not isinstance(raw, dict):
         raise ProtocolError(INVALID_ACTION, "Model action must be a JSON object")
-    out: dict[str, Any] = {}
-    for key, val in raw.items():
-        if val is None or key in _BENIGN_EXTRA_MODEL_FIELDS:
-            continue
-        if key in _NORM_COORD_FIELDS and isinstance(val, (int, float)) and not isinstance(val, bool):
-            if not math.isfinite(val):
-                raise ProtocolError(INVALID_ACTION, f"Coordinate {key!r} must be finite")
-            if clamp_boundary:
-                ival = int(round(val))
-                if -5 <= ival < 0:
-                    ival = 0
-                elif 1000 < ival <= 1005:
-                    ival = 1000
-                elif ival < -5 or ival > 1005:
-                    raise ProtocolError(COORDINATE_OUT_OF_RANGE, f"Coordinate {key!r}={val!r} outside [-5, 1005]")
-            else:
-                if not float(val).is_integer():
-                    raise ProtocolError(INVALID_ACTION, f"Coordinate {key!r}={val!r} must be an integer")
-                ival = int(val)
-                if ival < 0 or ival > 1000:
-                    raise ProtocolError(COORDINATE_OUT_OF_RANGE, f"Coordinate {key!r}={val!r} outside [0, 1000]")
-            out[key] = ival
-            continue
-        if isinstance(val, float) and math.isfinite(val) and val.is_integer():
-            out[key] = int(val)
-            continue
-        out[key] = val
+    out = {key: val for key, val in raw.items() if val is not None and key not in _BENIGN_EXTRA_MODEL_FIELDS}
+    for key in _NORM_COORD_FIELDS.intersection(out):
+        value = out[key]
+        if not _is_int(value):
+            raise ProtocolError(INVALID_ACTION, f"Coordinate {key!r} must be an integer")
+        if not 0 <= value <= 1000:
+            raise ProtocolError(COORDINATE_OUT_OF_RANGE, f"Coordinate {key!r}={value!r} outside [0, 1000]")
     return canonicalize_model_action_keys(out)
 
 

@@ -61,7 +61,7 @@ def test_import_public_dataset_self_test(capsys):
     assert "self-test OK" in capsys.readouterr().out
 
 
-def test_public_normalized_points_use_the_same_grid_as_actions_v2():
+def test_public_normalized_points_use_the_same_grid_as_actions_v3():
     normalize = import_public_dataset.normalize_public_action
     drag = {"type": "drag", "x": 0, "y": 1000, "to_x": 1000, "to_y": 0, "path": [[0, 1000], [750, 999], [1000, 0]]}
     action = normalize(drag, 1280, 800, coord_range="0-1000")

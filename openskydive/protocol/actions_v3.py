@@ -18,25 +18,17 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from ..actions import Action
-from .actions_v2 import (
-    MAX_ANNOTATE_TTL_MS,
-    MAX_LABEL_LEN,
-    MAX_TYPE_TEXT_LEN,
-    MIN_ANNOTATE_TTL_MS,
-    NORM_MAX,
-    NORM_MIN,
-    pixel_to_norm1000 as _v2_pixel_to_norm1000,
-    canonicalize_key_chord,
-    norm1000_to_pixel,
-    validate_canonical_key_chord,
-)
 from .errors import INVALID_ACTION, UNSUPPORTED_ACTION, ProtocolError
+
+if TYPE_CHECKING:
+    from ..actions import Action
 
 ACTIONS_SCHEMA_VERSION = "openskydive.actions.v3"
 COORDINATE_SPACE = "norm1000"
+NORM_MIN = 0
+NORM_MAX = 1000
 
 CANONICAL_ACTION_TYPES = (
     "open_app",
@@ -87,8 +79,7 @@ TERMINAL_ACTION_TYPES = {"done", "ask", "stop", "hangup"}
 def canonical_action_subset(actions: Any) -> tuple[str, ...]:
     """Return the canonical action types present in ``actions`` in canonical order.
 
-    Unknown names are dropped rather than advertised.  ``None`` means the full
-    canonical v3 set for backwards-compatible default capability builders.
+    Unknown names are omitted. ``None`` selects the full canonical v3 set.
     """
     if actions is None:
         return CANONICAL_ACTION_TYPES
@@ -99,6 +90,8 @@ def canonical_action_subset(actions: Any) -> tuple[str, ...]:
     except TypeError:
         return ()
     return tuple(name for name in CANONICAL_ACTION_TYPES if name in wanted)
+
+
 SAFE_NON_MUTATING_ACTIONS = {
     "move",
     "wait",
@@ -119,7 +112,157 @@ SAFE_NON_MUTATING_ACTIONS = {
     "noop",
 }
 
-# Field/range constants shared with the v1 protocol where possible.
+MODIFIER_ORDER = ("ctrl", "alt", "shift", "meta")
+MODIFIER_SET = set(MODIFIER_ORDER)
+
+MODIFIER_ALIASES: dict[str, str] = {
+    "ctrl": "ctrl",
+    "control": "ctrl",
+    "ctl": "ctrl",
+    "alt": "alt",
+    "option": "alt",
+    "opt": "alt",
+    "shift": "shift",
+    "meta": "meta",
+    "cmd": "meta",
+    "command": "meta",
+    "win": "meta",
+    "windows": "meta",
+    "super": "meta",
+    "gui": "meta",
+}
+
+KEY_ALIASES: dict[str, str] = {
+    "return": "enter",
+    "ret": "enter",
+    "cr": "enter",
+    "escape": "esc",
+    "bksp": "backspace",
+    "bs": "backspace",
+    "del": "delete",
+    "ins": "insert",
+    "pgup": "pageup",
+    "page_up": "pageup",
+    "pgdn": "pagedown",
+    "page_down": "pagedown",
+    "spacebar": "space",
+    " ": "space",
+    "arrowup": "up",
+    "arrowdown": "down",
+    "arrowleft": "left",
+    "arrowright": "right",
+    "arrow_up": "up",
+    "arrow_down": "down",
+    "arrow_left": "left",
+    "arrow_right": "right",
+    "prtsc": "printscreen",
+    "print_screen": "printscreen",
+    "caps_lock": "capslock",
+    "caps": "capslock",
+}
+
+MAX_LABEL_LEN = 200
+MAX_TYPE_TEXT_LEN = 16384
+MIN_ANNOTATE_TTL_MS = 500
+MAX_ANNOTATE_TTL_MS = 60000
+
+
+def pixel_to_norm1000(px: int | float, extent: int) -> int:
+    """Encode a finite point in the source frame, preserving both endpoints."""
+    if type(px) not in (int, float) or not 0 <= px <= extent - 1:
+        raise ProtocolError(INVALID_ACTION, f"Pixel coordinate {px!r} outside [0, {extent - 1}]")
+    return round(px * NORM_MAX / (extent - 1)) if extent > 1 else 0
+
+
+def norm1000_to_pixel(coord: int, extent: int) -> int:
+    """Convert a validated ``0..1000`` norm1000 integer into target screen pixels."""
+    _require_norm(coord, "coord")
+    if extent < 1:
+        raise ProtocolError(INVALID_ACTION, "Target extent must be positive")
+    return round(coord * (extent - 1) / NORM_MAX)
+
+
+def canonicalize_key_chord(raw: str) -> str:
+    """Normalize arbitrary key chords into canonical openskydive.actions.v3 syntax.
+
+    Used by gateway adapters when normalizing model output. Modifiers are
+    deduplicated and ordered ``ctrl+alt+shift+meta`` followed by one main key.
+    """
+    if not isinstance(raw, str) or not raw:
+        raise ProtocolError(INVALID_ACTION, "key action requires a non-empty 'keys' string")
+    if raw == " ":
+        return "space"
+    stripped = raw.strip()
+    if not stripped:
+        raise ProtocolError(INVALID_ACTION, "key action requires a non-empty 'keys' string")
+    if stripped == "+":
+        return "+"
+    trailing_plus = stripped.endswith("++")
+    if trailing_plus:
+        body = stripped[:-2]
+        parts = [p.strip().lower() for p in body.split("+") if p.strip()] + ["+"]
+    else:
+        parts = [p.strip().lower() for p in stripped.split("+") if p.strip()]
+    if not parts:
+        raise ProtocolError(INVALID_ACTION, "key action requires a non-empty 'keys' string")
+    mods: set[str] = set()
+    main_keys: list[str] = []
+    for part in parts:
+        if part in MODIFIER_ALIASES:
+            mods.add(MODIFIER_ALIASES[part])
+        else:
+            main_keys.append(KEY_ALIASES.get(part, part))
+    if len(main_keys) > 1:
+        raise ProtocolError(INVALID_ACTION, f"key chord must contain at most one main key, got {raw!r}")
+    ordered_mods = [m for m in MODIFIER_ORDER if m in mods]
+    if not main_keys:
+        # Allow single modifier key press such as "meta" only if explicitly alone.
+        if len(ordered_mods) == 1:
+            return ordered_mods[0]
+        raise ProtocolError(INVALID_ACTION, f"key chord must include a main key, got {raw!r}")
+    return "+".join(ordered_mods + main_keys)
+
+
+def validate_canonical_key_chord(keys: Any) -> str:
+    """Strictly verify canonical key syntax on the wire (no aliases, whitespace, or unsorted mods)."""
+    if (
+        not isinstance(keys, str)
+        or not keys
+        or keys != keys.strip()
+        or keys != keys.lower()
+        or any(ch.isspace() or ord(ch) < 32 for ch in keys)
+    ):
+        raise ProtocolError(INVALID_ACTION, f"key.keys must be a lowercase canonical chord without whitespace, got {keys!r}")
+    parts = keys.split("+")
+    if any(not p for p in parts):
+        raise ProtocolError(INVALID_ACTION, f"Invalid empty key segment in {keys!r}")
+    if len(parts) == 1:
+        part = parts[0]
+        if part in MODIFIER_ALIASES and part not in MODIFIER_SET:
+            raise ProtocolError(INVALID_ACTION, f"Non-canonical modifier alias '{part}' in wire action")
+        if part in KEY_ALIASES:
+            raise ProtocolError(INVALID_ACTION, f"Non-canonical key alias '{part}' in wire action")
+        return keys
+    mods = parts[:-1]
+    main = parts[-1]
+    seen_order: list[int] = []
+    for m in mods:
+        if m not in MODIFIER_SET:
+            raise ProtocolError(INVALID_ACTION, f"Invalid or non-canonical modifier '{m}' in {keys!r}")
+        idx = MODIFIER_ORDER.index(m)
+        if seen_order and idx <= seen_order[-1]:
+            raise ProtocolError(
+                INVALID_ACTION,
+                f"Modifiers must be unique and ordered {MODIFIER_ORDER}, got {keys!r}",
+            )
+        seen_order.append(idx)
+    if main in MODIFIER_SET or main in MODIFIER_ALIASES:
+        raise ProtocolError(INVALID_ACTION, f"Chord main key cannot be a modifier: {keys!r}")
+    if main in KEY_ALIASES:
+        raise ProtocolError(INVALID_ACTION, f"Non-canonical key alias '{main}' in wire action")
+    return keys
+
+
 MAX_CLICK_COUNT = 3
 MIN_SPEED = 1.0
 MAX_SPEED = 100000.0
@@ -170,8 +313,9 @@ ANNOTATION_SHAPES = (
     "label",
     "platter",
 )
-INK_TOOLS = ("pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "eraser", "selection", "bg", "text1")
-LOW_LEVEL_INK_TOOLS = ("pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "eraser", "selection", "bg")
+PEN_TOOLS = ("pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7")
+LOW_LEVEL_INK_TOOLS = (*PEN_TOOLS, "eraser", "selection", "bg")
+INK_TOOLS = (*LOW_LEVEL_INK_TOOLS, "text1")
 INK_SELECTION_OPS = ("select", "copy", "cut", "paste")
 INK_BG_OPS = ("on", "off", "move", "down", "up", "lift")
 CANVAS_OPS = ("create", "select", "clear", "close")
@@ -179,7 +323,7 @@ CANVAS_OPS = ("create", "select", "clear", "close")
 _COLOR_RE = re.compile(r"^(?:#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?|[A-Za-z][A-Za-z0-9_-]{0,31})$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
-_ALLOWED_FIELDS: dict[str, set[str]] = {
+ACTION_FIELDS: dict[str, set[str]] = {
     "open_app": {"type", "text"},
     "click": {"type", "x", "y", "label", "button", "click_count"},
     "double_click": {"type", "x", "y", "label"},
@@ -313,7 +457,7 @@ def _optional_path(raw: dict[str, Any], field: str, *, min_len: int, max_len: in
 
 
 def _check_allowed(raw: dict[str, Any], atype: str, allowed: set[str] | None = None) -> None:
-    allowed_fields = allowed if allowed is not None else _ALLOWED_FIELDS[atype]
+    allowed_fields = allowed if allowed is not None else ACTION_FIELDS[atype]
     unknown = set(raw) - allowed_fields
     if unknown:
         _fail(f"Unknown field(s) for action '{atype}': {', '.join(sorted(unknown))}")
@@ -544,7 +688,7 @@ def _validate_ink(raw: dict[str, Any]) -> dict[str, Any]:
             if val is not None:
                 out[field] = val
 
-    if tool in {"pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "eraser"}:
+    if tool in PEN_TOOLS or tool == "eraser":
         allowed = {"points", "width", "speed", "id", "canvas_id"}
         if tool != "eraser":
             allowed.add("color")
@@ -1115,14 +1259,8 @@ def norm1000_delta_to_pixel(delta: int | float, extent: int) -> int:
     return int(round(float(delta) * (extent - 1) / float(NORM_MAX)))
 
 
-def _px_to_norm(value: int | float | None, extent: int) -> int | None:
-    if value is None:
-        return None
-    return _v2_pixel_to_norm1000(value, extent)
-
-
 def action_pixel_to_v3(action: Action, width: int, height: int) -> dict[str, Any]:
-    """Convert a legacy pixel-space :class:`Action` into a validated v3 norm1000 dict."""
+    """Convert a pixel-space :class:`Action` into a validated v3 norm1000 dict."""
     data = action.to_dict()
     raw: dict[str, Any] = {"type": data["type"]}
     for key, value in data.items():
@@ -1131,11 +1269,11 @@ def action_pixel_to_v3(action: Action, width: int, height: int) -> dict[str, Any
         if key == "keys" and data["type"] in {"key", "key_down", "key_up"}:
             raw[key] = canonicalize_key_chord(value)
         elif key in {"x", "to_x"}:
-            raw[key] = _px_to_norm(value, width)
+            raw[key] = pixel_to_norm1000(value, width)
         elif key in {"y", "to_y"}:
-            raw[key] = _px_to_norm(value, height)
+            raw[key] = pixel_to_norm1000(value, height)
         elif key == "path" or key == "points":
-            raw[key] = [[_px_to_norm(pt[0], width), _px_to_norm(pt[1], height)] for pt in value]
+            raw[key] = [[pixel_to_norm1000(pt[0], width), pixel_to_norm1000(pt[1], height)] for pt in value]
         elif key == "radius":
             raw[key] = pixel_delta_to_norm1000(value, width)
         elif key in {"dx", "dy"} and data["type"] == "move":
@@ -1148,6 +1286,8 @@ def action_pixel_to_v3(action: Action, width: int, height: int) -> dict[str, Any
 
 def action_v3_to_pixel(raw: dict[str, Any], screen_width: int, screen_height: int) -> Action:
     """Validate a v3 norm1000 action and denormalize it into a pixel-space :class:`Action`."""
+    from ..actions import Action
+
     valid = validate_v3_action(raw)
     kwargs: dict[str, Any] = {}
     for key, value in valid.items():

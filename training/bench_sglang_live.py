@@ -37,7 +37,7 @@ if str(REPO_ROOT) not in sys.path:
 from openskydive.gateway.adapters import SessionConfig, TurnRequest  # noqa: E402
 from openskydive.gateway.sglang_realtime import SGLangRealtimeAdapter  # noqa: E402
 from openskydive.protocol import (  # noqa: E402
-    action_norm1000_to_pixel,
+    action_v3_to_pixel,
     encode_frame_message,
     validate_frame_message,
 )
@@ -213,7 +213,7 @@ async def run_live_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         pred: dict[str, Any] | None = None
         if actions:
             try:
-                pixel_action = action_norm1000_to_pixel(actions[0], sw, sh)
+                pixel_action = action_v3_to_pixel(actions[0], sw, sh)
                 pred = pixel_action.to_dict()
             except Exception as exc:  # noqa: BLE001
                 error_text = error_text or str(exc)

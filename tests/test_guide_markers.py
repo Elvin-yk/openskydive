@@ -15,7 +15,7 @@ from openskydive.client.scope import TaskScope
 from openskydive.providers.mock import MockProvider
 from openskydive.providers.base import PlanContext, ProviderError, ReadOnlyViolation
 from openskydive.providers.openai_compat import (
-    OpenAICompatProvider, _decode_inclusive, _decode_normalized, _tool_actions,
+    OpenAICompatProvider, _decode_json_object, _decode_json_schema, _tool_actions,
 )
 
 from controller_fixture import CLICK, DONE, Script, desktop
@@ -158,7 +158,7 @@ def replay(transport, actions, tools, *, policy="guide", task="Write hello in No
         app.router.add_post("/v1/chat/completions", chat)
         async with TestServer(app) as service:
             model = OpenAICompatProvider(model="m", base_url=str(service.make_url("/v1")), api_key="k",
-                                         tool_calling=tools, json_format="normalized")
+                                         tool_calling=tools, json_format="json_object")
             async with desktop(transport, model, policy=policy, max_steps=8) as (engine, rt):
                 running = asyncio.create_task(engine.run_task(task))
                 if answer:
@@ -197,10 +197,10 @@ def test_a_request_only_to_look_is_not_blamed_on_the_policy():
 
 def test_every_strict_reply_format_recognizes_input_on_a_read_only_turn():
     def turn(**metadata):
-        return PlanContext("Locate", 1, Image.new("RGB", (64, 64)), (64, 64), metadata=metadata)
+        return PlanContext("Locate", 1, Image.new("RGB", (256, 160)), (256, 160), metadata=metadata)
 
     raw = json.dumps({"action": PRESS})
-    for decode in (_decode_normalized, _decode_inclusive, lambda _, ctx: _tool_actions([PRESS], ctx)):
+    for decode in (_decode_json_schema, _decode_json_object, lambda _, ctx: _tool_actions([PRESS], ctx)):
         with pytest.raises(ReadOnlyViolation):
             decode(raw, turn(read_only=True))
         # Another restriction is not a read-only task, so its refusal stays an error.

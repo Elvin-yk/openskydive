@@ -1,17 +1,17 @@
 import pytest
 
-from openskydive.action_codec import (
-    SPECIAL_TOKENS,
+from openskydive.action_codec_v2 import (
+    ACTION_TOKENS_V2,
     bin_x,
     coord_token,
-    decode_action,
-    decode_chunk,
-    encode_action,
-    encode_chunk,
+    decode_action_v2,
+    decode_chunk_v2,
+    encode_action_v2,
+    encode_chunk_v2,
     parse_coord_token,
     parse_confidence_tokens,
     confidence_tokens,
-    special_tokens,
+    special_tokens_v2,
     unbinary,
 )
 from openskydive.actions import Action, ActionError
@@ -35,9 +35,9 @@ def test_coordinate_binning_roundtrip():
     with pytest.raises(ActionError):
         coord_token("x", 1001)
     action = Action(type="drag", x=0, y=799, to_x=1279, to_y=0)
-    tokens = encode_action(action, 1280, 800)
-    assert tokens[1:] == ["<|x_000|>", "<|y_1000|>", "<|x_1000|>", "<|y_000|>"]
-    assert decode_action(tokens, 1280, 800) == action
+    tokens = encode_action_v2(action, 1280, 800)
+    assert tokens[1:5] == ["<|x_000|>", "<|y_1000|>", "<|x_1000|>", "<|y_000|>"]
+    assert decode_action_v2(tokens, 1280, 800) == action
 
 
 @pytest.mark.parametrize(
@@ -62,9 +62,9 @@ def test_coordinate_binning_roundtrip():
     ],
 )
 def test_every_action_roundtrips(action):
-    tokens = encode_action(action, 1280, 800)
-    assert tokens[0] == SPECIAL_TOKENS[action.type]
-    decoded = decode_action(tokens, 1280, 800)
+    tokens = encode_action_v2(action, 1280, 800)
+    assert tokens[0] == ACTION_TOKENS_V2[action.type]
+    decoded = decode_action_v2(tokens, 1280, 800)
     assert decoded.type == action.type
     if action.type in {"click", "double_click", "right_click"}:
         assert abs(decoded.x - action.x) <= 1 and abs(decoded.y - action.y) <= 1
@@ -91,32 +91,32 @@ def test_every_action_roundtrips(action):
 
 def test_chunk_roundtrip():
     actions = [Action(type="click", x=76, y=124, label="Notes"), Action(type="type", text="hi"), Action(type="done", text="ok")]
-    tokens = encode_chunk(actions, 1280, 800)
+    tokens = encode_chunk_v2(actions, 1280, 800)
     assert tokens[0] == "<|chunk_bos|>" and tokens[-1] == "<|chunk_eos|>"
-    decoded = decode_chunk(tokens, 1280, 800)
+    decoded = decode_chunk_v2(tokens, 1280, 800)
     assert [a.type for a in decoded] == ["click", "type", "done"]
     assert decoded[1].text == "hi"
 
 
 def test_codec_validation_errors():
     with pytest.raises(ActionError):
-        encode_action(Action(type="teleport"), 1280, 800)
+        encode_action_v2(Action(type="teleport"), 1280, 800)
     with pytest.raises(ActionError):
-        decode_action([])
+        decode_action_v2([])
     with pytest.raises(ActionError):
-        decode_action(["<|act_click|>", "<|x_001|>"], 1280, 800)
+        decode_action_v2(["<|act_click|>", "<|x_001|>"], 1280, 800)
     with pytest.raises(ActionError):
-        decode_action(["<|act_click|>", "bad", "<|y_001|>", "x"], 1280, 800)
+        decode_action_v2(["<|act_click|>", "bad", "<|y_001|>", "x"], 1280, 800)
     with pytest.raises(ActionError):
-        decode_chunk(["<|act_done|>", "x"], 1280, 800)
-    assert decode_chunk(["<|chunk_bos|>", "<|chunk_eos|>"], 1280, 800) == []
+        decode_chunk_v2(["<|act_done|>", "x"], 1280, 800)
+    assert decode_chunk_v2(["<|chunk_bos|>", "<|chunk_eos|>"], 1280, 800) == []
 
 
 def test_special_token_vocab_unique():
-    toks = special_tokens()
+    toks = special_tokens_v2()
     assert len(toks) == len(set(toks))
     assert sum(parse_coord_token(token) is not None for token in toks) == 2002
-    assert len(toks) == 2025  # 2,002 coordinate + 14 action + 9 structural tokens
+    assert len(toks) == 2052  # 2,002 coordinate + 40 action + 10 structural tokens
     assert "<|act_click|>" in toks and "<|act_open_app|>" in toks
     assert "<|chunk_bos|>" in toks and "<|conf|>" in toks
     assert "<|x_1000|>" in toks and "<|y_1000|>" in toks and "<|x_1001|>" not in toks

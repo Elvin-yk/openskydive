@@ -1166,7 +1166,7 @@ def _convert_pixel_action(raw_action: Any, width: int, height: int) -> dict[str,
     atype = raw_dict.get("type")
     if atype not in CANONICAL_ACTION_TYPES:
         raise DropRow("invalid_action", f"unsupported action type {atype!r}")
-    allowed = set(_actions_v3._ALLOWED_FIELDS.get(str(atype), set())) | {"type"}
+    allowed = set(_actions_v3.ACTION_FIELDS.get(str(atype), set())) | {"type"}
     filtered = {key: value for key, value in raw_dict.items() if key in allowed}
     kwargs: dict[str, Any] = {}
     for key, value in filtered.items():

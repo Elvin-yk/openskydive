@@ -56,7 +56,7 @@ import aiohttp
 from ..actions import Action, ActionError, ParsedPlan, parse_plans
 
 logger = logging.getLogger("openskydive.gateway.sglang")
-from ..compact import SYSTEM_PROMPT_COMPACT, parse_compact_commands
+from ..compact_v2 import SYSTEM_PROMPT_COMPACT, compact_system_prompt, parse_compact_commands_v2
 from ..control_hints import control_context
 from ..json_stream import JsonObjectStream
 from ..protocol import (
@@ -68,7 +68,8 @@ from ..protocol import (
     FramePacket,
     ProtocolError,
 )
-from ..protocol.actions_v2 import CANONICAL_ACTION_TYPES as V1_ACTION_TYPES, NORM_MAX
+from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES, NORM_MAX
+from ..providers.action_schema import V3_GUIDE, action_properties
 from ..providers.sse import iter_sse_data
 from .adapters import (
     AdapterCapabilities,
@@ -79,17 +80,13 @@ from .adapters import (
     TurnRequest,
     model_action_to_wire,
 )
-from .local_omni import LOCAL_OMNI_JSON_SYSTEM_PROMPT
 
 DEFAULT_SGLANG_BASE_URL = "http://127.0.0.1:30000/v1"
 DEFAULT_SGLANG_MODEL = "local-omni"
 VALID_SGLANG_KV_MODES = ("auto", "stateful", "single")
 VALID_SGLANG_COORD_SPACES = ("auto", "norm1000", "pixels")
 _NORM_HINT = "Coordinate space: normalized integers in [0, 1000] on each axis, origin top-left."
-_COMPACT_NORM_PROMPT = SYSTEM_PROMPT_COMPACT.replace(
-    "Coordinates are screen pixels in the screenshot resolution stated in the user message.",
-    _NORM_HINT,
-)
+_COMPACT_NORM_PROMPT = compact_system_prompt(_NORM_HINT)
 
 AUDIO_SAMPLE_RATE = 16000
 AUDIO_CHANNELS = 1
@@ -106,15 +103,19 @@ _STOP_CONDITION_RE = re.compile(
 # Permissive XGrammar regex covering all OpenSkydive Compact DSL commands
 # (single or batched two-line output, optional `think:` header).
 _CMD_PATTERN = (
-    r"((click|double_click|right_click)\s+\d{1,4}\s+\d{1,4}(\s+[^\n]+)?"
-    r"|move\s+\d{1,4}\s+\d{1,4}"
-    r"|drag\s+\d{1,4}\s+\d{1,4}\s+\d{1,4}\s+\d{1,4}"
-    r"|scroll\s+-?\d{1,4}(\s+[^\n]+)?"
+    r"((click|double_click|right_click|middle_click)\s+\d{1,4}\s+\d{1,4}(\s+[^\n]+)?"
+    r"|move\s+[+-]?\d{1,4}\s+[+-]?\d{1,4}(\s+speed=\S+)?"
+    r"|drag\s+\d{1,4}\s+\d{1,4}\s+\d{1,4}\s+\d{1,4}(\s+[^\n]+)?"
+    r"|scroll\s+(px\s+)?-?\d{1,6}(\s+[^\n]+)?"
     r"|type\s+[^\n]+"
     r"|key\s+[^\n]+"
     r"|open_app\s+[^\n]+"
     r"|wait\s+\d{1,5}"
     r"|annotate\s+(circle|arrow|rect|highlight|text)\s+\d{1,4}\s+\d{1,4}(\s+[^\n]+)?"
+    r"|(pen[2-7]?|eraser|ink|polyline|arc|line|box|circle|label|platter|selection|bg|text1)\s+[^\n]+"
+    r"|(ink_move|ink_down|stroke|hold|append|canvas|confirm|task_activate|task_dismiss|task_finish|key_down|wait_until)\s+[^\n]+"
+    r"|(mouse_down|mouse_up|key_up|ink_up|fill|inspect|review)(\s+[^\n]+)?"
+    r"|release|canvas_list|clear|confirm_cancel|stop|hangup"
     r"|ask\s+[^\n]+"
     r"|done(\s+[^\n]+)?"
     r"|noop(\s+[^\n]+)?)"
@@ -323,40 +324,9 @@ def parse_ui_tars_response(text: str, width: int, height: int, *, normalized: bo
 
 _SGLANG_SINGLE_ACTION_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {
-        "type": {
-            "type": "string",
-            "enum": [
-                "open_app",
-                "click",
-                "double_click",
-                "right_click",
-                "move",
-                "drag",
-                "scroll",
-                "type",
-                "key",
-                "wait",
-                "annotate",
-                "ask",
-                "done",
-                "noop",
-            ],
-        },
-        "x": {"type": "integer"},
-        "y": {"type": "integer"},
-        "to_x": {"type": "integer"},
-        "to_y": {"type": "integer"},
-        "amount": {"type": "integer"},
-        "axis": {"type": "string", "enum": ["vertical", "horizontal"]},
-        "fingers": {"type": "integer", "minimum": 1, "maximum": 5},
-        "duration_ms": {"type": "integer"},
-        "text": {"type": "string"},
-        "keys": {"type": "string"},
-        "label": {"type": "string"},
-        "shape": {"type": "string"},
-    },
+    "properties": action_properties(),
     "required": ["type"],
+    "additionalProperties": False,
 }
 
 SGLANG_ACTION_JSON_SCHEMA: dict[str, Any] = {
@@ -672,8 +642,8 @@ class SGLangRealtimeSession(AdapterSession):
                 return UI_TARS_COMPUTER_PROMPT.replace("Coordinates are exact pixels of the screenshot.", _NORM_HINT)
             return UI_TARS_COMPUTER_PROMPT
         if coord_space == "norm1000":
-            return SGLANG_JSON_NORM1000_SYSTEM_PROMPT
-        return SGLANG_JSON_PIXELS_SYSTEM_PROMPT
+            return SGLANG_JSON_NORM1000_SYSTEM_PROMPT + "\n" + V3_GUIDE
+        return SGLANG_JSON_PIXELS_SYSTEM_PROMPT + "\n" + V3_GUIDE
 
     async def _resolve_server_profile(self) -> str:
         """Probe SGLang /get_model_info once to detect native coordinate space & model family."""
@@ -1103,7 +1073,7 @@ class SGLangRealtimeSession(AdapterSession):
         if low.startswith(("#", "//", "```")):
             return None, []
         normalized = self._resolved_coord_space == COORDINATE_SPACE
-        actions = parse_compact_commands(stripped, w, h, strict_coordinates=normalized)
+        actions = parse_compact_commands_v2(stripped, None, None)
         norm_actions = [model_action_to_wire(a, w, h, normalized=normalized) for a in actions]
         return None, norm_actions
 
@@ -1606,15 +1576,13 @@ class SGLangRealtimeAdapter(InferenceAdapter):
         default_max_w = 1280
         if max_w_env.isdigit() and 640 <= int(max_w_env) <= 2560:
             default_max_w = int(max_w_env)
-        if self.format == "json":
-            supported_actions = None  # JSON parses the complete v3 schema.
-        elif self.format == "ui-tars":
+        if self.format == "ui-tars":
             supported_actions = (
                 "click", "double_click", "right_click", "drag", "scroll",
                 "type", "key", "wait", "done", "ask",
             )
         else:
-            supported_actions = V1_ACTION_TYPES
+            supported_actions = CANONICAL_ACTION_TYPES
         self._caps = AdapterCapabilities(
             vision=True,
             streaming_actions=True,

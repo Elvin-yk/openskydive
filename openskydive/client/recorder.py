@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import default_home, write_private_file
-from ..protocol import ACTIONS_V3_SCHEMA_VERSION as ACTIONS_SCHEMA_VERSION, COORDINATE_SPACE
+from ..protocol import ACTIONS_SCHEMA_VERSION, COORDINATE_SPACE
 from .evidence import ActionEvidence
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
