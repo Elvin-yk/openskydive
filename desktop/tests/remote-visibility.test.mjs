@@ -345,6 +345,31 @@ test("Windows desktop shares its own shell by default only with the child daemon
   }
 });
 
+test("remote npm launches share the full Windows shell only with its own daemon", () => {
+  const { scripts } = JSON.parse(readFileSync(join(desktopDir, "package.json"), "utf8"));
+  for (const name of ["start:remote", "start:remote:vision"]) {
+    assert.doesNotMatch(scripts[name], /_ALLOW_CAPTURE=/);
+    assert.equal(scripts[name].includes("OPENSKYDIVE_VISION_ONLY=1"), name.endsWith(":vision"));
+    const env = { npm_lifecycle_event: name };
+    for (const spawned of [true, false]) {
+      const session = desktop(undefined, undefined, { spawned, env });
+      assert.equal(session.windows.settingsWin, null);
+      session.ipcMain.emit("settings:open");
+      session.windows.openWelcomeWindow();
+      const { hudWin, overlayWin, settingsWin, welcomeWin } = session.windows;
+      assert.equal(hudWin.protected, false);
+      assert.equal(overlayWin.protected, !spawned);
+      assert.equal(settingsWin.protected, !spawned);
+      assert.ok(welcomeWin.protected);
+      assert.equal(sharingMenu(session).main.checked, spawned);
+    }
+    const blocked = desktop("0", undefined, { spawned: true, env });
+    blocked.ipcMain.emit("settings:open");
+    const { hudWin, settingsWin, overlayWin } = blocked.windows;
+    assert.ok(hudWin.protected && overlayWin.protected && settingsWin.protected);
+  }
+});
+
 test("an explicit subset or a private local preference overrides the Windows default", () => {
   const privateSession = desktop(undefined, undefined, {
     spawned: true, env: { npm_lifecycle_event: "start" }, localFile: "OPENSKYDIVE_HUD_ALLOW_CAPTURE=0",

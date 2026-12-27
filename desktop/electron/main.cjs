@@ -74,7 +74,9 @@ const EMBEDDED_PROVIDER = RUN_MODE === "demo" ? "mock" : process.env.OPENSKYDIVE
 const AUTO_SPAWN = (process.env.OPENSKYDIVE_AUTO_SPAWN || "1") !== "0";
 const VITE_DEV_URL = app.isPackaged ? "" : process.env.VITE_DEV_SERVER_URL || "";
 
-let shareHud = RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE === "1";
+const remoteLaunch = ["start:remote", "start:remote:vision"].includes(process.env.npm_lifecycle_event);
+const hudFlag = process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE;
+let shareHud = RUN_MODE === "real" && (hudFlag === "1" || (remoteLaunch && hudFlag === undefined));
 let shareOverlay = process.env.OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE === "1";
 let shareSettings = shareHud && process.env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE === "1";
 let shareSetup = process.platform !== "win32" && shareSettings;

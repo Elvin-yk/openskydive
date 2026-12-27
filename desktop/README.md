@@ -15,7 +15,7 @@ Use a Python environment with OpenSkydive installed. Activate that environment, 
 | `start:demo` | Virtual desktop with a built-in script. Checks the UI and action pipeline only. |
 | `start:vision` | Real screen with vision-only input. Choose Guide or Strict before starting a task. |
 | `start` | Real screen with saved settings and shortcut preferences. |
-| `start:remote`, `start:remote:vision` | Real screen with the HUD visible to capture. The latter enables vision-only input. **Screen sharing and model screenshots may expose task text and confirmation prompts.** |
+| `start:remote`, `start:remote:vision` | Real desktop. With the bundled Windows daemon, remote viewers can see the orb, annotations and Settings. Other configurations share the orb by default and may include it in model screenshots. The second script enables vision-only input. **Viewers may see task text, approval prompts and visible configuration fields.** |
 
 ## First launch
 

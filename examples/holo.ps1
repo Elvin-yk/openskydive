@@ -104,6 +104,7 @@ function Start-HoloClient {
     $env:PYTHONUTF8 = "1"
     $scriptName = if ($Remote) {
         Write-Warning "Remote capture can include the orb, transcripts, approvals and annotations in screen shares and recordings."
+        $env:OPENSKYDIVE_HUD_ALLOW_CAPTURE = "1"
         $env:OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE = "1"
         if ($ShareSettings) {
             Write-Warning "Settings are visible to remote viewers and screen capture for this launch."
