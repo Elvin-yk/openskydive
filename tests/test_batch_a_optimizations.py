@@ -179,7 +179,7 @@ def test_click_win_waits_hover_delay_before_mouse_down():
     events: list[str] = []
     rt._cursor_pos_win = lambda: (50, 60)
     rt._move_to_win = lambda *a, **kw: events.append("move")
-    rt._hud_hwnd_at_point_win = lambda x, y: None
+    rt.input_obscured = lambda action: False
     rt._win_button_down = lambda *a, **kw: events.append("down")
     rt._win_button_up = lambda *a, **kw: events.append("up")
     with patch("openskydive.backends.real._input_delay", side_effect=lambda s, *a: events.append(f"delay:{s}")):

@@ -1208,7 +1208,11 @@ def test_hud_dodge_replans_when_orb_clears_and_refuses_if_still_obscured():
                 settings=Settings(provider="mock", local_fast_commands=False, grounding_anchor=False, monitor="off"),
             )
             rt.mode = "real"
-            rt.shared_hud_bounds = lambda: (900, 500, 980, 580)
+            def hud_bounds(*, for_input):
+                assert for_input
+                return (900, 500, 980, 580)
+
+            rt.hud_bounds = hud_bounds
             checks = {"n": 0}
 
             def obscured(action, frame=None):

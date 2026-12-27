@@ -1647,7 +1647,7 @@ class AgentEngine:
             if session.drawing_overlay is None and not resume and not session.scope.multi_location:
                 # Give a new free sketch a clear center before planning the layout.
                 # The capture still masks all visible controls if the orb cannot move.
-                await self._move_shared_hud(session, session.step + 1, size[0] // 2, size[1] // 2)
+                await self._move_hud(session, session.step + 1, size[0] // 2, size[1] // 2)
                 if self._cancel.is_set() or revision != session.revision or self._suspend_capture():
                     return None
             overlay = self._drawing_overlay(session)
@@ -2797,7 +2797,7 @@ class AgentEngine:
             return False
         return self._repeat_streak(session, action) >= 4
 
-    async def _move_shared_hud(
+    async def _move_hud(
         self, session: SessionInfo, step: int, x: int, y: int, *, action: Action | None = None,
     ) -> bool:
         """Ask the shell to move its own orb at most once for this observation."""
@@ -2805,7 +2805,7 @@ class AgentEngine:
             return False
 
         def covered() -> bool:
-            bounds = self.runtime.shared_hud_bounds()
+            bounds = self.runtime.hud_bounds(for_input=action is not None and mark_anchor(action) is None)
             return bool(bounds and bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3])
 
         key = (step, session.revision)
@@ -2833,7 +2833,7 @@ class AgentEngine:
         x, y = mark_anchor(action) or (action.x, action.y)
         if turn is None or x is None or y is None:
             return False
-        if not await self._move_shared_hud(session, turn.context.step, x, y, action=action):
+        if not await self._move_hud(session, turn.context.step, x, y, action=action):
             return False
         session.step = max(0, session.step - 1)
         await self._report_gateway_result(

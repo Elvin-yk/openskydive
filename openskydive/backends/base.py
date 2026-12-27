@@ -157,8 +157,8 @@ class Runtime(ABC):
         """Local key names and button state owned by this runtime. Never query user input."""
         return (), False
 
-    def shared_hud_bounds(self) -> tuple[int, int, int, int] | None:
-        """Return the movable client's visible bounds in desktop pixels, when available."""
+    def hud_bounds(self, *, for_input: bool = False) -> tuple[int, int, int, int] | None:
+        """Include capture-protected orbs only when checking a physical input target."""
         return None
 
     def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:

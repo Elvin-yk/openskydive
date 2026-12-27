@@ -162,7 +162,8 @@ def test_first_sketch_frame_clears_a_centered_orb_without_moving_other_windows(c
                 return _ShellWindows(controls=(center,))
             return _ShellWindows(hud=self.orb)
 
-        def shared_hud_bounds(self):
+        def hud_bounds(self, *, for_input=False):
+            assert not for_input
             return self._shell_windows().hud
 
         async def capture(self):
@@ -239,7 +240,8 @@ def test_covered_marks_reobserve_without_drawing_over_a_client_control(movable):
             return _ShellWindows(hud=self.blocked if movable else None,
                                  controls=() if movable else (self.blocked,))
 
-        def shared_hud_bounds(self):
+        def hud_bounds(self, *, for_input=False):
+            assert not for_input
             return self._shell_windows().hud
 
         async def capture(self):
