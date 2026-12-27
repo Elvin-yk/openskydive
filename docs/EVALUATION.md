@@ -30,6 +30,12 @@ on both displays. Verify that no underlying control received input.
 Repeat with the tray sharing option off. Test Direct, Step and continuous
 sessions separately. Record unsupported remote tools and untested routes.
 
+For a reproducible E0 check, run `python -m pytest tests/test_overlay_projection.py`.
+The two-wheel fixture compares each projected frame and encoded JPEG with a
+full redraw for five simulated paint states, two resolutions, two input
+formats and both brush styles. It exercises image delivery only. No model
+or remote desktop is involved.
+
 The local session events at `/api/sessions/{session_id}` provide timing
 without recording frames. Group by revision and `obs_seq` within one session.
 These fields apply to drawing tasks. A single-target hint can follow a

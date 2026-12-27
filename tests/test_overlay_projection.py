@@ -3,10 +3,14 @@
 from unittest.mock import Mock
 
 import pytest
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
 
-from openskydive.actions import Action
+from openskydive.actions import Action, rescale_action_to_screen
 from openskydive.backends.overlay_engine import OverlayEngine
+from openskydive.compact_v2 import encode_action_compact_v2, parse_compact_commands_v2
+from openskydive.protocol.actions_v3 import action_pixel_to_v3, action_v3_to_pixel
+from openskydive.protocol.vision_v1 import encode_frame_message
+from openskydive.providers.base import prepare_screen_jpeg
 
 
 SIZE = (640, 360)
@@ -58,6 +62,55 @@ def test_shared_incremental_projection_preserves_full_redraw_and_only_repaints_n
     ).getbbox() is None
     overlay.finish_drawing(4000)
     assert overlay._drawing_patch is None
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (3840, 2160)])
+@pytest.mark.parametrize("source", ["pixels", "norm1000"])
+@pytest.mark.parametrize("style", ["classic", "glass_brush"])
+def test_shared_wheels_reach_both_encoders_once_even_during_partial_paint(size, source, style):
+    """A screen grab may contain either wheel, parts of both, both or neither."""
+    model_size = (1920, 1080)
+    wheels = [
+        Action(type="annotate", shape="circle", x=x, y=650, radius=195, width=9,
+               stroke="#184aaa", fill="#88ccff55") for x in (560, 1360)
+    ]
+    if source == "pixels":
+        native = [rescale_action_to_screen(mark, model_size, size) for mark in wheels]
+
+        def encode(image):
+            return prepare_screen_jpeg(image, max_width=1920, subsampling=0)
+    else:
+        commands = "\n".join(encode_action_compact_v2(action_pixel_to_v3(mark, *model_size)) for mark in wheels)
+        native = [action_v3_to_pixel(a.to_dict(), *size) for a in parse_compact_commands_v2(commands, 1001, 1001)]
+
+        def encode(image):
+            return encode_frame_message(image, session_id="fixture", frame_seq=1, screen_size=size,
+                                        max_width=1280, preserve_color=True)[1]
+
+    ref = Image.new("RGB", size, "#e3ebfa")
+    draw = ImageDraw.Draw(ref)
+    w, h = size
+    for y in range(20, h, 64):
+        draw.line((0, y, w - 1, y), fill="#b4bac4")
+    overlay = OverlayEngine(size, render_style=style)
+    overlay.begin_drawing()
+    try:
+        for mark in native:
+            assert overlay.apply(mark).ok
+        full = overlay.drawing_frame(ref)
+        # A live desktop update outside the translucent wheels must also survive.
+        full.paste("#f133aa", (10, 10, 160, 65))
+        encoded = encode(full)
+        for painted in [None, (0, 0, w // 2, h), (w // 2, 0, w, h), (0, h // 2, w, h * 2 // 3), (0, 0, w, h)]:
+            grab = shared_capture(ref)
+            if painted:
+                grab.paste(full.crop(painted), painted)
+            grab.paste("#f133aa", (10, 10, 160, 65))
+            actual = overlay.drawing_frame(grab, reference=ref)
+            assert not ImageChops.difference(actual, full).getbbox(), painted
+            assert encode(actual) == encoded, painted
+    finally:
+        overlay.close()
 
 
 def test_a_moving_mask_or_new_reference_cannot_reveal_cached_pixels():
