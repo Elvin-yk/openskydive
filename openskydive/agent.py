@@ -333,7 +333,8 @@ class AgentEngine:
             data = {**data, "revision": session.revision,
                     "drawing": session.scope.drawing and data.get("state") != "idle"}
         elif session is not None and type_ in {
-            "observation", "model_proposal", "model_completion", "safety", "action", "confirm_request", "done",
+            "observation", "model_proposal", "model_completion", "safety", "action", "confirm_request",
+            "drawing_checked", "done",
         }:
             turn = self._turn
             data = {
@@ -1638,6 +1639,7 @@ class AgentEngine:
         if self.settings.active_takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
         start = time.perf_counter()
+        projection_ms = 0.0
         frame = None
         if session.scope.drawing:
             self._clear_warm_frame()
@@ -1696,7 +1698,9 @@ class AgentEngine:
                 # This frame has already passed capture protection. The reference
                 # never leaves this task, including explicit follow-up tasks.
                 session.drawing_background = frame
+            projection_start = time.perf_counter()
             frame = await asyncio.to_thread(overlay.drawing_frame, frame, reference=reference)
+            projection_ms = round((time.perf_counter() - projection_start) * 1000, 2)
             if self._suspend_capture() or revision != session.revision or self._cancel.is_set():
                 return None
         capture_ms = round((time.perf_counter() - start) * 1000, 2)
@@ -1759,7 +1763,8 @@ class AgentEngine:
         if not session.scope.drawing:
             snapshot = await self._observe_controls(session, ctx, window_id, revision, local=False)
         return Turn(ctx, revision, capture_ms, window, window_id=window_id, controls=snapshot,
-                    display_layout=layout, drawing_ids=overlay.drawing_ids() if session.scope.drawing else ())
+                    display_layout=layout, drawing_ids=overlay.drawing_ids() if session.scope.drawing else (),
+                    projection_ms=projection_ms)
 
     async def _run_turn(
         self, session: SessionInfo, turn: Turn, link: GatewayTurns | None,
@@ -1781,6 +1786,8 @@ class AgentEngine:
         if link is not None:
             # Remove only the corrections actually sent. A new one can arrive
             # while encoding a frame or awaiting the socket write.
+            if ctx.drawing:
+                turn.request_started = time.perf_counter()
             jpeg = await link.request(
                 turn,
                 lambda: self._interrupted(session) or bool(self._continuous and self._continuous.speaking),
@@ -1821,6 +1828,7 @@ class AgentEngine:
         await self._emit("observation", {
             "planner": planner, "path_start": first,
             "drawing": ctx.drawing,
+            **({"drawing_stats": turn.drawing_stats()} if ctx.drawing else {}),
             "step": ctx.step,
             "screen": list(ctx.screen_size),
             "mode": self.runtime.mode,
@@ -1831,6 +1839,8 @@ class AgentEngine:
             **({"control_hint_count": len(ctx.metadata.get("control_hints", []))} if self._can_share_controls() else {}),
         })
         if link is None:
+            if ctx.drawing:
+                turn.request_started = time.perf_counter()
             return await self._direct_turn(session, ctx)
 
         outcome = await self._consume_gateway_turn(
@@ -2528,24 +2538,28 @@ class AgentEngine:
                 return []
             raise
 
-    async def _check_drawing_delivery(self, session: SessionInfo, turn: Turn, expected: int) -> bool:
+    async def _check_drawing_delivery(
+        self, session: SessionInfo, turn: Turn, expected: int,
+    ) -> dict[str, float | int | bool] | None:
         """Check receipts and the live overlay locally. Never use a model claim as visual proof."""
         receipts = session.history[-expected:]
         if (not session.drawing_overlay or session.step != turn.context.step + expected
                 or len(receipts) != expected
                 or any(row.get("step") != turn.context.step + index or row.get("ok") is not True
                        for index, row in enumerate(receipts))):
-            return False
+            return None
         ids = session.drawing_overlay.drawing_ids()
         before = turn.drawing_ids
         if len(ids) != len(before) + expected or ids[:len(before)] != before:
-            return False
+            return None
         fresh = await self._observe_turn(session)
-        return (fresh is not None and fresh.revision == turn.revision
-                and fresh.window_id == turn.window_id and fresh.display_layout == turn.display_layout
-                and fresh.context.screen_size == turn.context.screen_size and fresh.drawing_ids == ids
-                and self.runtime.drawing_overlay() is session.drawing_overlay
-                and self._same_display(turn.display_layout) and self._foreground_id() == turn.window_id)
+        if (fresh is None or fresh.revision != turn.revision
+                or fresh.window_id != turn.window_id or fresh.display_layout != turn.display_layout
+                or fresh.context.screen_size != turn.context.screen_size or fresh.drawing_ids != ids
+                or self.runtime.drawing_overlay() is not session.drawing_overlay
+                or not self._same_display(turn.display_layout) or self._foreground_id() != turn.window_id):
+            return None
+        return fresh.drawing_stats()
 
     async def _finish_usage(self, session: SessionInfo, ctx: PlanContext | None) -> str | None:
         """Drain late usage on ordinary and locally verified completion without executing queued actions."""
@@ -3050,6 +3064,11 @@ class AgentEngine:
         if (self.settings.vision_only or session.scope.drawing) and ctx is not None and session.step >= ctx.step:
             if not (drawing_group and (plan.action.type == "done" or additive_marks([plan.action.to_dict()]))):
                 return "replan"
+        turn = self._turn
+        proposal_timing = {}
+        if turn is not None and turn.request_started is not None and session.step + 1 == turn.context.step:
+            # One wait per observation, measured before dispatch or local delivery checks.
+            proposal_timing["proposal_ms"] = round((time.perf_counter() - turn.request_started) * 1000, 2)
         if self._recorder is not None:
             self._recorder.evidence.proposal(
                 step=session.step + 1, revision=session.revision,
@@ -3063,7 +3082,6 @@ class AgentEngine:
             # A provider's original wire coordinates and action type no longer apply.
             norm_action = None
         canonical_action = norm_action
-        turn = self._turn
         # Gateway dispatch uses the same pinned observation even when it has
         # no direct provider context. Keep old masks through final refinement.
         observed = turn.context.screen if turn else (ctx.screen if ctx else None)
@@ -3297,14 +3315,14 @@ class AgentEngine:
                 return outcome
             if drawing_group:
                 expected = group_size - 1
-                checked = await self._check_drawing_delivery(session, turn, expected)
+                stats = await self._check_drawing_delivery(session, turn, expected)
                 if self._interrupted(session):
                     return "replan"
                 if self._watch_mouse() and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                     return "takeover"
-                if not checked:
+                if stats is None:
                     return await refuse("missing_drawing", "The drawing changed before completion.")
-                await self._emit("drawing_checked", {"step": step_no, "marks": expected})
+                await self._emit("drawing_checked", {"step": step_no, "marks": expected, "drawing_stats": stats})
                 if self._interrupted(session):
                     return "replan"
             if self._should_verify_done(session, ctx):
@@ -3350,7 +3368,11 @@ class AgentEngine:
                     ok=True,
                     detail=summary,
                 )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
+            await self._emit("action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "ok": True, "detail": summary,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan), **proposal_timing,
+            })
             if self._interrupted(session):
                 return "replan"
             return await self._finish_task(session, {"step": step_no, "session_id": session.id, "text": summary})
@@ -3412,7 +3434,11 @@ class AgentEngine:
                 ok=True,
                 detail=detail,
             )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
+            await self._emit("action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "ok": True, "detail": detail,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan), **proposal_timing,
+            })
             return "continue"
 
         if action.type != "inspect":
@@ -3577,7 +3603,11 @@ class AgentEngine:
                     detail=detail,
                     safety=safety_summary,
                 )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
+            await self._emit("action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "ok": False, "blocked": True, "detail": detail,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan), **proposal_timing,
+            })
             self.stop_reason = self.stop_reason or "safety_blocked"
             return "stopped"
 
@@ -3653,7 +3683,11 @@ class AgentEngine:
                         detail=detail,
                         safety=safety_summary,
                     )
-                await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
+                await self._emit("action", {
+                    "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                    "describe": action.describe(), "ok": False, "denied": True, "detail": detail,
+                    "thought": plan.thought, "message": plan.message, **self._plan_meta(plan), **proposal_timing,
+                })
                 self.stop_reason = self.stop_reason or "action_declined"
                 return "stopped"
             if (
@@ -3922,6 +3956,8 @@ class AgentEngine:
                 **({"focus_blocked": True, "blocked": True} if focus_blocked_detail else {}),
                 "coordinates": ctx.coordinate_source if ctx else ("gateway_0_1000" if gateway_action_id else "local"),
                 "model_frame": ctx.request_frame_size if ctx else None,
+                **proposal_timing,
+                **({"response_action_count": group_size} if proposal_timing else {}),
                 "thought": plan.thought,
                 "message": plan.message,
             },

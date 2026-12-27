@@ -206,6 +206,19 @@ def test_first_sketch_frame_clears_a_centered_orb_without_moving_other_windows(c
             assert len(runtime.execute.await_args_list) == 1
             visible = model.frames[0].screen.getpixel((640, 400)) == (16, 215, 85)
             assert visible == (case in {"sketch", "edge"})
+            events = result["events"]
+            obs, = [e["data"] for e in events if e["type"] == "observation"]
+            check, = [e["data"] for e in events if e["type"] == "drawing_checked"]
+            assert obs["obs_seq"] == check["obs_seq"] and obs["revision"] == check["revision"]
+            for data, count in [(obs, 0), (check, 1)]:
+                stats = data["drawing_stats"]
+                assert stats["capture_ms"] >= stats["projection_ms"] >= 0
+                assert stats == {
+                    "capture_ms": stats["capture_ms"], "projection_ms": stats["projection_ms"],
+                    "held_marks": count, "mask_count": 1, "center_masked": not visible,
+                    "shared_overlay": False,
+                }
+            assert "drawing_stats" not in model.frames[0].metadata
         finally:
             await engine.close()
             runtime.close()
@@ -291,7 +304,11 @@ def test_shared_overlay_reconstructs_missing_and_partly_present_marks_after_a_tr
         engine = AgentEngine(Settings(monitor="off", takeover_guard=False, step_delay_ms=0),
                              runtime, store, provider=model)
         try:
-            assert (await engine.run_task("Draw three circles"))["status"] == "done"
+            result = await engine.run_task("Draw three circles")
+            assert result["status"] == "done"
+            stats = [e["data"]["drawing_stats"] for e in result["events"] if e["type"] == "observation"]
+            assert [s["shared_overlay"] for s in stats] == [False, True, True, False]
+            assert [s["held_marks"] for s in stats] == [0, 1, 2, 3]
             for i, turn in enumerate(model.frames[1:], 1):
                 assert turn.screen.getpixel((400, 300)) == (255, 0, 0)
                 if i < 3:

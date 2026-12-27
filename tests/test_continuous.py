@@ -811,6 +811,11 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(c
             pen, oval = [call.args[0] for call in runtime.execute.await_args_list]
             assert pen.points == [[128, 400], [1151, 400]]
             assert oval.shape == "ellipse" and (oval.x, oval.y) == (256, 160)
+            frames = [e["data"] for e in result["events"] if e["type"] in {"observation", "drawing_checked"}]
+            assert [row["drawing_stats"]["held_marks"] for row in frames] == [0, 2]
+            waits = [e["data"] for e in result["events"] if e["type"] == "action" and "proposal_ms" in e["data"]]
+            assert [a["step"] for a in waits] == ([1] if case == "finish" else [1, 3])
+            assert waits[0]["proposal_ms"] >= 0
             if case == "finish":
                 assert any(e["type"] == "drawing_checked" for e in result["events"])
                 return

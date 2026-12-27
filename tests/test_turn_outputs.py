@@ -147,7 +147,22 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                         x, y = action.x, action.y
                     assert abs(x - 1920) <= 5 and abs(y - 1080) <= 5
                     assert len(calls) == (1 if finish else 2)
-                    assert any(e["type"] == "drawing_checked" for e in result["events"]) == finish
+                    observations = [e["data"] for e in result["events"] if e["type"] == "observation"]
+                    checks = [e["data"] for e in result["events"] if e["type"] == "drawing_checked"]
+                    assert len(checks) == int(finish)
+                    waits = [e["data"] for e in result["events"] if e["type"] == "action"
+                             and "proposal_ms" in e["data"]]
+                    if kind == "click":
+                        assert not waits and all("drawing_stats" not in obs for obs in observations)
+                    else:
+                        assert [a["step"] for a in waits] == [obs["step"] for obs in observations]
+                        assert waits[0]["response_action_count"] == (8 if grouped else 1)
+                        assert all(a["proposal_ms"] >= 0 for a in waits)
+                        assert [e["drawing_stats"]["held_marks"] for e in observations + checks] == [
+                            0, 7 if finish else 8 if grouped else 1,
+                        ]
+                        assert all("drawing_stats" not in json.dumps(c) and "proposal_ms" not in json.dumps(c)
+                                   for c in calls)
                     if kind == "group":
                         cx, cy = frames[0]
                         text = " ".join(p["text"] for p in calls[1]["messages"][-1]["content"] if p["type"] == "text")
