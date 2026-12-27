@@ -771,8 +771,8 @@ def test_continuous_compact_uses_the_negotiated_eight_mark_limit():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("mixed", [False, True])
-def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(mixed):
+@pytest.mark.parametrize("case", ["marks", "mixed", "finish", "early_done"])
+def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(case):
     class GroupProbe(ProbeRuntime):
         compact = True
 
@@ -780,7 +780,11 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(m
             super().generate(**kwargs)
             if len(self.goals) == 1:
                 assert "one per line" in kwargs["instructions"]
-                tail = "click 900 500 Save" if mixed else "ellipse 200 200 400 400 fill=#ff0000"
+                tail = "click 900 500 Save" if case == "mixed" else "ellipse 200 200 400 400 fill=#ff0000"
+                if case == "finish":
+                    tail += "\ndone Finished"
+                if case == "early_done":
+                    tail = "done Finished\n" + tail
                 return f"pen color=#00ff00 width=9 100,500 900,500\n{tail}", 10, 8, 0
             return "done Finished", 10, 4, 0
 
@@ -792,15 +796,18 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(m
             runtime = engine.runtime
             runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
             result = await asyncio.wait_for(engine.run_task("Draw two colored marks"), 6)
-            if mixed:
+            if case in {"mixed", "early_done"}:
                 runtime.execute.assert_not_awaited()
                 assert result["status"] != "done"
                 return
             assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
-            assert len(probe.goals) == 2
+            assert len(probe.goals) == (1 if case == "finish" else 2)
             pen, oval = [call.args[0] for call in runtime.execute.await_args_list]
             assert pen.points == [[128, 400], [1151, 400]]
             assert oval.shape == "ellipse" and (oval.x, oval.y) == (256, 160)
+            if case == "finish":
+                assert any(e["type"] == "drawing_checked" for e in result["events"])
+                return
             with Image.open(io.BytesIO(probe.goals[1][2])) as shot:
                 assert shot.getpixel((5, 5))[2] > 220
                 assert shot.getpixel((shot.width // 2, shot.height // 2))[1] > 180

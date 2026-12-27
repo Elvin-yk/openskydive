@@ -58,7 +58,7 @@ from ..actions import Action, ActionError, ParsedPlan, parse_plans
 logger = logging.getLogger("openskydive.gateway.sglang")
 from ..compact_v2 import SYSTEM_PROMPT_COMPACT, compact_system_prompt, parse_compact_commands_v2
 from ..control_hints import control_context
-from ..drawing import DRAWING_GUIDE, MAX_DRAWING_ACTIONS, additive_marks, drawing_action_limit, drawing_budget, drawing_instructions
+from ..drawing import DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_sequence, drawing_action_limit, drawing_budget, drawing_instructions
 from ..protocol.client_v2 import build_profile, parse_response_v2
 from ..json_stream import JsonObjectStream
 from ..protocol import (
@@ -1353,7 +1353,7 @@ class SGLangRealtimeSession(AdapterSession):
                                         frame=None if normalized else frame_size, max_actions=drawing_action_limit(req.metadata))
                 try:
                     reply = parse_response_v2("".join(full_text_parts), profile, frame=frame_size)
-                    if len(reply.actions) > 1 and not additive_marks(reply.actions):
+                    if len(reply.actions) > 1 and not drawing_sequence(reply.actions):
                         raise ProtocolError(INVALID_ACTION, "Invalid overlay group")
                 except ProtocolError as exc:
                     yield AdapterEvent("error", exc.to_error_dict())

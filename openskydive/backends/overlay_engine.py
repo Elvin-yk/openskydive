@@ -1315,6 +1315,13 @@ class OverlayEngine:
                         item["expires_at"] = None
             self._previous_drawing.clear()
 
+    def drawing_ids(self) -> tuple[str, ...]:
+        """Identify the marks held on the active surface in paint order."""
+        with self._lock:
+            items = self._canvases[self._active_canvas].items
+            held = self._drawing_items or set()
+            return tuple(item["id"] for item in items if id(item) in held)
+
     def last_drawing_id(self) -> str | None:
         with self._lock:
             items = self._canvases[self._active_canvas].items

@@ -42,8 +42,11 @@ class ScaledRuntime(VirtualRuntime):
 
 @pytest.mark.parametrize("gateway", [False, True])
 @pytest.mark.parametrize("format", ["pixel", "json_schema", "tools", "json_object", "tool_content", "compact"])
-@pytest.mark.parametrize("kind", ["click", "ink", "group"])
+@pytest.mark.parametrize("kind", ["click", "ink", "group", "finish"])
 def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
+    grouped = kind in {"group", "finish"}
+    finish = kind == "finish"
+
     async def scenario():
         calls = []
 
@@ -69,13 +72,15 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                 action = {"type": "ink", "tool": "pen", "points": [[0, 0], [x, y]], "color": "blue"}
             if len(calls) != 1:
                 action = {"type": "done", "text": "end"}
-            group = kind == "group" and len(calls) == 1
+            group = grouped and len(calls) == 1
             actions = [action]
             if group:
                 actions.append({"type": "annotate", "shape": "ellipse", "x": x, "y": y,
                                 "to_x": x + x // 2, "to_y": y + y // 2, "fill": "#ff0000"})
                 actions.extend({"type": "annotate", "shape": "circle", "x": 60 + i * 60, "y": 110,
-                                "radius": 20} for i in range(6))
+                                "radius": 20} for i in range(5 if finish else 6))
+                if finish:
+                    actions.append({"type": "done", "text": "end"})
             if format == "tools":
                 message = {"tool_calls": [{"type": "function", "id": f"call_{len(calls)}", "index": 0,
                                            "function": {"name": "desktop", "arguments": json.dumps({"steps": actions})}}]}
@@ -83,7 +88,9 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                 command = f"pen color=blue 0,0 {x},{y}" if kind != "click" else f"click {x} {y} Center"
                 if group:
                     command += f"\nellipse {x} {y} {x + x // 2} {y + y // 2} fill=#ff0000"
-                    command += "".join(f"\ncircle {60 + i * 60} 110 20" for i in range(6))
+                    command += "".join(f"\ncircle {60 + i * 60} 110 20" for i in range(5 if finish else 6))
+                    if finish:
+                        command += "\ndone end"
                 message = {"content": command if len(calls) == 1 else "done end"}
             else:
                 data = {"actions": actions} if group or (format == "json_schema" and kind != "click") else {"action": action}
@@ -114,14 +121,14 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                 engine = AgentEngine(settings, runtime, store)
                 try:
                     task = "Draw a freehand stroke on the overlay" if kind == "ink" else "Click the center"
-                    if kind == "group":
-                        task = "把这八个错误标出来"
+                    if grouped:
+                        task = "把这七个错误标出来" if finish else "把这八个错误标出来"
                     result = await asyncio.wait_for(engine.run_task(task), 8)
                     assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
-                    assert runtime.execute.await_count == (8 if kind == "group" else 1)
+                    assert runtime.execute.await_count == (7 if finish else 8 if grouped else 1)
                     action = runtime.execute.await_args_list[0].args[0]
-                    assert action.type == ("ink" if kind == "group" else kind)
-                    if kind == "group":
+                    assert action.type == ("ink" if grouped else kind)
+                    if grouped:
                         oval = runtime.execute.await_args_list[1].args[0]
                         assert oval.shape == "ellipse" and abs(oval.to_x - 2880) <= 6
                         assert abs(oval.to_y - 1620) <= 6
@@ -135,13 +142,14 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                     else:
                         x, y = action.x, action.y
                     assert abs(x - 1920) <= 5 and abs(y - 1080) <= 5
-                    assert len(calls) == 2
+                    assert len(calls) == (1 if finish else 2)
+                    assert any(e["type"] == "drawing_checked" for e in result["events"]) == finish
                     assert ("tools" in calls[0]) == (format in {"tools", "tool_content"})
                     assert ("response_format" in calls[0]) == (format in {"json_schema", "json_object"})
                     if format == "json_object":
                         assert calls[0]["response_format"] == {"type": "json_object"}
                         assert "integer pixels" in calls[0]["messages"][0]["content"]
-                    if format == "tool_content":
+                    if format == "tool_content" and not finish:
                         messages = calls[1]["messages"]
                         if kind == "click":
                             assert any(msg["role"] == "assistant" and "Center" in msg["content"] for msg in messages)

@@ -27,7 +27,7 @@ from aiohttp import WSMsgType, web
 from .. import __version__
 from ..config import Settings, load_settings
 from ..control_hints import observation_metadata
-from ..drawing import additive_marks, drawing_action_limit
+from ..drawing import drawing_sequence, drawing_action_limit
 from ..protocol.actions_v3 import CANONICAL_ACTION_SET, canonical_action_subset
 from ..protocol import (
     ACTIONS_SCHEMA_VERSION,
@@ -1069,7 +1069,7 @@ class GatewayServer:
                         if drawing:
                             drawing_actions.append(validated_action)
                             limit = drawing_action_limit(req.metadata, sess.capabilities["max_actions"])
-                            if len(drawing_actions) > 1 and not additive_marks(drawing_actions, limit):
+                            if len(drawing_actions) > 1 and not drawing_sequence(drawing_actions, limit):
                                 raise ProtocolError(INVALID_ACTION, "Invalid overlay group", turn_id=req.turn_id)
                         allowed_actions = sess.capabilities.get("actions")
                         if isinstance(allowed_actions, list) and validated_action["type"] not in allowed_actions:

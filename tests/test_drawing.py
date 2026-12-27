@@ -296,7 +296,8 @@ def test_drawing_equivalent_ellipse_retry_restores_an_obscured_center_and_resume
 
 
 @pytest.mark.parametrize("tail", [
-    {"type": "done", "text": "too early"}, {"type": "click", "x": 10, "y": 10},
+    {"type": "done", "text": "too early"}, {"type": "ask", "text": "Which one?"},
+    {"type": "click", "x": 10, "y": 10},
     {"type": "ink", "tool": "eraser", "points": [[100, 100], [200, 200]]},
     {"type": "clear"}, {"type": "canvas", "op": "clear"},
 ])
@@ -305,7 +306,8 @@ def test_mixed_group_never_displays_a_prefix(tail):
         mark = dict(type="annotate", shape="circle", x=400, y=300, radius=30)
         runtime, store = CleanCapture(), Store(":memory:")
         runtime.execute = AsyncMock(wraps=runtime.execute)
-        model = DrawingScript([mark, tail], [mark, tail])
+        group = [mark, tail, mark] if tail["type"] == "done" else [mark, tail]
+        model = DrawingScript(group, group)
         engine = AgentEngine(Settings(monitor="off", takeover_guard=False), runtime, store, provider=model)
         try:
             result = await engine.run_task("Draw two shapes")
@@ -344,7 +346,8 @@ def test_over_limit_group_does_not_draw_a_partial_prefix(count, budget):
 def test_correction_during_drawing_group_discards_remaining_marks():
     async def run():
         first = dict(type="annotate", shape="circle", x=400, y=300, radius=30, fill="#0000ff")
-        model = DrawingScript([first, dict(first, x=600)], dict(type="done", text="Finished"))
+        model = DrawingScript([first, dict(first, x=600), dict(type="done", text="Stale")],
+                              dict(type="done", text="Finished"))
         runtime, store = CleanCapture(), Store(":memory:")
         runtime.execute = AsyncMock(wraps=runtime.execute)
         engine = AgentEngine(Settings(monitor="off", takeover_guard=False), runtime, store, provider=model)
@@ -359,6 +362,7 @@ def test_correction_during_drawing_group_discards_remaining_marks():
             assert result["status"] == "done"
             runtime.execute.assert_awaited_once()
             assert model.frames[1].corrections
+            assert not any(event["type"] == "drawing_checked" for event in result["events"])
             assert model.frames[1].screen.getpixel((600, 300)) == (16, 215, 85)
         finally:
             await engine.close()

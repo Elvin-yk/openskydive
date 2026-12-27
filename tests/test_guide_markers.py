@@ -75,11 +75,13 @@ def test_guide_preserves_distinct_markers_and_blocks_an_oscillating_plan(transpo
     async def scenario():
         model = Script([CLICK], [{**CLICK, "x": 312}], [{**CLICK, "x": CLICK["x"] + offset}], [DONE])
         async with desktop(transport, model, policy="guide", loop_guard=guard) as (engine, rt):
+            rt.execute = AsyncMock(wraps=VirtualRuntime.execute.__get__(rt))
             result = await asyncio.wait_for(engine.run_task("Highlight the available icons"), 4)
             duplicate = guard and offset <= 3
             assert result["status"] == ("stopped" if duplicate else "done")
             assert len(model.requests) == (3 if duplicate else 4)
             assert [c.args[0].type for c in rt.execute.await_args_list] == ["annotate"] * (2 if duplicate else 3)
+            assert len(rt.overlay_snapshot()["items"]) == rt.execute.await_count
 
     asyncio.run(scenario())
 
@@ -89,6 +91,7 @@ def test_a_user_correction_can_request_the_marker_again(transport):
     async def scenario():
         model = Script([CLICK], [CLICK], [DONE])
         async with desktop(transport, model, policy="guide") as (engine, rt):
+            rt.execute = AsyncMock(wraps=VirtualRuntime.execute.__get__(rt))
             changed = []
 
             async def correct(event):
@@ -99,6 +102,7 @@ def test_a_user_correction_can_request_the_marker_again(transport):
             engine.broadcaster = correct
             result = await asyncio.wait_for(engine.run_task("Highlight both icons"), 4)
             assert result["status"] == "done" and engine.session.revision == 1
+            assert len(rt.overlay_snapshot()["items"]) == 2
             assert [c.args[0].type for c in rt.execute.await_args_list] == ["annotate", "annotate"]
 
     asyncio.run(scenario())

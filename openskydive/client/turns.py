@@ -100,6 +100,7 @@ class Turn:
     editor_focus: EditorFocus | None = None
     document_range: NotepadRange | None = None
     display_layout: object | None = None
+    drawing_ids: tuple[str, ...] = ()
 
     def same_pointer_target(self, action: Action, current: Image.Image) -> bool:
         """Conservative local check before dispatch, including both drag endpoints.

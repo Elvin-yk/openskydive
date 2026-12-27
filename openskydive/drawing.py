@@ -33,6 +33,14 @@ def additive_marks(actions: list[dict], limit: int = MAX_DRAWING_ACTIONS) -> boo
     )
 
 
+def drawing_sequence(actions: list[dict], limit: int = MAX_DRAWING_ACTIONS) -> bool:
+    """Allow a local completion request only after one or more additive marks."""
+    if not 1 <= len(actions) <= min(MAX_DRAWING_ACTIONS, limit):
+        return False
+    marks = actions[:-1] if actions[-1].get("type") == "done" else actions
+    return additive_marks(marks, limit)
+
+
 def mark_anchor(action: Action) -> tuple[int, int] | None:
     """Locate the intended mark in native screen pixels, independent of its encoding."""
     if action.type not in {"ink", "annotate"}:
@@ -67,12 +75,13 @@ DRAWING_GUIDE = (
     "For a sketch choose clear space, plan the whole layout and draw back to front. "
     "Place repeated parts at distinct centers. An ellipse rotates about its own center. "
     "Use unequal axes for elongated parts. Rotating a circle changes nothing. Add foreground details last. "
-    "Group related marks in paint order. Never mix them with other actions. "
-    "Check the next image before sending done alone. Ask if the goal is unclear."
+    "Group related marks in paint order. If the drawing is complete, append done as the last command "
+    "within the limit. Otherwise stop after a coherent part and check the next image before continuing. "
+    "Send ask alone if the goal is unclear."
 )
 JSON_DRAWING_GUIDE = (
     'Return one JSON object. Use {"action":{...}} for one action or {"actions":[{...},{...}]} '
-    'for related overlay marks within the response limit. Use only annotate or ink in a group. Send ask or done alone.'
+    'for related overlay marks within the response limit. Group annotate or ink with an optional final done.'
 )
 COMPACT_DRAWING_GUIDE = (
     "Write related drawing commands in paint order, one per line. Replace placeholders with values.\n"

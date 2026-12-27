@@ -7,7 +7,7 @@ import re
 from io import StringIO
 from typing import Any
 
-from ..drawing import MAX_DRAWING_ACTIONS, additive_marks
+from ..drawing import MAX_DRAWING_ACTIONS, drawing_sequence
 from ..protocol import ProtocolError, validate_v3_action
 from ..protocol.actions_v3 import ACTION_FIELDS
 from ..protocol.client_v2 import build_profile, canonicalize_action_v2, canonicalize_model_action_keys
@@ -192,6 +192,6 @@ def decode_desktop(text: str, *, vision_only: bool, frame_size: tuple[int, int] 
     if not isinstance(steps, list) or not steps or len(steps) > (MAX_DRAWING_ACTIONS if drawing else 1):
         raise ProviderError("Expected exactly one desktop step.")
     data["steps"] = [validate_desktop_step(s, vision_only=vision_only, frame_size=frame_size) for s in steps]
-    if len(steps) > 1 and not additive_marks(data["steps"]):
-        raise ProviderError("Only complete overlay marks may share a drawing step.")
+    if len(steps) > 1 and not drawing_sequence(data["steps"]):
+        raise ProviderError("Expected overlay marks with an optional final done.")
     return data

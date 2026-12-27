@@ -72,19 +72,22 @@ Use the existing sequence envelope for up to eight complete commands.
 Respect the lowest limit in the client capabilities, adapter, model profile
 and current observation. A profile with no count defaults to three. Training
 runs that already emit one to three commands can continue unchanged. A
-single command remains sufficient. Send
-`done` or `ask` separately after checking a fresh observation. Keep
+single command remains sufficient. To finish in the same response, use the
+last available slot for `done` after the marks. The client checks delivery
+locally. To inspect the result first, stop after the marks and decide on
+`done` or further work from the next observation. Send `ask` alone. Keep
 application inputs, erasing and canvas operations out of drawing groups.
-Here is the same two-mark proposal in screenshot pixels and Compact norm1000
-for the frame above.
+Here is the same three-command proposal in screenshot pixels and Compact
+norm1000 for the frame above.
 
 ```json
-{"actions":[{"type":"annotate","shape":"ellipse","x":480,"y":270,"to_x":960,"to_y":540},{"type":"annotate","shape":"line","x":960,"y":405,"to_x":1440,"to_y":405}]}
+{"actions":[{"type":"annotate","shape":"ellipse","x":480,"y":270,"to_x":960,"to_y":540},{"type":"annotate","shape":"line","x":960,"y":405,"to_x":1440,"to_y":405},{"type":"done","text":"Marked"}]}
 ```
 
 ```text
 ellipse 250 250 500 500
 line 500 375 750 375
+done Marked
 ```
 
 **Training handoff.** Keep active runs pinned to their own release.

@@ -24,7 +24,7 @@ from typing import Any, AsyncIterator
 
 from ..actions import Action
 from ..drawing import (
-    MAX_DRAWING_ACTIONS, additive_marks, drawing_action_limit, drawing_budget, drawing_instructions, drawing_note,
+    MAX_DRAWING_ACTIONS, drawing_sequence, drawing_action_limit, drawing_budget, drawing_instructions, drawing_note,
 )
 from ..providers.base import ActionEnvelopeError
 from ..compact_v2 import encode_action_compact_v2
@@ -472,7 +472,7 @@ class _TLiveOmniSession(AdapterSession):
                 {"code": INVALID_ACTION, "message": f"invalid action: {exc}", "retryable": True},
             )
             return
-        if drawing and len(canonical) > 1 and not additive_marks(canonical, drawing_action_limit(req.metadata)):
+        if drawing and len(canonical) > 1 and not drawing_sequence(canonical, drawing_action_limit(req.metadata)):
             yield AdapterEvent("error", ProtocolError(INVALID_ACTION, "Invalid overlay group").to_error_dict())
             return
         proposed = canonical if drawing else canonical[:1]

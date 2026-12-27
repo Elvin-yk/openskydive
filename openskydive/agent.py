@@ -44,7 +44,7 @@ from .control_hints import observation_metadata
 from .diagnostics import redact
 from .drawing import (
     DRAWING_FEEDBACK, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, drawing_action_limit,
-    ellipse_rotation, mark_anchor, stroke_key,
+    drawing_sequence, ellipse_rotation, mark_anchor, stroke_key,
 )
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
@@ -1753,7 +1753,7 @@ class AgentEngine:
         if not session.scope.drawing:
             snapshot = await self._observe_controls(session, ctx, window_id, revision, local=False)
         return Turn(ctx, revision, capture_ms, window, window_id=window_id, controls=snapshot,
-                    display_layout=layout)
+                    display_layout=layout, drawing_ids=overlay.drawing_ids() if session.scope.drawing else ())
 
     async def _run_turn(
         self, session: SessionInfo, turn: Turn, link: GatewayTurns | None,
@@ -2110,13 +2110,16 @@ class AgentEngine:
                     group = list(marks.values())
                     n = len(group)
                     limit = gateway.session_capabilities.get("max_actions", DEFAULT_MAX_ACTIONS)
-                    if (ev_turn != turn_id or type(limit) is not int or not 1 <= limit <= MAX_DRAWING_ACTIONS
-                            or n > drawing_action_limit(self._turn.context.metadata, limit) or ev.get("action_count", n) != n
-                            or any(e.get("response_action_count", n) != n for e in group)
-                            or (n > 1 and not additive_marks([e["action"] for e in group]))):
+                    counts = [ev.get("action_count", n), *(e.get("response_action_count", n) for e in group)]
+                    if (ev_turn != turn_id or self._turn is None or type(limit) is not int
+                            or not 1 <= limit <= MAX_DRAWING_ACTIONS
+                            or n > drawing_action_limit(self._turn.context.metadata, limit)
+                            or any(type(count) is not int or count != n for count in counts)
+                            or (n > 1 and not drawing_sequence([e["action"] for e in group]))):
                         await self._emit("model_format", {"reason": "batch", "step": first_step + 1})
                         return "invalid_envelope"
-                    ready.extend([*group, ev])
+                    ready.extend({**action, "response_action_count": n} for action in group)
+                    ready.append(ev)
                     marks.clear()
                     continue
                 return outcome
@@ -2135,8 +2138,9 @@ class AgentEngine:
                 if drawing_turn and not ready:
                     if action_id in marks and marks[action_id].get("action") == ev.get("action"):
                         continue
-                    if (action_id in marks or len(marks) >= MAX_DRAWING_ACTIONS
-                            or ev.get("index", len(marks)) != len(marks)):
+                    index = ev.get("index", len(marks))
+                    if (action_id in marks or len(marks) >= MAX_DRAWING_ACTIONS or self._turn is None
+                            or type(index) is not int or index != len(marks)):
                         await gateway.cancel_turn(turn_id, reason="invalid_action")
                         return "invalid_envelope"
                     # Preflight every coordinate before displaying any part of the group.
@@ -2504,8 +2508,8 @@ class AgentEngine:
                     for plan in plans
                 ]
             if ctx.drawing and len(plans) > 1:
-                if not additive_marks([p.action.to_dict() for p in plans], drawing_action_limit(ctx.metadata)):
-                    raise ActionError("Only complete overlay marks can share an observation.")
+                if not drawing_sequence([p.action.to_dict() for p in plans], drawing_action_limit(ctx.metadata)):
+                    raise ActionError("Expected overlay marks with an optional final done.")
                 for p in plans:
                     try:
                         action_pixel_to_v3(p.action, *native_size)
@@ -2517,6 +2521,25 @@ class AgentEngine:
                 errors.append(str(exc))
                 return []
             raise
+
+    async def _check_drawing_delivery(self, session: SessionInfo, turn: Turn, expected: int) -> bool:
+        """Check receipts and the live overlay locally. Never use a model claim as visual proof."""
+        receipts = session.history[-expected:]
+        if (not session.drawing_overlay or session.step != turn.context.step + expected
+                or len(receipts) != expected
+                or any(row.get("step") != turn.context.step + index or row.get("ok") is not True
+                       for index, row in enumerate(receipts))):
+            return False
+        ids = session.drawing_overlay.drawing_ids()
+        before = turn.drawing_ids
+        if len(ids) != len(before) + expected or ids[:len(before)] != before:
+            return False
+        fresh = await self._observe_turn(session)
+        return (fresh is not None and fresh.revision == turn.revision
+                and fresh.window_id == turn.window_id and fresh.display_layout == turn.display_layout
+                and fresh.context.screen_size == turn.context.screen_size and fresh.drawing_ids == ids
+                and self.runtime.drawing_overlay() is session.drawing_overlay
+                and self._same_display(turn.display_layout) and self._foreground_id() == turn.window_id)
 
     async def _finish_usage(self, session: SessionInfo, ctx: PlanContext | None) -> str | None:
         """Drain late usage on ordinary and locally verified completion without executing queued actions."""
@@ -3009,9 +3032,11 @@ class AgentEngine:
                 # input took effect. Never apply it to the resulting desktop.
                 await self._emit("reobserve", {"reason": "input_already_sent", "obs_seq": self._turn.obs_seq})
                 return "replan"
+        group_size = plan.response_action_count or 1
+        drawing_group = (self._turn is not None and self._turn.context.drawing
+                         and session.scope.drawing and group_size > 1)
         if (self.settings.vision_only or session.scope.drawing) and ctx is not None and session.step >= ctx.step:
-            if not (ctx.drawing and session.scope.drawing and (plan.response_action_count or 1) > 1
-                    and additive_marks([plan.action.to_dict()])):
+            if not (drawing_group and (plan.action.type == "done" or additive_marks([plan.action.to_dict()]))):
                 return "replan"
         if self._recorder is not None:
             self._recorder.evidence.proposal(
@@ -3139,8 +3164,13 @@ class AgentEngine:
                     )
                     await self._emit("reobserve", {"step": step_no, "reason": reason})
                     return "replan"
-            if action.type == "done" and not session.drawing_marks:
-                return await refuse("missing_drawing", "No drawing was delivered.")
+            if action.type == "done":
+                if not session.drawing_marks or not session.drawing_overlay:
+                    return await refuse("missing_drawing", "No drawing was delivered.")
+                if not drawing_group and turn is not None and (
+                    not turn.drawing_ids or turn.drawing_ids != session.drawing_overlay.drawing_ids()
+                ):
+                    return await refuse("missing_drawing", "The drawing changed before completion.")
         if action.type == "ink" and (session.scope.single_location or (ctx is not None and not ctx.allow_ink)):
             return await refuse("task_scope", "Freehand ink is unavailable for this turn.")
 
@@ -3253,6 +3283,18 @@ class AgentEngine:
             summary = action.text or plan.message or "Task complete."
             if outcome := await self._finish_usage(session, ctx):
                 return outcome
+            if drawing_group:
+                expected = group_size - 1
+                checked = await self._check_drawing_delivery(session, turn, expected)
+                if self._interrupted(session):
+                    return "replan"
+                if self._watch_mouse() and self._detect_mouse_takeover(self._cursor_baseline) is not None:
+                    return "takeover"
+                if not checked:
+                    return await refuse("missing_drawing", "The drawing changed before completion.")
+                await self._emit("drawing_checked", {"step": step_no, "marks": expected})
+                if self._interrupted(session):
+                    return "replan"
             if self._should_verify_done(session, ctx):
                 session.system2_checks += 1
                 completed, reason, next_hint = await self._provider.verify_completion(ctx, summary)
