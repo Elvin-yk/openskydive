@@ -1642,6 +1642,12 @@ class AgentEngine:
         if session.scope.drawing:
             self._clear_warm_frame()
             resume = session.resume_surface == (window_id, layout, size)
+            if session.drawing_overlay is None and not resume and not session.scope.multi_location:
+                # Give a new free sketch a clear center before planning the layout.
+                # The capture still masks all visible controls if the orb cannot move.
+                await self._move_shared_hud(session, session.step + 1, size[0] // 2, size[1] // 2)
+                if self._cancel.is_set() or revision != session.revision or self._suspend_capture():
+                    return None
             overlay = self._drawing_overlay(session)
             if session.drawing_surface != (window_id, layout, size):
                 raise self._observation_error()
@@ -2777,6 +2783,31 @@ class AgentEngine:
             return False
         return self._repeat_streak(session, action) >= 4
 
+    async def _move_shared_hud(
+        self, session: SessionInfo, step: int, x: int, y: int, *, action: Action | None = None,
+    ) -> bool:
+        """Ask the shell to move its own orb at most once for this observation."""
+        if self.runtime.mode != "real" or self.broadcaster is None:
+            return False
+
+        def covered() -> bool:
+            bounds = self.runtime.shared_hud_bounds()
+            return bool(bounds and bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3])
+
+        key = (step, session.revision)
+        if self._hud_dodged_turn == key or not covered():
+            return False
+        self._hud_dodged_turn = key
+        await self._emit("hud_dodge", {"x": int(x), "y": int(y)})
+        for _ in range(8):
+            if await self.runtime.sleep_interruptible(25, lambda: self._interrupted(session)):
+                return False
+            # Only the orb can move. An application action also needs all
+            # other protected regions to clear before requesting a new frame.
+            if not (self.runtime.input_obscured(action) if action is not None else covered()):
+                return True
+        return False
+
     async def _try_dodge_hud(
         self,
         session: SessionInfo,
@@ -2785,40 +2816,21 @@ class AgentEngine:
         gateway_turn_id: str | None,
         gateway_action_id: str | None,
     ) -> bool:
-        if (
-            self.runtime.mode != "real"
-            or self.broadcaster is None
-            or turn is None
-        ):
-            return False
         x, y = mark_anchor(action) or (action.x, action.y)
-        if x is None or y is None:
+        if turn is None or x is None or y is None:
             return False
-        bounds = self.runtime.shared_hud_bounds()
-        if not bounds or not (bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3]):
-            # A shared dialog may also be masked. Never move the orb for it.
+        if not await self._move_shared_hud(session, turn.context.step, x, y, action=action):
             return False
-        key = (turn.context.step, session.revision)
-        if self._hud_dodged_turn == key:
-            return False
-        self._hud_dodged_turn = key
-        await self._emit("hud_dodge", {"x": int(x), "y": int(y)})
-        for _ in range(8):
-            interrupted = await self.runtime.sleep_interruptible(25, lambda: self._interrupted(session))
-            if interrupted:
-                return False
-            if not self.runtime.input_obscured(action):
-                session.step = max(0, session.step - 1)
-                await self._report_gateway_result(
-                    gateway_turn_id=gateway_turn_id,
-                    gateway_action_id=gateway_action_id,
-                    ok=False,
-                    denied=True,
-                    detail="HUD moved out of the way; reobserving.",
-                )
-                await self._emit("reobserve", {"reason": "hud_dodged", "obs_seq": turn.obs_seq})
-                return True
-        return False
+        session.step = max(0, session.step - 1)
+        await self._report_gateway_result(
+            gateway_turn_id=gateway_turn_id,
+            gateway_action_id=gateway_action_id,
+            ok=False,
+            denied=True,
+            detail="HUD moved out of the way; reobserving.",
+        )
+        await self._emit("reobserve", {"reason": "hud_dodged", "obs_seq": turn.obs_seq})
+        return True
 
     async def _handle_control_action(
         self,

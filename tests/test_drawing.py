@@ -145,6 +145,75 @@ def test_unavailable_space_is_marked_before_the_first_stroke_and_only_inside_mas
     assert "diagonal" in DRAWING_GUIDE
 
 
+@pytest.mark.parametrize("case", ["sketch", "icons", "edge", "settings", "unresponsive", "cancel"])
+def test_first_sketch_frame_clears_a_centered_orb_without_moving_other_windows(case):
+    from openskydive.backends.real import RealRuntime, _ShellWindows
+
+    center = (550, 310, 730, 490)
+    edge = (12, 310, 192, 490)
+    moved = []
+
+    class Desktop(CleanCapture):
+        orb = edge if case == "edge" else center
+        input_obscured = RealRuntime.input_obscured
+
+        def _shell_windows(self):
+            if case == "settings":
+                return _ShellWindows(controls=(center,))
+            return _ShellWindows(hud=self.orb)
+
+        def shared_hud_bounds(self):
+            return self._shell_windows().hud
+
+        async def capture(self):
+            frame = await super().capture()
+            frame.info["_client_masks"] = self._shell_windows().masks
+            for box in frame.info["_client_masks"]:
+                frame.paste((40, 40, 40), box)
+            return frame
+
+    async def run():
+        model = DrawingScript([
+            dict(type="annotate", shape="circle", x=640 if case == "sketch" else 350, y=400, radius=45),
+            dict(type="done", text="Marked"),
+        ])
+        runtime, store = Desktop(), Store(":memory:")
+        runtime.capture = AsyncMock(wraps=runtime.capture)
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+
+        async def receive(event):
+            if event["type"] == "hud_dodge":
+                assert not model.frames
+                moved.append(event["data"])
+                if case == "cancel":
+                    engine._cancel.set()
+                elif case == "sketch":
+                    runtime.orb = edge
+
+        settings = Settings(monitor="off", takeover_guard=False, local_fast_commands=False,
+                            step_delay_ms=0, ui_settle=False, vision_only=True)
+        engine = AgentEngine(settings, runtime, store, provider=model, broadcaster=receive)
+        try:
+            task = "Highlight both icons" if case == "icons" else "Draw a circle"
+            result = await asyncio.wait_for(engine.run_task(task), 5)
+            assert moved == ([{"x": 640, "y": 400}] if case in {"sketch", "cancel", "unresponsive"} else [])
+            if case == "cancel":
+                assert not model.frames and result["status"] != "done"
+                runtime.capture.assert_not_awaited()
+                runtime.execute.assert_not_awaited()
+                return
+            assert result["status"] == "done" and len(model.frames) == 1
+            assert len(runtime.execute.await_args_list) == 1
+            visible = model.frames[0].screen.getpixel((640, 400)) == (16, 215, 85)
+            assert visible == (case in {"sketch", "edge"})
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("movable", [True, False])
 def test_covered_marks_reobserve_without_drawing_over_a_client_control(movable):
     from openskydive.backends.real import RealRuntime, _ShellWindows

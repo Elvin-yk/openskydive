@@ -437,7 +437,13 @@ function hardenWebContents(win, allowedOrigin) {
   });
 }
 
+function sameBounds(current, next) {
+  return current && current.x === next.x && current.y === next.y &&
+    current.width === next.width && current.height === next.height;
+}
+
 function setOverlayBounds(win, bounds) {
+  if (sameBounds(win.getBounds?.(), bounds)) return;
   const canToggle = typeof win.setResizable === "function";
   if (canToggle) win.setResizable(true);
   win.setBounds(bounds, false);
@@ -1268,6 +1274,9 @@ function setupIpc() {
     const targetX = orbAnchor.right - width;
     const targetY = orbAnchor.bottom - height;
     const clamped = clampBoundsToDisplay(targetX, targetY, width, height);
+    // A progress update can recalculate an unchanged layout for every
+    // mark. Toggling resizability can activate or briefly hide the HUD.
+    if (sameBounds(cur, clamped)) return;
     const wasFocused = hudWin.isFocused();
     hudWin.setResizable(true);
     hudWin.setBounds(clamped, false);
@@ -1299,19 +1308,22 @@ function setupIpc() {
       : { x: Math.round(rawX), y: Math.round(rawY) };
     const cur = hudWin.getBounds();
     const pad = 12;
-    if (
-      dip.x < cur.x - pad || dip.x > cur.x + cur.width + pad ||
-      dip.y < cur.y - pad || dip.y > cur.y + cur.height + pad
-    ) {
-      return;
-    }
+    const covers = rect => dip.x >= rect.x - pad && dip.x <= rect.x + rect.width + pad &&
+      dip.y >= rect.y - pad && dip.y <= rect.y + rect.height + pad;
+    if (!covers(cur)) return;
     const display = typeof screen.getDisplayNearestPoint === "function"
       ? screen.getDisplayNearestPoint(dip)
       : screen.getPrimaryDisplay();
-    const workArea = display.workArea;
-    const moveLeft = cur.x + cur.width / 2 >= workArea.x + workArea.width / 2;
-    const targetX = moveLeft ? workArea.x + 16 : workArea.x + workArea.width - cur.width - 16;
-    const clamped = clampBoundsToDisplay(targetX, cur.y, cur.width, cur.height);
+    const area = display.workArea;
+    const farEdge = (point, origin, span, size) =>
+      point >= origin + span / 2 ? origin + 16 : origin + span - size - 16;
+    const x = farEdge(dip.x, area.x, area.width, cur.width);
+    let clamped = clampBoundsToDisplay(x, cur.y, cur.width, cur.height);
+    if (covers(clamped)) {
+      const y = farEdge(dip.y, area.y, area.height, cur.height);
+      clamped = clampBoundsToDisplay(cur.x, y, cur.width, cur.height);
+      if (covers(clamped)) return;
+    }
     hudWin.setPosition(clamped.x, clamped.y, false);
     orbAnchor = { right: clamped.x + clamped.width, bottom: clamped.y + clamped.height };
   });

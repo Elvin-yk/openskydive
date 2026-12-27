@@ -99,7 +99,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     onSnapshot: noop, onStatusPatch: noop, onConfirmRequest: noop,
   });
   const event = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
-  return { windows, ipcMain, client, event, timeline, env, menus, errors };
+  return { windows, ipcMain, client, event, timeline, env, menus, errors, screen: electron.screen };
 }
 
 test("focus handoff restores a recorded target best-effort and never blocks desktop submits", async () => {
@@ -508,4 +508,45 @@ test("hud:dodge-point moves the floating orb away only when it covers the target
   assert.deepEqual(positions, []);
   event("hud_dodge", { x: 1830, y: 970 });
   assert.deepEqual(positions, [[16, 940]]);
+});
+
+test("repeated drawing updates do not resize or reactivate unchanged windows", () => {
+  const { event, ipcMain, windows: { hudWin, overlayWin } } = desktop("1", "1");
+  const changes = [];
+  for (const win of [hudWin, overlayWin]) {
+    win.getBounds = () => ({ ...win.bounds });
+    win.setResizable = value => changes.push(value);
+  }
+  const layout = { expanded: false, width: 288, height: 92 };
+  ipcMain.emit("hud:set-layout", {}, layout);
+  assert.deepEqual(changes, [true, false]);
+  for (let i = 0; i < 8; i++) {
+    ipcMain.emit("hud:set-layout", {}, layout);
+    event("annotation", { annotation: { ttl_ms: 1000 } });
+  }
+  assert.deepEqual(changes, [true, false]);
+  assert.equal(overlayWin.visible, true);
+  ipcMain.emit("hud:set-layout", {}, { ...layout, width: 420 });
+  assert.deepEqual(changes, [true, false, true, false]);
+  event("annotation_clear", {});
+  assert.equal(overlayWin.visible, false);
+});
+
+test("a wide HUD can move vertically on a narrow remote display at 200% scaling", () => {
+  const { event, screen, windows: { hudWin } } = desktop("1", "1");
+  const area = { x: 0, y: 0, width: 800, height: 600 };
+  screen.getDisplayNearestPoint = () => ({ bounds: area, workArea: area });
+  screen.screenToDipPoint = ({ x, y }) => ({ x: x / 2, y: y / 2 });
+  hudWin.bounds = { x: 190, y: 194, width: 420, height: 212 };
+  hudWin.getBounds = () => ({ ...hudWin.bounds });
+  const positions = [];
+  hudWin.setPosition = (x, y) => positions.push([x, y]);
+  event("hud_dodge", { x: 800, y: 600 });
+  assert.deepEqual(positions, [[190, 16]]);
+
+  // If neither axis clears the target, leave the controls where the user
+  // placed them. The next observation will still have a privacy mask.
+  hudWin.bounds = { x: 190, y: 50, width: 420, height: 500 };
+  event("hud_dodge", { x: 800, y: 600 });
+  assert.equal(positions.length, 1);
 });
