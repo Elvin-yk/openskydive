@@ -74,6 +74,8 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
             if group:
                 actions.append({"type": "annotate", "shape": "ellipse", "x": x, "y": y,
                                 "to_x": x + x // 2, "to_y": y + y // 2, "fill": "#ff0000"})
+                actions.extend({"type": "annotate", "shape": "circle", "x": 60 + i * 60, "y": 110,
+                                "radius": 20} for i in range(6))
             if format == "tools":
                 message = {"tool_calls": [{"type": "function", "id": f"call_{len(calls)}", "index": 0,
                                            "function": {"name": "desktop", "arguments": json.dumps({"steps": actions})}}]}
@@ -81,6 +83,7 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                 command = f"pen color=blue 0,0 {x},{y}" if kind != "click" else f"click {x} {y} Center"
                 if group:
                     command += f"\nellipse {x} {y} {x + x // 2} {y + y // 2} fill=#ff0000"
+                    command += "".join(f"\ncircle {60 + i * 60} 110 20" for i in range(6))
                 message = {"content": command if len(calls) == 1 else "done end"}
             else:
                 data = {"actions": actions} if group or (format == "json_schema" and kind != "click") else {"action": action}
@@ -112,10 +115,10 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                 try:
                     task = "Draw a freehand stroke on the overlay" if kind == "ink" else "Click the center"
                     if kind == "group":
-                        task = "把这三个错误标出来"
+                        task = "把这八个错误标出来"
                     result = await asyncio.wait_for(engine.run_task(task), 8)
                     assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
-                    assert runtime.execute.await_count == (2 if kind == "group" else 1)
+                    assert runtime.execute.await_count == (8 if kind == "group" else 1)
                     action = runtime.execute.await_args_list[0].args[0]
                     assert action.type == ("ink" if kind == "group" else kind)
                     if kind == "group":

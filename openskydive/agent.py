@@ -43,11 +43,13 @@ from .config import Settings
 from .control_hints import observation_metadata
 from .diagnostics import redact
 from .drawing import (
-    DRAWING_FEEDBACK, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, ellipse_rotation, mark_anchor, stroke_key,
+    DRAWING_FEEDBACK, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, drawing_action_limit,
+    ellipse_rotation, mark_anchor, stroke_key,
 )
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
 from .local_commands import LocalCommandRouter
+from .protocol.client_v2 import DEFAULT_MAX_ACTIONS
 from .protocol import (
     INVALID_ACTION,
     UNSUPPORTED_CAPABILITY,
@@ -1710,7 +1712,11 @@ class AgentEngine:
                             last["repeat_warning"] = True
         meta = self._planner_metadata()
         if session.scope.drawing:
-            meta.update(drawing_marks=session.drawing_marks, drawing_feedback=session.drawing_feedback)
+            meta.update(
+                drawing_marks=session.drawing_marks,
+                drawing_feedback=session.drawing_feedback,
+                drawing_action_limit=min(MAX_DRAWING_ACTIONS, self.settings.max_steps - session.step),
+            )
         elif session.pending_inspect_crop is not None:
             crop_box = session.pending_inspect_crop
             session.pending_inspect_crop = None
@@ -2103,8 +2109,9 @@ class AgentEngine:
                     # events. Replay through the same per-action dispatch checks.
                     group = list(marks.values())
                     n = len(group)
-                    limit = gateway.session_capabilities.get("max_actions", MAX_DRAWING_ACTIONS)
-                    if (ev_turn != turn_id or type(limit) is not int or n > limit or ev.get("action_count", n) != n
+                    limit = gateway.session_capabilities.get("max_actions", DEFAULT_MAX_ACTIONS)
+                    if (ev_turn != turn_id or type(limit) is not int or not 1 <= limit <= MAX_DRAWING_ACTIONS
+                            or n > drawing_action_limit(self._turn.context.metadata, limit) or ev.get("action_count", n) != n
                             or any(e.get("response_action_count", n) != n for e in group)
                             or (n > 1 and not additive_marks([e["action"] for e in group]))):
                         await self._emit("model_format", {"reason": "batch", "step": first_step + 1})
@@ -2497,7 +2504,7 @@ class AgentEngine:
                     for plan in plans
                 ]
             if ctx.drawing and len(plans) > 1:
-                if not additive_marks([p.action.to_dict() for p in plans]):
+                if not additive_marks([p.action.to_dict() for p in plans], drawing_action_limit(ctx.metadata)):
                     raise ActionError("Only complete overlay marks can share an observation.")
                 for p in plans:
                     try:

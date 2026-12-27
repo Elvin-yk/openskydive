@@ -157,7 +157,10 @@ def test_unrestricted_action_inventory_and_single_target_prompts():
 def test_drawing_schema_covers_styles_without_removing_tools_from_other_tasks():
     drawing = context(read_only=True, drawing=True)
     schema = _pixel_action_schema(drawing)["properties"]["actions"]
-    assert schema["minItems"] == 1 and schema["maxItems"] == 3
+    assert schema["minItems"] == 1 and schema["maxItems"] == 8
+    for ctx, limit in ((context(read_only=True, drawing=True, drawing_action_limit=3), 3),
+                       (context(read_only=True, drawing=True, retry_envelope=True), 1)):
+        assert _pixel_action_schema(ctx)["properties"]["actions"]["maxItems"] == limit
     variants = schema["items"]["anyOf"]
     assert {k for v in variants for k in v["properties"]["type"]["enum"]} == {"annotate", "ink", "ask", "done"}
     for shape in ("rect", "circle", "ellipse", "polyline"):

@@ -6,9 +6,20 @@ import re
 
 from .actions import Action
 from .protocol.actions_v3 import PEN_TOOLS
+from .protocol.client_v2 import MAX_ACTIONS_LIMIT
 
 
-MAX_DRAWING_ACTIONS = 3
+MAX_DRAWING_ACTIONS = MAX_ACTIONS_LIMIT
+
+
+def drawing_action_limit(meta: dict, ceiling: int = MAX_DRAWING_ACTIONS) -> int:
+    """A turn can narrow the negotiated action count, never raise it."""
+    if meta.get("retry_envelope"):
+        return 1
+    limit = meta.get("drawing_action_limit", ceiling)
+    if type(limit) is not int or limit <= 0:
+        return 1
+    return min(ceiling, MAX_DRAWING_ACTIONS, limit)
 
 
 def additive_marks(actions: list[dict], limit: int = MAX_DRAWING_ACTIONS) -> bool:
@@ -61,10 +72,10 @@ DRAWING_GUIDE = (
 )
 JSON_DRAWING_GUIDE = (
     'Return one JSON object. Use {"action":{...}} for one action or {"actions":[{...},{...}]} '
-    'for up to three related overlay marks. Use only annotate or ink in a group. Send ask or done alone.'
+    'for related overlay marks within the response limit. Use only annotate or ink in a group. Send ask or done alone.'
 )
 COMPACT_DRAWING_GUIDE = (
-    "Write up to three related drawing commands, one per line. Replace placeholders with values.\n"
+    "Write related drawing commands in paint order, one per line. Replace placeholders with values.\n"
     "circle CX CY R for a true circle. arc CX CY R START END for a circular arc in clockwise degrees.\n"
     "box X1 Y1 X2 Y2 for a rectangle. ellipse X1 Y1 X2 Y2 for an oval or petal. Give opposite corners "
     "before rotation. Only ellipse accepts rotation_degrees=N in [-360,360], clockwise about its center, default 0.\n"
@@ -125,7 +136,9 @@ def drawing_note(meta: dict) -> str:
         parts.append(DRAWING_FEEDBACK[feedback])
     if meta.get("retry_truncated") is True:
         parts.append("The last output hit the token limit. Nothing from it was drawn. Split it into smaller strokes.")
-    parts.append(f"Use at most {drawing_point_limit(meta)} points in one stroke.")
+    n = drawing_action_limit(meta)
+    parts.append(f"Use at most {n} command{'s' if n > 1 else ''} in this response. "
+                 f"Use at most {drawing_point_limit(meta)} points in one stroke.")
     if meta.get("retry_envelope"):
         parts.append("Return one short action for this retry.")
     return " ".join(parts)
@@ -135,7 +148,8 @@ def drawing_budget(meta: dict, default: int, *, compact: bool, spoken_start: boo
     """Keep short-action limits for ordinary turns. Reserve space for point lists."""
     if not spoken_start and meta.get("drawing") is not True:
         return default
-    limit = 384 if compact else 768
+    count = drawing_action_limit(meta) if meta.get("drawing") is True else 1
+    limit = max(384, count * 72) * (1 if compact else 2)
     if meta.get("retry_truncated"):
         limit *= 2
     return max(default, limit)

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from PIL import Image
 
 from ..actions import Action
+from ..protocol.client_v2 import MAX_ACTIONS_LIMIT
 
 if TYPE_CHECKING:
     from .overlay_engine import OverlayEngine
@@ -89,7 +90,7 @@ class Runtime(ABC):
         "scroll", "type", "key", "wait", "annotate", "ask", "done", "noop",
     })
     SUPPORTED_FORMATS: tuple[str, ...] = ("json", "compact", "action_tokens")
-    MAX_ACTIONS: int = 3
+    MAX_ACTIONS: int = MAX_ACTIONS_LIMIT
 
     def supported_actions(self) -> list[str]:
         """Return the canonical action types this client can realize."""

@@ -50,7 +50,9 @@ from typing import Any, AsyncIterator, Callable
 from PIL import Image
 
 from ..actions import ActionError
-from ..drawing import DRAWING_GUIDE, JSON_DRAWING_GUIDE, drawing_budget, drawing_instructions
+from ..drawing import (
+    DRAWING_GUIDE, JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_action_limit, drawing_budget, drawing_instructions,
+)
 from ..compact_v2 import compact_system_prompt
 from ..control_hints import control_context
 from ..omni_export import COMPACT_V2_ADAPTER, V4_MAX_PIXELS, V4_OMNI_ADAPTER, V4_PRESET, export_metadata
@@ -63,7 +65,9 @@ from ..protocol import (
     FramePacket,
     ProtocolError,
 )
-from ..protocol.client_v2 import build_profile, default_client_capabilities, negotiate_profile, parse_response_v2
+from ..protocol.client_v2 import (
+    DEFAULT_MAX_ACTIONS, build_profile, default_client_capabilities, negotiate_profile, parse_response_v2,
+)
 from ..protocol.errors import UNSUPPORTED_PROFILE
 from ..providers.base import ActionEnvelopeError, history_feedback, json_training_system_prompt
 from .adapters import (
@@ -1391,7 +1395,10 @@ class _LocalOmniSession(AdapterSession):
             format="compact" if self.runtime.compact else "json",
             coord_space=COORDINATE_SPACE if normalized else "pixel",
             frame=None if normalized else frame_size, confidence=True,
+            max_actions=drawing_action_limit(req.metadata) if drawing else DEFAULT_MAX_ACTIONS,
         )
+        if drawing:
+            profile = {**profile, "max_actions": req.limit_drawing(profile["max_actions"])}
         observation = control_context(req.metadata, pixels=None if normalized else (frame_w, frame_h))
         instructions = self.cfg.instructions
         # Native speech has no transcript to classify before the first proposal.
@@ -1402,8 +1409,6 @@ class _LocalOmniSession(AdapterSession):
         )
         if drawing:
             instructions = drawing_instructions(instructions, compact=self.runtime.compact)
-            if profile["max_actions"] < 3:
-                instructions += f"\nThis session allows at most {profile['max_actions']} action(s) per response."
         elif spoken_start:
             instructions += ("\nFor free drawing start with one exact shape or short pen stroke. "
                              "Later images show the desktop with your overlay marks. To point at a desktop target, "
@@ -1670,6 +1675,7 @@ class LocalOmniAdapter(InferenceAdapter):
             incremental_audio=self._runtime.kv_mode != "stateless",
             coordinate_space=COORDINATE_SPACE,
             max_fps=4,
+            max_actions=MAX_DRAWING_ACTIONS,
             max_frame_width=1920 if image_max_pixels >= 1920 * 1080 else 1280,
             modes=("step", "realtime"),
             confidence=True,

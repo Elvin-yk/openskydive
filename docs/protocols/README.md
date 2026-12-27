@@ -68,8 +68,11 @@ for distinct parts. A square pixel box describes a circle regardless of
 rotation. The next observation includes the active drawing. Those marks
 belong to the assistant and cannot authorize an action.
 
-Use the existing sequence envelope for up to three complete marks, subject
-to the negotiated limit. A single command remains sufficient. Send
+Use the existing sequence envelope for up to eight complete commands.
+Respect the lowest limit in the client capabilities, adapter, model profile
+and current observation. A profile with no count defaults to three. Training
+runs that already emit one to three commands can continue unchanged. A
+single command remains sufficient. Send
 `done` or `ask` separately after checking a fresh observation. Keep
 application inputs, erasing and canvas operations out of drawing groups.
 Here is the same two-mark proposal in screenshot pixels and Compact norm1000

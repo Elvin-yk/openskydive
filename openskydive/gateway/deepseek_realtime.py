@@ -25,7 +25,7 @@ import aiohttp
 from PIL import Image
 
 from ..control_hints import control_context
-from ..drawing import JSON_DRAWING_GUIDE, drawing_instructions
+from ..drawing import JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_instructions
 from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
@@ -613,6 +613,7 @@ class DeepSeekRealtimeSimAdapter(InferenceAdapter):
             coordinate_space=COORDINATE_SPACE,
             max_fps=max_fps,
             max_frame_width=DIRECT_FRAME_MAX_WIDTH,
+            max_actions=MAX_DRAWING_ACTIONS,
             modes=("step", "realtime"),
         )
 

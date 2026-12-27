@@ -23,7 +23,9 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from ..actions import Action
-from ..drawing import additive_marks, drawing_budget, drawing_instructions, drawing_note
+from ..drawing import (
+    MAX_DRAWING_ACTIONS, additive_marks, drawing_action_limit, drawing_budget, drawing_instructions, drawing_note,
+)
 from ..providers.base import ActionEnvelopeError
 from ..compact_v2 import encode_action_compact_v2
 from ..protocol.client_v2 import (
@@ -291,6 +293,8 @@ class _TLiveOmniSession(AdapterSession):
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
         drawing = req.metadata.get("drawing") is True
+        if drawing and self._v2_profile:
+            req.limit_drawing(self._v2_profile["max_actions"])
         limit = drawing_budget(req.metadata, getattr(self.runtime, "max_new_tokens", 96), compact=True)
 
         def _worker() -> None:
@@ -468,7 +472,7 @@ class _TLiveOmniSession(AdapterSession):
                 {"code": INVALID_ACTION, "message": f"invalid action: {exc}", "retryable": True},
             )
             return
-        if drawing and len(canonical) > 1 and not additive_marks(canonical):
+        if drawing and len(canonical) > 1 and not additive_marks(canonical, drawing_action_limit(req.metadata)):
             yield AdapterEvent("error", ProtocolError(INVALID_ACTION, "Invalid overlay group").to_error_dict())
             return
         proposed = canonical if drawing else canonical[:1]
@@ -541,6 +545,7 @@ class TLiveOmniAdapter(InferenceAdapter):
             incremental_audio=False,
             coordinate_space=COORDINATE_SPACE,
             max_fps=4,
+            max_actions=MAX_DRAWING_ACTIONS,
             max_frame_width=1920 if int(image_max_pixels) >= 1920 * 1080 else 1280,
             modes=("step", "realtime"),
             confidence=True,

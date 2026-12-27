@@ -216,7 +216,7 @@ def test_client_capabilities_and_v2_profile_negotiation():
     caps = rt.client_capabilities()
     assert caps["protocol"] == "openskydive.client_compat.v2.1"
     assert len(caps["supported_action_types"]) == 40
-    assert caps["max_actions"] == 3
+    assert caps["max_actions"] == 8
 
     model_profile = {
         "protocol": "openskydive.model_output.v2.1",

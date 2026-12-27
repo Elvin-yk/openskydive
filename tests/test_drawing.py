@@ -319,6 +319,28 @@ def test_mixed_group_never_displays_a_prefix(tail):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("count,budget", [(9, 30), (4, 3)])
+def test_over_limit_group_does_not_draw_a_partial_prefix(count, budget):
+    async def run():
+        marks = [dict(type="annotate", shape="circle", x=80 + i * 80, y=300, radius=25) for i in range(count)]
+        runtime, store = CleanCapture(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        model = DrawingScript(marks, marks)
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False, max_steps=budget),
+                             runtime, store, provider=model)
+        try:
+            result = await engine.run_task("Draw several circles")
+            assert result["status"] == "error"
+            assert model.frames[0].metadata["drawing_action_limit"] == min(8, budget)
+            runtime.execute.assert_not_awaited()
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
 def test_correction_during_drawing_group_discards_remaining_marks():
     async def run():
         first = dict(type="annotate", shape="circle", x=400, y=300, radius=30, fill="#0000ff")

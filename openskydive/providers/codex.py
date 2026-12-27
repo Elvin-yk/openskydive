@@ -7,7 +7,7 @@ import json
 import re
 from typing import AsyncIterator
 
-from ..drawing import MAX_DRAWING_ACTIONS
+from ..drawing import drawing_action_limit
 from .action_schema import structured_action_variants
 from .base import (
     PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text,
@@ -24,7 +24,7 @@ def _output_schema(ctx: PlanContext) -> dict:
         return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
     actions = structured_action_variants(ctx)
-    return obj({"steps": {"type": "array", "minItems": 1, "maxItems": MAX_DRAWING_ACTIONS if ctx.drawing else 1,
+    return obj({"steps": {"type": "array", "minItems": 1, "maxItems": drawing_action_limit(ctx.metadata) if ctx.drawing else 1,
                           "items": {"anyOf": actions}}})
 
 

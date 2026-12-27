@@ -742,6 +742,35 @@ def test_continuous_mark_requires_the_target_to_be_visible_in_the_original_obser
     asyncio.run(run())
 
 
+def test_continuous_compact_uses_the_negotiated_eight_mark_limit():
+    class GroupProbe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            if len(self.goals) == 1:
+                assert "at most 8" in kwargs["observation"]
+                return "\n".join(f"circle {100 * i} 500 25" for i in range(1, 9)), 10, 44, 0
+            assert "at most 1" in kwargs["observation"]
+            return "done Finished", 10, 4, 0
+
+    async def run():
+        probe = GroupProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "off", takeover_guard=False, max_steps=9, ui_settle=False,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
+            result = await asyncio.wait_for(engine.run_task("Draw eight circles"), 6)
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert len(probe.goals) == 2
+            sent = [call.args[0] for call in runtime.execute.await_args_list]
+            assert len(sent) == 8 and all(mark.shape == "circle" for mark in sent)
+            assert [mark.x for mark in sent] == [round(1279 * i / 10) for i in range(1, 9)]
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("mixed", [False, True])
 def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(mixed):
     class GroupProbe(ProbeRuntime):

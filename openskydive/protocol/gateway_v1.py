@@ -48,13 +48,14 @@ def build_hello(
     resume: dict[str, Any] | None = None,
     audio: bool = True,
     actions: list[str] | None = None,
+    max_actions: int = 3,
 ) -> dict[str, Any]:
     plat = client_platform or platform.system().lower() or "unknown"
     caps: dict[str, Any] = {
         "coordinate_space": COORDINATE_SPACE,
         "action_schema": ACTIONS_SCHEMA_VERSION,
         "actions": list(canonical_action_subset(actions)),
-        "max_actions": 3,
+        "max_actions": max_actions,
         "confidence": True,
         "video": {"formats": ["image/jpeg", "image/webp"], "max_width": max_width},
     }

@@ -27,7 +27,7 @@ from aiohttp import WSMsgType, web
 from .. import __version__
 from ..config import Settings, load_settings
 from ..control_hints import observation_metadata
-from ..drawing import MAX_DRAWING_ACTIONS, additive_marks
+from ..drawing import additive_marks, drawing_action_limit
 from ..protocol.actions_v3 import CANONICAL_ACTION_SET, canonical_action_subset
 from ..protocol import (
     ACTIONS_SCHEMA_VERSION,
@@ -69,7 +69,10 @@ from .adapters import (
     TurnRequest,
     build_default_registry,
 )
-from ..protocol.client_v2 import validate_client_capabilities, validate_model_profile
+from ..protocol.client_v2 import (
+    DEFAULT_MAX_ACTIONS, MAX_ACTIONS_LIMIT, default_client_capabilities, validate_client_capabilities,
+    validate_model_profile,
+)
 from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION, require_action_capabilities
 from ..providers.transcription import AudioUploadError, read_audio_upload
 from .continuous import ContinuousInput
@@ -132,6 +135,7 @@ class GatewaySessionState:
     adapter_session: AdapterSession | None = None
     capabilities: dict[str, Any] = field(default_factory=dict)
     client_actions: set[str] | None = None
+    client_max_actions: int = DEFAULT_MAX_ACTIONS
     created_at: float = field(default_factory=time.monotonic)
     last_activity: float = field(default_factory=time.monotonic)
     closed: bool = False
@@ -395,6 +399,7 @@ class GatewayServer:
         welcomed = False
         client_platform: str | None = None
         client_actions: set[str] | None = None
+        client_max_actions = DEFAULT_MAX_ACTIONS
         attached_sessions: dict[str, GatewaySessionState] = {}
         active_audio_session_id: str | None = None
 
@@ -447,7 +452,11 @@ class GatewayServer:
                         if isinstance(client_info, dict) and client_info.get("platform"):
                             client_platform = str(client_info["platform"]).strip().lower() or None
                         caps = data.get("capabilities")
-                        raw_actions = caps.get("actions") if isinstance(caps, dict) else None
+                        require_action_capabilities(caps)
+                        client_max_actions = caps.get("max_actions", DEFAULT_MAX_ACTIONS)
+                        if type(client_max_actions) is not int or not 1 <= client_max_actions <= MAX_ACTIONS_LIMIT:
+                            raise ProtocolError(BAD_MESSAGE, "Invalid hello capabilities.max_actions")
+                        raw_actions = caps.get("actions")
                         if raw_actions is not None:
                             if not isinstance(raw_actions, list) or any(
                                 not isinstance(item, str) for item in raw_actions
@@ -496,7 +505,7 @@ class GatewayServer:
                             )
                         sess = await self._handle_session_create(
                             ws, principal, data, client_platform=client_platform,
-                            client_actions=client_actions,
+                            client_actions=client_actions, client_max_actions=client_max_actions,
                         )
                         attached_sessions[sess.session_id] = sess
                     elif mtype == "frame":
@@ -672,8 +681,6 @@ class GatewayServer:
         version = data.get("v", GATEWAY_PROTOCOL_VERSION)
         if isinstance(version, bool) or version != GATEWAY_PROTOCOL_VERSION:
             raise ProtocolError(BAD_MESSAGE, f"Unsupported gateway protocol version {version!r}")
-        require_action_capabilities(data.get("capabilities"))
-
         await self._prune_expired_sessions()
         resume = data.get("resume")
         if isinstance(resume, dict) and resume.get("session_id"):
@@ -686,6 +693,9 @@ class GatewayServer:
             sess = self.sessions.get(sid)
             if sess is not None and sess.owner_principal != principal:
                 raise ProtocolError(AUTH_FAILED, "Session resume denied for mismatched credentials")
+            max_actions = data["capabilities"].get("max_actions", DEFAULT_MAX_ACTIONS)
+            if sess is not None and sess.capabilities.get("max_actions", DEFAULT_MAX_ACTIONS) > max_actions:
+                raise ProtocolError(UNSUPPORTED_CAPABILITY, "Resumed session requires a larger action limit")
             if sess is not None and await self._resume(ws, conn_id, sess, last_seq):
                 return True, sess
             await self._send_raw(
@@ -710,9 +720,12 @@ class GatewayServer:
         adapter: InferenceAdapter,
         requirements: dict[str, Any],
         client_actions: set[str] | None = None,
+        client_max_actions: int = DEFAULT_MAX_ACTIONS,
     ) -> dict[str, Any]:
         caps = adapter.capabilities()
         require_action_capabilities({"action_schema": caps.action_schema, "coordinate_space": caps.coordinate_space})
+        if type(caps.max_actions) is not int or not 1 <= caps.max_actions <= MAX_ACTIONS_LIMIT:
+            raise ProtocolError(UNSUPPORTED_CAPABILITY, "Invalid adapter action count")
         actions = canonical_action_subset(getattr(caps, "actions", None))
         if client_actions is not None:
             actions = tuple(name for name in actions if name in client_actions)
@@ -733,7 +746,7 @@ class GatewayServer:
             "coordinate_space": caps.coordinate_space,
             "action_schema": ACTIONS_SCHEMA_VERSION,
             "actions": list(actions),
-            "max_actions": int(getattr(caps, "max_actions", 3)),
+            "max_actions": min(client_max_actions, caps.max_actions),
             "confidence": bool(getattr(caps, "confidence", False)),
             "mtp": bool(getattr(caps, "mtp", False)),
             "mtp_layers": int(getattr(caps, "mtp_layers", 0)),
@@ -778,6 +791,7 @@ class GatewayServer:
         *,
         client_platform: str | None = None,
         client_actions: set[str] | None = None,
+        client_max_actions: int = DEFAULT_MAX_ACTIONS,
     ) -> GatewaySessionState:
         request_id = str(data.get("request_id") or f"r_{uuid.uuid4().hex[:8]}")
         mode = str(data.get("mode") or "step").strip().lower()
@@ -797,9 +811,13 @@ class GatewayServer:
                     "coordinate_space": requirements.get("coordinate_space", COORDINATE_SPACE),
                 })
             if "model_profile" in metadata:
-                validate_model_profile(metadata["model_profile"])
+                model = validate_model_profile(metadata["model_profile"])
+                client_max_actions = min(client_max_actions, model["max_actions"])
+                if "client_capabilities" not in metadata:
+                    metadata["client_capabilities"] = default_client_capabilities(max_actions=client_max_actions)
             if "client_capabilities" in metadata:
-                validate_client_capabilities(metadata["client_capabilities"])
+                client = validate_client_capabilities(metadata["client_capabilities"])
+                client_max_actions = min(client_max_actions, client["max_actions"])
         except ProtocolError as exc:
             exc.request_id = request_id
             raise
@@ -835,7 +853,7 @@ class GatewayServer:
             metadata=dict(metadata),
         )
         try:
-            negotiated_caps = self._negotiate_caps(primary, requirements, client_actions)
+            negotiated_caps = self._negotiate_caps(primary, requirements, client_actions, client_max_actions)
         except ProtocolError as exc:
             if exc.request_id is None:
                 exc.request_id = request_id
@@ -877,6 +895,7 @@ class GatewayServer:
             adapter_session=adapter_session,
             capabilities=negotiated_caps,
             client_actions=client_actions,
+            client_max_actions=client_max_actions,
             live=cfg if live else None,
             ws=ws,
             on_overflow=self._on_overflow,
@@ -1027,6 +1046,8 @@ class GatewayServer:
                 turn_error: dict[str, Any] | None = None
                 completed_payload: dict[str, Any] | None = None
 
+                if drawing:
+                    req.limit_drawing(sess.capabilities["max_actions"])
                 async for ev in adapter_sess.infer(req):
                     if sess.overloaded or req.turn_id in sess.cancel_reasons:
                         raise asyncio.CancelledError()
@@ -1047,7 +1068,7 @@ class GatewayServer:
                         validated_action = validate_v3_action(ev.data.get("action"))
                         if drawing:
                             drawing_actions.append(validated_action)
-                            limit = min(MAX_DRAWING_ACTIONS, sess.capabilities.get("max_actions", MAX_DRAWING_ACTIONS))
+                            limit = drawing_action_limit(req.metadata, sess.capabilities["max_actions"])
                             if len(drawing_actions) > 1 and not additive_marks(drawing_actions, limit):
                                 raise ProtocolError(INVALID_ACTION, "Invalid overlay group", turn_id=req.turn_id)
                         allowed_actions = sess.capabilities.get("actions")
@@ -1124,7 +1145,7 @@ class GatewayServer:
                         next_adapter = sess.candidates[sess.adapter_index]
                         try:
                             new_caps = self._negotiate_caps(
-                                next_adapter, sess.requirements, sess.client_actions
+                                next_adapter, sess.requirements, sess.client_actions, sess.client_max_actions
                             )
                         except ProtocolError as exc:
                             await sess.emit_event(

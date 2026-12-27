@@ -22,6 +22,7 @@ from PIL import Image
 
 from ..config import gateway_health_url, normalize_gateway_url
 from ..websocket import handshake_error, websocket_session
+from ..protocol.client_v2 import MAX_ACTIONS_LIMIT
 from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION, MAX_SPEECH_SAMPLES, require_action_capabilities
 from ..protocol import (
     ALL_ERROR_CODES,
@@ -205,6 +206,7 @@ class GatewayClient:
                 max_width=self.max_width,
                 resume=resume,
                 actions=self.supported_action_types,
+                max_actions=MAX_ACTIONS_LIMIT,
             )
             await self._send_json(hello)
 
