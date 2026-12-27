@@ -35,7 +35,7 @@ from .desktop_stream import (
     unwrap_json_reply, validate_desktop_step, validate_pixel_reply,
 )
 from .sse import iter_sse_data, raise_for_status
-from .transcription import read_transcription
+from .transcription import normalize_whisper_language, read_transcription
 
 logger = logging.getLogger("openskydive.providers")
 
@@ -579,8 +579,8 @@ async def transcribe_openai_compat(
     form = aiohttp.FormData()
     form.add_field("file", audio_bytes, filename=filename or "voice.wav", content_type=content_type or "audio/wav")
     form.add_field("model", (model or "whisper-1").strip() or "whisper-1")
-    if language and language.strip():
-        lang = language.strip().split("-", 1)[0].lower()
+    lang = normalize_whisper_language(language)
+    if lang:
         form.add_field("language", lang)
 
     t0 = time.perf_counter()

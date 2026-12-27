@@ -19,6 +19,19 @@ class AudioUploadError(ValueError):
         self.message = message
 
 
+def normalize_whisper_language(language: str | None) -> str:
+    """Normalize a spoken language tag for Whisper-compatible endpoints.
+
+    Empty or ``auto`` omits the parameter so the backend auto-detects.
+    Cantonese (``yue``) falls back to ``zh`` because OpenAI Whisper rejects ``yue``.
+    """
+    raw = str(language or "").strip().lower()
+    if not raw or raw == "auto":
+        return ""
+    base = raw.split("-", 1)[0].split("_", 1)[0]
+    return "zh" if base == "yue" else base
+
+
 def _audio_filename_for_content_type(content_type: str) -> str:
     low = content_type.lower()
     if "webm" in low:

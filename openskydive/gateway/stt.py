@@ -22,6 +22,7 @@ import time
 from typing import Any
 
 from ..providers.openai_compat import transcribe_openai_compat
+from ..providers.transcription import normalize_whisper_language
 from .streaming_asr import (
     MAX_DECODED_SAMPLES,
     SAMPLE_RATE,
@@ -168,10 +169,10 @@ class GatewaySTT:
                 self._sherpa_engine = SherpaStreamingASR(models_dir=self._sherpa_dir)
             return self._sherpa_engine
 
-    def create_stream_session(self) -> SenseVoiceVadSession | StreamingASRSession:
+    def create_stream_session(self, language: str = "") -> SenseVoiceVadSession | StreamingASRSession:
         """Create a per-WebSocket streaming ASR session (Silero VAD + SenseVoice or Paraformer)."""
         if self.mode == "sensevoice":
-            return self._ensure_sensevoice_engine().create_session()
+            return self._ensure_sensevoice_engine().create_session(language=language)
         if self.mode == "paraformer":
             return self._ensure_sherpa_engine().create_session()
         raise RuntimeError(f"Streaming ASR is unavailable in mode={self.mode!r}")
@@ -212,7 +213,7 @@ class GatewaySTT:
 
     def _transcribe_local_sync(self, audio_bytes: bytes, language: str = "") -> dict[str, Any]:
         t0 = time.monotonic()
-        lang = (language or "").strip() or None
+        lang = normalize_whisper_language(language) or None
 
         def result(text: str, detected: str) -> dict[str, Any]:
             return {
@@ -315,11 +316,11 @@ class GatewaySTT:
                 filename=filename,
                 content_type=content_type,
                 model=(model or self.model_name or "whisper-1"),
-                language=language,
+                language=normalize_whisper_language(language),
             )
         if self.mode == "sensevoice":
             engine = self._ensure_sensevoice_engine()
-            return await asyncio.to_thread(engine.transcribe_wav_sync, audio_bytes)
+            return await asyncio.to_thread(engine.transcribe_wav_sync, audio_bytes, language)
         if self.mode == "paraformer":
             engine = self._ensure_sherpa_engine()
             return await asyncio.to_thread(engine.transcribe_wav_sync, audio_bytes)

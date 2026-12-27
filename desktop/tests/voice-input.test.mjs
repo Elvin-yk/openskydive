@@ -9,6 +9,7 @@ import {
   cannotTranscribe, catalogNotice, checkable, connectionChanged, localAsrError, speechEndpoint, usesLocalAsr,
 } from "../src/shared/connection.ts";
 import { DaemonClient, abstainedFilenameDraft, plannerSummary, SpeechCapture, speechDisposition, validVoiceText } from "../src/shared/client.ts";
+import { defaultVoiceLanguage, resolveUiLanguage, resolveVoiceLanguage } from "../src/shared/i18n.ts";
 import {
   cancelNarration, FILE_TRANSCRIPTION_SILENCE_MS, isLikelyVoiceNoiseWhenIdle, isNarrationPlaying,
   isStrictVoicePolicy, isVoiceStopCommand, shouldAutoSendSpokenDraft, speakNarration, VoiceAudioPipeline,
@@ -1734,5 +1735,60 @@ test("spoken draft auto-send is tiered by execution policy", () => {
       disposition: "send", autoSendEnabled: true, hasDraft: false, hasManualDraft: false, policy,
       originState: "waiting_user", currentState: "waiting_user", daemonReviewRequired: false,
     }), true);
+  }
+});
+
+test("UI language fallback and voice language defaults/routing stay consistent", () => {
+  assert.equal(resolveUiLanguage("zh-TW"), "zh-CN");
+  assert.equal(resolveUiLanguage("zh-Hans-CN"), "zh-CN");
+  assert.equal(resolveUiLanguage("en-GB"), "en");
+  assert.equal(resolveUiLanguage("fr-FR"), "en");
+  assert.equal(resolveUiLanguage(""), "en");
+
+  assert.equal(defaultVoiceLanguage("zh-CN"), "zh");
+  assert.equal(defaultVoiceLanguage("en"), "en");
+  assert.equal(defaultVoiceLanguage(""), "");
+  assert.equal(resolveVoiceLanguage("", "zh-CN"), "zh");
+  assert.equal(resolveVoiceLanguage("", "en"), "en");
+  assert.equal(resolveVoiceLanguage("", ""), "");
+  assert.equal(resolveVoiceLanguage("auto", "zh-CN"), "auto");
+  assert.equal(resolveVoiceLanguage("ja", "zh-CN"), "ja");
+
+  for (const voice of ["stream", "whisper", "shared", "gateway"]) {
+    const saved = {
+      provider: "openai", model: "gpt-4o", base_url: "https://api.openai.com/v1",
+      effective_base_url: "https://api.openai.com/v1", has_api_key: true,
+      gateway_url: voice === "gateway" ? LOCAL_GATEWAY : "",
+      gateway_profile: voice === "gateway" ? "step" : "auto",
+      voice_input: voice, stt_base_url: voice === "stream" ? LOCAL_ASR : "https://api.openai.com/v1",
+      stt_model: "whisper-1", voice_lang: "", policy: "balanced",
+    };
+    for (const lang of ["", "auto", "zh", "yue"]) {
+      const draft = { ...connectionDraft(saved), language: lang };
+      assert.equal(settingsPatch(draft, saved).voice_lang, lang, `${voice}:${lang}`);
+    }
+  }
+
+  const origWs = globalThis.WebSocket;
+  const origWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const urls = [];
+  globalThis.WebSocket = class {
+    constructor(url) { urls.push(String(url)); this.readyState = 1; }
+    close() {}
+  };
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { setTimeout: () => 1, clearTimeout: () => {} },
+  });
+  try {
+    const client = new DaemonClient("http://127.0.0.1:9998", "ws://127.0.0.1:9998/ws", {});
+    client.openStreamingAudio({}, 3, "zh");
+    client.openStreamingAudio({}, 3, "");
+    assert.equal(new URL(urls[0]).searchParams.get("language"), "zh");
+    assert.equal(new URL(urls[1]).searchParams.has("language"), false);
+  } finally {
+    globalThis.WebSocket = origWs;
+    if (origWindow) Object.defineProperty(globalThis, "window", origWindow);
+    else delete globalThis.window;
   }
 });

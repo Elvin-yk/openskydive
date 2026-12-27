@@ -598,6 +598,18 @@ class SenseVoiceVadSession:
             return self._finalize_locked(reason="flush")
 
 
+SENSEVOICE_LANGUAGES = frozenset({"auto", "zh", "en", "ja", "ko", "yue"})
+
+
+def normalize_sensevoice_language(language: str | None) -> str:
+    """Return a language tag accepted by sherpa-onnx SenseVoice (default ``auto``)."""
+    raw = str(language or "").strip().lower()
+    if not raw or raw == "auto":
+        return "auto"
+    base = raw.split("-", 1)[0].split("_", 1)[0]
+    return base if base in SENSEVOICE_LANGUAGES else "auto"
+
+
 class SenseVoiceVadASR:
     """Thread-safe factory for SenseVoice-Small (int8) + Silero VAD (~60-100ms CPU, 0 VRAM)."""
 
@@ -611,6 +623,7 @@ class SenseVoiceVadASR:
         idle_silence_ms: int = 520,
         active_silence_ms: int = 260,
         partial_interval_ms: int = 220,
+        default_language: str = "auto",
     ) -> None:
         def _env_int(name: str, default: int) -> int:
             raw = (os.environ.get(name) or "").strip()
@@ -628,8 +641,11 @@ class SenseVoiceVadASR:
         self.partial_interval_ms = _env_int("OPENSKYDIVE_STT_PARTIAL_INTERVAL_MS", int(partial_interval_ms))
         self.semantic_endpoint = (os.environ.get("OPENSKYDIVE_STT_SEMANTIC_ENDPOINT", "1").strip().lower() not in {"0", "false", "no", "off"})
         self.use_itn = os.environ.get("OPENSKYDIVE_STT_USE_ITN", "1").strip().lower() not in {"0", "false", "no", "off"}
+        self.default_language = normalize_sensevoice_language(default_language)
         self._lock = threading.Lock()
         self._recognizer: Any = None
+        self._recognizer_lang: str = self.default_language
+        self._model_paths: tuple[Path, Path, Path | None] | None = None
         self._vad_path: Path | None = None
         self._using_energy_vad = False
 
@@ -643,50 +659,58 @@ class SenseVoiceVadASR:
         self._ensure_loaded()
         return True
 
-    def _ensure_loaded(self) -> tuple[Any, Path | None]:
-        if self._recognizer is not None:
+    def _ensure_loaded(self, language: str | None = None) -> tuple[Any, Path | None]:
+        target = normalize_sensevoice_language(language if language is not None else self.default_language)
+        if self._recognizer is not None and self._recognizer_lang == target:
             return self._recognizer, self._vad_path
         with self._lock:
-            if self._recognizer is not None:
+            if self._recognizer is not None and self._recognizer_lang == target:
                 return self._recognizer, self._vad_path
             import sherpa_onnx
 
             t0 = time.monotonic()
-            try:
-                model_path, tokens_path, vad_path = ensure_sensevoice_models(self.models_dir)
-                self._using_energy_vad = False
-            except Exception as exc:  # noqa: BLE001
-                base_found = _find_sensevoice_base_files(self.models_dir)
-                if base_found is None:
-                    raise
-                model_path, tokens_path, vad_path = base_found
-                if vad_path is None:
-                    self._using_energy_vad = True
-                    logger.warning(
-                        "Silero VAD unavailable (%s); falling back to RMS energy VAD.", exc
-                    )
-            logger.info("Loading sherpa-onnx SenseVoice-Small (%s) on CPU...", model_path.name)
+            if self._model_paths is None:
+                try:
+                    model_path, tokens_path, vad_path = ensure_sensevoice_models(self.models_dir)
+                    self._using_energy_vad = False
+                except Exception as exc:  # noqa: BLE001
+                    base_found = _find_sensevoice_base_files(self.models_dir)
+                    if base_found is None:
+                        raise
+                    model_path, tokens_path, vad_path = base_found
+                    if vad_path is None:
+                        self._using_energy_vad = True
+                        logger.warning(
+                            "Silero VAD unavailable (%s); falling back to RMS energy VAD.", exc
+                        )
+                self._model_paths = (model_path, tokens_path, vad_path)
+            else:
+                model_path, tokens_path, vad_path = self._model_paths
+            logger.info("Loading sherpa-onnx SenseVoice-Small (%s, language=%s) on CPU...", model_path.name, target)
+            # Replace the single recognizer instance so only one ~240 MB model stays resident.
             self._recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
                 model=str(model_path),
                 tokens=str(tokens_path),
                 num_threads=self.num_threads,
                 sample_rate=SAMPLE_RATE,
                 use_itn=self.use_itn,
-                language="auto",
+                language=target,
                 provider="cpu",
             )
+            self._recognizer_lang = target
             self._vad_path = vad_path
             logger.info(
-                "Loaded sherpa-onnx SenseVoice-Small + %s in %d ms",
+                "Loaded sherpa-onnx SenseVoice-Small (%s) + %s in %d ms",
+                target,
                 "energy-vad-fallback" if self._using_energy_vad else "Silero VAD",
                 int((time.monotonic() - t0) * 1000),
             )
             return self._recognizer, self._vad_path
 
-    def create_session(self) -> SenseVoiceVadSession:
+    def create_session(self, language: str = "") -> SenseVoiceVadSession:
         import sherpa_onnx
 
-        recognizer, vad_path = self._ensure_loaded()
+        recognizer, vad_path = self._ensure_loaded(language or self.default_language)
         vad: Any
         if vad_path is not None:
             try:
@@ -717,7 +741,7 @@ class SenseVoiceVadASR:
             semantic_endpoint=self.semantic_endpoint,
         )
 
-    def transcribe_wav_sync(self, audio_bytes: bytes) -> dict[str, Any]:
+    def transcribe_wav_sync(self, audio_bytes: bytes, language: str = "") -> dict[str, Any]:
         """Ultra-fast (~60-100ms CPU) batch transcription of a PCM16 WAV clip via SenseVoice-Small."""
         t0 = time.monotonic()
         try:
@@ -731,7 +755,8 @@ class SenseVoiceVadASR:
                     "error": "SenseVoice expects 16-bit PCM WAV audio.",
                     "backend": self.backend_name,
                 }
-            recognizer, _ = self._ensure_loaded()
+            target = normalize_sensevoice_language(language or self.default_language)
+            recognizer, _ = self._ensure_loaded(target)
             stream = recognizer.create_stream()
             stream.accept_waveform(SAMPLE_RATE, samples)
             recognizer.decode_stream(stream)
@@ -742,7 +767,7 @@ class SenseVoiceVadASR:
                 "status": 200,
                 "latency_ms": ms,
                 "text": text,
-                "language": "auto",
+                "language": target,
                 "backend": self.backend_name,
             }
         except AudioTooLong as exc:

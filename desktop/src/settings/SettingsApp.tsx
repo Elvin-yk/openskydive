@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { LANGUAGES, sentences, t } from "../shared/i18n";
+import { sentences, t } from "../shared/i18n";
 import { LocalAsrPanel } from "./LocalAsrPanel";
 import { daemonHeaders } from "../shared/client";
 import {
@@ -12,8 +12,9 @@ import { Orb } from "../shared/Orb";
 import { POLICIES } from "../shared/policy";
 import type { ClientSettings, GatewayTestResult } from "../shared/types";
 import {
-  ApiAdvancedFields, ApiFields, CHECK_HINT, CompactDestinations, GatewayFields, LocalAFields, LogLink,
-  SimpleLocalFields, SimpleVoiceToggle, Toggle, useApiCheck, VoiceFields, type Editor, type Protocols,
+  ApiAdvancedFields, ApiFields, CHECK_HINT, CompactDestinations, GatewayFields, InterfaceLanguageSelect,
+  LocalAFields, LogLink, SimpleLocalFields, SimpleVoiceToggle, SpokenLanguageField, Toggle, useApiCheck,
+  VoiceFields, type Editor, type Protocols,
 } from "./ConnectionForm";
 
 const DEFAULT_HTTP = "http://127.0.0.1:9998";
@@ -385,6 +386,7 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
                 <h2>{t("Voice")}</h2>
               </div>
               <SimpleVoiceToggle {...editor} mode={mode} capabilities={probeCaps} />
+              <SpokenLanguageField {...editor} capabilities={probeCaps} />
               {usesLocalAsr(draft, saved) && <LocalAsrPanel key={saved.connection_revision}
                 http={http} token={token} saved={saved} autoDownload={fetchVoice} />}
             </section>
@@ -459,7 +461,6 @@ export function SettingsApp() {
   const [initial, setInitial] = useState<{ http: string; token: string; settings: ClientSettings; protocols: Protocols } | null>(null);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [restart, setRestart] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -486,21 +487,12 @@ export function SettingsApp() {
     return () => controller.abort();
   }, [attempt]);
 
-  const setLanguage = window.skydiveShell?.setLanguage;
   return (
     <div className={mac ? "settings-shell mac" : "settings-shell"}>
       <header>
         <span className="orb"><Orb mood="idle" size={18} /></span><strong>{t("Settings")}</strong>
         {shared && <span title={t("Remote control and screen recording can see the settings in this window")}>{t("Visible when sharing")}</span>}
-        {setLanguage && <label className="language">{t("Language")}
-          <select defaultValue={window.skydiveShell?.languageChoice} onChange={event => {
-            void setLanguage(event.target.value).then(setRestart);
-          }}>
-            <option value="">{t("System language")}</option>
-            {Object.entries(LANGUAGES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-          </select>
-          {restart && <button type="button" className="link" onClick={() => window.skydiveShell?.relaunch?.()}>{t("Restart to apply")}</button>}
-        </label>}
+        <InterfaceLanguageSelect />
         {!mac && <div className="window-controls">
           <button type="button" title={t("Minimize")} onClick={() => window.skydiveShell?.minimizeSettings()}>—</button>
           <button type="button" title={t("Close Settings")} onClick={() => window.skydiveShell?.closeSettings()}>✕</button>

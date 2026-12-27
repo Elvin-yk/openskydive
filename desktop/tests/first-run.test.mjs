@@ -20,13 +20,19 @@ function shell({ platform = "darwin", packaged = true, argv = ["app"], env = {},
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => { ipcMain[name] = handler; };
   class Window extends EventEmitter {
-    webContents = Object.assign(new EventEmitter(), { send: noop, setWindowOpenHandler: noop });
+    webContents = Object.assign(new EventEmitter(), {
+      send: noop,
+      setWindowOpenHandler: noop,
+      reload: () => calls.push(["reload", this.url]),
+    });
     visible = false;
     protected = false;
     constructor(options) { super(); this.options = options; }
     removeMenu = noop;
     setVisibleOnAllWorkspaces = noop;
     setAlwaysOnTop = noop;
+    isAlwaysOnTop = () => true;
+    setTitle = title => { this.title = title; };
     isDestroyed = () => false;
     isVisible = () => this.visible;
     isFocused = () => false;
@@ -44,7 +50,7 @@ function shell({ platform = "darwin", packaged = true, argv = ["app"], env = {},
       getPreferredSystemLanguages: () => languages,
       quit: () => calls.push(["quit"]), relaunch: options => calls.push(["relaunch", [...options.args]]),
     },
-    BrowserWindow: Window, ipcMain, nativeImage: { createFromBuffer: noop }, nativeTheme: {},
+    BrowserWindow: Window, ipcMain, Menu: { buildFromTemplate: items => items }, nativeImage: { createFromBuffer: noop }, nativeTheme: {},
     desktopCapturer: { getSources: async options => { calls.push(["sources", options.thumbnailSize.width]); return []; } },
     shell: { openExternal: async url => { calls.push(["open", url]); } },
     systemPreferences: {
@@ -60,7 +66,7 @@ function shell({ platform = "darwin", packaged = true, argv = ["app"], env = {},
     uiBaseUrl = "http://localhost";
     loadLanguage();
     setupIpc();
-    ({ RUN_MODE, needsWelcome, openWelcomeWindow, openSettingsWindow, loadLanguage, restartApp, resolvePythonExecutable, createHudWindow,
+    ({ RUN_MODE, needsWelcome, openWelcomeWindow, openSettingsWindow, loadLanguage, restartApp, resolvePythonExecutable, createHudWindow, buildTrayMenu,
        get hudWin() { return hudWin; }, get welcomeWin() { return welcomeWin; },
        get settingsWin() { return settingsWin; } });
   `, {
@@ -140,18 +146,81 @@ test("the interface follows the system language until Settings names one", async
   const current = () => { const event = {}; ipcMain.emit("skydive:language", event); return { ...event.returnValue }; };
   const choose = (sender, value) => ipcMain["settings:language"]({ sender }, value);
   assert.deepEqual(current(), { language: "zh-CN", choice: "" });
+  api.createHudWindow("http://localhost");
   api.openSettingsWindow();
-  const page = api.settingsWin.webContents;
+  api.openWelcomeWindow("model");
+  const settingsPage = api.settingsWin.webContents;
+  const welcomePage = api.welcomeWin.webContents;
+  const hudPage = api.hudWin.webContents;
   assert.equal(await choose({}, "en"), false);
-  assert.equal(await choose(page, "../config"), false);
+  assert.equal(await choose(settingsPage, "../config"), false);
   assert.deepEqual(calls, []);
-  assert.equal(await choose(page, "en"), true);
-  assert.deepEqual(calls, [["write", join("user-data", "language")]]);
-  api.loadLanguage();
+  // Switching to a different language live-reloads open idle windows and returns false (no restart needed).
+  assert.equal(await choose(settingsPage, "en"), false);
   assert.deepEqual(current(), { language: "en", choice: "en" });
-  await choose(page, "");
-  api.loadLanguage();
+  assert.equal(api.settingsWin.title, "OpenSkydive Settings");
+  assert.equal(api.welcomeWin.title, "Welcome to OpenSkydive");
+  assert.deepEqual(calls, [
+    ["write", join("user-data", "language")],
+    ["reload", "http://localhost/hud.html"],
+    ["reload", "http://localhost/settings.html"],
+    ["reload", "http://localhost/welcome.html#model"],
+  ]);
+  calls.length = 0;
+  // Choosing the same effective language skips reloading.
+  assert.equal(await choose(welcomePage, "en"), false);
+  assert.deepEqual(calls, [["write", join("user-data", "language")]]);
+  calls.length = 0;
+  // While a task is running (policyMenu.locked), defer HUD reload and return true.
+  ipcMain.emit("hud:policy-menu", { sender: hudPage }, { locked: true, items: [] });
+  assert.equal(await choose(welcomePage, ""), true);
   assert.deepEqual(current(), { language: "zh-CN", choice: "" });
+  assert.equal(api.settingsWin.title, "OpenSkydive 设置");
+  assert.deepEqual(calls, [
+    ["write", join("user-data", "language")],
+    ["reload", "http://localhost/settings.html"],
+    ["reload", "http://localhost/welcome.html#model"],
+  ]);
+  calls.length = 0;
+  // Tray menu exposes Interface language radio items that update and reload idle windows.
+  const menu = api.buildTrayMenu();
+  const langItem = menu.find(item => item.label === "界面语言");
+  assert.ok(langItem && Array.isArray(langItem.submenu));
+  assert.deepEqual(Array.from(langItem.submenu, item => [item.label, item.type, item.checked]), [
+    ["跟随系统", "radio", true],
+    ["English", "radio", false],
+    ["简体中文", "radio", false],
+  ]);
+  ipcMain.emit("hud:policy-menu", { sender: hudPage }, { locked: false, items: [] });
+  langItem.submenu[1].click();
+  assert.deepEqual(current(), { language: "en", choice: "en" });
+  assert.deepEqual(calls, [
+    ["write", join("user-data", "language")],
+    ["reload", "http://localhost/hud.html"],
+    ["reload", "http://localhost/settings.html"],
+    ["reload", "http://localhost/welcome.html#model"],
+  ]);
+  calls.length = 0;
+  // Unsaved Settings edits defer reloading settingsWin and return true.
+  ipcMain.emit("settings:unsaved", { sender: settingsPage }, true);
+  assert.equal(await choose(settingsPage, "zh-CN"), true);
+  assert.deepEqual(current(), { language: "zh-CN", choice: "zh-CN" });
+  assert.deepEqual(calls, [
+    ["write", join("user-data", "language")],
+    ["reload", "http://localhost/hud.html"],
+    ["reload", "http://localhost/welcome.html#model"],
+  ]);
+  calls.length = 0;
+  // settings:relaunch is accepted from Welcome and Settings, and ignored from untrusted senders.
+  ipcMain.emit("settings:relaunch", { sender: {} });
+  assert.deepEqual(calls, []);
+  ipcMain.emit("settings:relaunch", { sender: welcomePage });
+  assert.equal(calls[0][0], "relaunch");
+  assert.equal(calls[1][0], "quit");
+  calls.length = 0;
+  ipcMain.emit("settings:relaunch", { sender: settingsPage });
+  assert.equal(calls[0][0], "relaunch");
+  assert.equal(calls[1][0], "quit");
 });
 
 test("the demo flag selects the virtual desktop and can be left again", async () => {

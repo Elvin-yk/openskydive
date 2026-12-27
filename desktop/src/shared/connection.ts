@@ -857,7 +857,7 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
     patch.stt_model = d.sttModel.trim();
   }
   if (["gateway", "whisper", "shared", "stream"].includes(input)) {
-    if (input !== "stream" && d.profile !== "continuous") patch.voice_lang = d.language;
+    patch.voice_lang = d.language;
     patch.voice_auto_send = d.autoSend;
   }
   return patch;

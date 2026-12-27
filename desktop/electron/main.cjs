@@ -107,6 +107,7 @@ let focusPending = false;
 // ------------------------------------------------------------------ Interface language
 // English text in the code is the key. Every file in locales/ translates it.
 const LOCALES = path.join(__dirname, "..", "locales");
+const LANGUAGE_NAMES = { en: "English", "zh-CN": "简体中文" };
 let language = "en";
 let messages = {};
 
@@ -979,6 +980,55 @@ function permissionsItem() {
   };
 }
 
+function applyLanguage(value) {
+  if (value !== "" && !languages().includes(value)) return false;
+  const prev = language;
+  fs.writeFileSync(languageFile(), `${value}\n`);
+  loadLanguage();
+  if (tray && process.platform === "darwin") tray.setContextMenu(buildTrayMenu());
+  if (language === prev) return false;
+  if (tray) {
+    tray.setToolTip(t("OpenSkydive · Click to type · Right-click for the menu"));
+  }
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.setTitle?.(t("OpenSkydive Settings"));
+  if (welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.setTitle?.(t("Welcome to OpenSkydive"));
+  let deferred = false;
+  if (hudWin && !hudWin.isDestroyed()) {
+    if (policyMenu?.locked) deferred = true;
+    else hudWin.webContents.reload?.();
+  }
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    if (settingsUnsaved) deferred = true;
+    else settingsWin.webContents.reload?.();
+  }
+  if (welcomeWin && !welcomeWin.isDestroyed()) {
+    welcomeWin.webContents.reload?.();
+  }
+  return deferred;
+}
+
+function languageMenuItem() {
+  const choice = languageChoice();
+  const known = languages();
+  return {
+    label: t("Interface language"),
+    submenu: [
+      {
+        label: t("System language"),
+        type: "radio",
+        checked: choice === "",
+        click: () => { applyLanguage(""); },
+      },
+      ...known.map((id) => ({
+        label: LANGUAGE_NAMES[id] || id,
+        type: "radio",
+        checked: choice === id,
+        click: () => { applyLanguage(id); },
+      })),
+    ],
+  };
+}
+
 function buildTrayMenu() {
   const visible = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isVisible());
   const pinned = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isAlwaysOnTop());
@@ -1042,6 +1092,7 @@ function buildTrayMenu() {
       label: t("Settings…"),
       click: () => openSettingsWindow(),
     },
+    languageMenuItem(),
     ...(RUN_MODE === "demo"
       ? [{ label: t("Leave the demo and use the real desktop"), click: () => restartApp(false) }]
       : [{ label: t("Setup guide…"), click: () => openWelcomeWindow() }]),
@@ -1121,13 +1172,15 @@ function setupIpc() {
   });
 
   const fromSettings = (event) => Boolean(settingsWin && !settingsWin.isDestroyed() && event.sender === settingsWin.webContents);
-  // Reports whether the next launch will look different. A running task keeps its windows.
+  const fromWelcome = (event) => Boolean(welcomeWin && !welcomeWin.isDestroyed() && event.sender === welcomeWin.webContents);
+  // Returns true when live reload was deferred (active task or unsaved settings).
   ipcMain.handle("settings:language", (event, value) => {
-    if (!fromSettings(event) || (value !== "" && !languages().includes(value))) return false;
-    fs.writeFileSync(languageFile(), `${value}\n`);
-    return true;
+    if (!fromSettings(event) && !fromWelcome(event)) return false;
+    return applyLanguage(value);
   });
-  ipcMain.on("settings:relaunch", (event) => { if (fromSettings(event)) void restartApp(RUN_MODE === "demo"); });
+  ipcMain.on("settings:relaunch", (event) => {
+    if (fromSettings(event) || fromWelcome(event)) void restartApp(RUN_MODE === "demo");
+  });
 
   ipcMain.on("hud:set-layout", (_event, layout) => {
     if (!hudWin || hudWin.isDestroyed()) return;
@@ -1291,7 +1344,6 @@ function setupIpc() {
     openSettingsWindow();
   });
 
-  const fromWelcome = (event) => Boolean(welcomeWin && !welcomeWin.isDestroyed() && event.sender === welcomeWin.webContents);
   ipcMain.on("skydive:open-key-page", (event, service) => {
     if ((fromWelcome(event) || fromSettings(event)) && Object.hasOwn(KEY_PAGES, service)) void shell.openExternal(KEY_PAGES[service]);
   });

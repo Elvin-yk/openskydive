@@ -6,7 +6,7 @@ import {
   localAKindOf, localAsrFields, ownApi, savedApiKey, savedSpeechKey, serviceForKey, serviceOf, supportsSharedStt, uiModeOf, usesLocalAsr,
   visualProfileLabel, voiceChoices, type ApiService, type ConnectionDraft, type LocalAKind, type UiMode,
 } from "../shared/connection";
-import { t } from "../shared/i18n";
+import { defaultVoiceLanguage, LANGUAGES, t, UI_LANGUAGE } from "../shared/i18n";
 import type { ClientSettings, GatewayCapabilities, VoiceInput, VoiceRoute } from "../shared/types";
 
 export type Protocols = Record<string, { label: string; base_url: string; model: string }>;
@@ -16,11 +16,51 @@ export type Editor = {
   update: (changes: Partial<ConnectionDraft>) => void;
 };
 
-// Whisper codes in their own names. Automatic detection covers the rest.
+// Whisper and SenseVoice codes in their own names.
 const SPOKEN_LANGUAGES: Record<string, string> = {
-  en: "English", zh: "中文", ja: "日本語", ko: "한국어", es: "Español", fr: "Français", de: "Deutsch",
+  en: "English", zh: "中文", yue: "粵語", ja: "日本語", ko: "한국어", es: "Español", fr: "Français", de: "Deutsch",
   pt: "Português", it: "Italiano", ru: "Русский", ar: "العربية", hi: "हिन्दी",
 };
+const SENSEVOICE_LANG_CODES = ["zh", "en", "yue", "ja", "ko"];
+
+export function InterfaceLanguageSelect() {
+  const [restart, setRestart] = useState(false);
+  const setLanguage = window.skydiveShell?.setLanguage;
+  if (!setLanguage) return null;
+  return (
+    <label className="language">{t("Interface language")}
+      <select defaultValue={window.skydiveShell?.languageChoice} onChange={event => {
+        void setLanguage(event.target.value).then(setRestart);
+      }}>
+        <option value="">{t("System language")}</option>
+        {Object.entries(LANGUAGES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      </select>
+      {restart && <button type="button" className="link" onClick={() => window.skydiveShell?.relaunch?.()}>{t("Restart to apply")}</button>}
+    </label>
+  );
+}
+
+export function SpokenLanguageField({ draft: d, saved, update, capabilities }: Editor & { capabilities?: GatewayCapabilities | null }) {
+  const voice = draftVoice(d, saved, capabilities);
+  if (!["shared", "whisper", "gateway", "stream"].includes(voice)) return null;
+  const local = usesLocalAsr(d, saved);
+  const codes = local || voice === "stream" ? SENSEVOICE_LANG_CODES : Object.keys(SPOKEN_LANGUAGES);
+  const defaultCode = defaultVoiceLanguage(UI_LANGUAGE);
+  const defaultLabel = defaultCode ? SPOKEN_LANGUAGES[defaultCode] : "";
+  return (
+    <label className="field">
+      {t("Spoken language")}
+      <select value={d.language} onChange={e => update({ language: e.target.value })}>
+        <option value="">{defaultLabel ? t("Follow interface language ({language})", { language: defaultLabel }) : t("Follow interface language")}</option>
+        <option value="auto">{t("Detect automatically")}</option>
+        {codes.map(id => <option key={id} value={id}>{SPOKEN_LANGUAGES[id]}</option>)}
+        {d.language && d.language !== "auto" && !codes.includes(d.language) && (
+          <option value={d.language}>{SPOKEN_LANGUAGES[d.language] || d.language}</option>
+        )}
+      </select>
+    </label>
+  );
+}
 
 export const voiceLabels: Record<VoiceRoute, string> = {
   off: t("Keyboard only"),
@@ -423,22 +463,12 @@ export function VoiceFields({ draft: d, saved, update, capabilities }: Editor & 
           <p>{t("A key is set, so this only connects to an existing service. Choose “This computer (offline)” to clear the key and start it automatically.")}</p>}
       </>}
       {transcribes && <>
-        {!streaming && <div className={voice === "gateway" ? "" : "fields"}>
-          {voice !== "gateway" && <label className="field">
-            {t("Transcription model")}
-            <input list="stt-list" value={d.sttModel} onChange={e => update({ sttModel: e.target.value })} />
-            <datalist id="stt-list">{["whisper-1", "gpt-transcribe", "gpt-4o-mini-transcribe", "whisper-large-v3-turbo", "FunAudioLLM/SenseVoiceSmall"]
-              .map(model => <option key={model} value={model} />)}</datalist>
-          </label>}
-          <label className="field">
-            {t("Spoken language")}
-            <select value={d.language} onChange={e => update({ language: e.target.value })}>
-              <option value="">{t("Detect automatically")}</option>
-              {Object.entries(SPOKEN_LANGUAGES).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-              {d.language && !(d.language in SPOKEN_LANGUAGES) && <option value={d.language}>{d.language}</option>}
-            </select>
-          </label>
-        </div>}
+        {!streaming && voice !== "gateway" && <label className="field">
+          {t("Transcription model")}
+          <input list="stt-list" value={d.sttModel} onChange={e => update({ sttModel: e.target.value })} />
+          <datalist id="stt-list">{["whisper-1", "gpt-transcribe", "gpt-4o-mini-transcribe", "whisper-large-v3-turbo", "FunAudioLLM/SenseVoiceSmall"]
+            .map(model => <option key={model} value={model} />)}</datalist>
+        </label>}
         <Toggle label={t("Send automatically when the transcript is final")} checked={d.autoSend} change={autoSend => update({ autoSend })} />
       </>}
       <Toggle label={t("Read questions and results aloud")} checked={d.tts} change={tts => update({ tts })} />
@@ -497,7 +527,7 @@ export function SimpleVoiceToggle({ draft: d, saved, update, mode, capabilities 
   return (
     <>
       <Toggle label={label} checked={checked} change={toggle} />
-      {isB && voice === "native" && <p>{t("Voice and screen are processed together by the local model.")}</p>}
+      {isB && voice === "native" && <p>{t("Voice and screen are processed together by the local model.")}{" "}{t("Native live voice detects multiple languages automatically.")}</p>}
       {voice === "off" && <p>{t("Typing only.")}</p>}
       {unsupported && <p>{t("{service} can't turn speech into text. Turn this on to use offline voice on this computer.", { service: serviceOf(d)!.name })}</p>}
       {customVoice && <p>{t("Custom voice option is active ({label}). Change it in Advanced settings.", { label: voiceLabels[voice] })}</p>}

@@ -1442,8 +1442,9 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
             await ws.close()
             return ws
 
+        language = str(request.query.get("language") or "").strip()
         try:
-            asr_session = await asyncio.to_thread(gateway.stt.create_stream_session)
+            asr_session = await asyncio.to_thread(gateway.stt.create_stream_session, language)
         except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to initialize streaming ASR session: %s", exc)
             await ws.send_json(

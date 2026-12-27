@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ApiFields, CHECK_HINT, CompactDestinations, LogLink, SimpleLocalFields, SimpleVoiceToggle,
+  ApiFields, CHECK_HINT, CompactDestinations, InterfaceLanguageSelect, LogLink, SimpleLocalFields, SimpleVoiceToggle,
   useApiCheck, type Editor, type Protocols,
 } from "../settings/ConnectionForm";
 import { LocalAsrPanel } from "../settings/LocalAsrPanel";
@@ -18,6 +18,7 @@ import type { ClientSettings, DesktopAccess, GatewayTestResult } from "../shared
 
 const DEFAULT_HTTP = "http://127.0.0.1:9998";
 
+const WELCOME_STEPS: Step[] = ["intro", "access", "model", "ready"];
 type Step = "intro" | "access" | "model" | "ready";
 type Notice = { ok: boolean; text: string };
 type AccessKind = "screen" | "accessibility" | "microphone";
@@ -189,7 +190,10 @@ export function WelcomeApp() {
   const [draft, setDraft] = useState<ConnectionDraft | null>(null);
   const [protocols, setProtocols] = useState<Protocols>({});
   const [access, setAccess] = useState<DesktopAccess | null>(null);
-  const [step, setStep] = useState<Step>(() => location.hash === "#model" ? "model" : "intro");
+  const [step, setStep] = useState<Step>(() => {
+    const hash = location.hash.replace(/^#/, "") as Step;
+    return WELCOME_STEPS.includes(hash) ? hash : "intro";
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const main = useRef<HTMLElement | null>(null);
@@ -231,7 +235,10 @@ export function WelcomeApp() {
     return () => { live = false; };
   }, [refresh]);
 
-  useEffect(() => { main.current?.scrollTo(0, 0); }, [step]);
+  useEffect(() => {
+    main.current?.scrollTo(0, 0);
+    if (window.location.hash !== `#${step}`) window.history.replaceState(null, "", `#${step}`);
+  }, [step]);
 
   // Only macOS gates these per application. Elsewhere the step has nothing to ask.
   const steps: Step[] = access?.permissions ? ["intro", "access", "model", "ready"] : ["intro", "model", "ready"];
@@ -334,7 +341,9 @@ export function WelcomeApp() {
 
   return (
     <div className={`welcome ${step}`}>
-      <div className="titlebar" />
+      <header className={access?.platform === "darwin" ? "welcome-header mac" : "welcome-header"}>
+        <InterfaceLanguageSelect />
+      </header>
       <main ref={main}>
         <fieldset disabled={busy}>
           {step === "intro" && <div className="hero">

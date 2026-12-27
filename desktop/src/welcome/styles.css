@@ -2,6 +2,22 @@
 
 .welcome { height: 100%; display: flex; flex-direction: column; }
 .titlebar { flex: none; height: 34px; -webkit-app-region: drag; }
+.welcome-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 44px;
+  padding: 0 20px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.welcome-header.mac { padding-left: 88px; }
+.welcome-header .language { display: flex; align-items: center; gap: 8px; -webkit-app-region: no-drag; }
+.welcome-header .language select { border: 0; background: transparent; color: var(--ink); }
+.welcome-header button { -webkit-app-region: no-drag; }
 .welcome main { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .welcome main > fieldset { max-width: 680px; margin: 0 auto; padding: 14px 24px 28px; display: grid; gap: 18px; }
 .welcome.intro main { display: grid; align-items: center; }

@@ -61,7 +61,7 @@ The key is stored unencrypted in `config.json` under `OPENSKYDIVE_HOME`, which i
 
 ## Interface language
 
-The client uses the first system language that has a translation, and English otherwise. The language menu in Settings overrides this for the next launch. The choice is stored in the Electron profile, separate from the connection settings. It does not change spoken-language recognition or the language of a task.
+The client uses the first system language that has a translation, and English otherwise. The **Interface language** menu in Settings, the Welcome guide, and the system tray overrides this choice live by reloading open idle windows without restarting the local daemon or ASR service (deferring reload only while a task is running or Settings has unsaved edits). The choice is stored in the Electron profile, separate from the connection settings. When **Settings → Voice → Spoken language** is left on its default, speech recognition follows the resolved interface language (Chinese or English) rather than risking misdetection, and users can explicitly choose **Detect automatically** or a specific spoken language.
 
 English text in the code is the message key. To add a language, copy [zh-CN.json](locales/zh-CN.json), translate its values, and register the file in [i18n.ts](src/shared/i18n.ts). [The catalog test](tests/i18n.test.mjs) reports missing, unused or mismatched messages.
 

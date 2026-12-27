@@ -46,6 +46,85 @@ def test_sensevoice_formatting_is_an_explicit_process_option(monkeypatch, tmp_pa
     assert (engine.idle_silence_ms, engine.active_silence_ms) == (1000, 260)
     assert engine.preload()
     assert load.call_args.kwargs["use_itn"] is expected
+    assert load.call_args.kwargs["language"] == "auto"
+
+
+def test_sensevoice_and_whisper_language_normalization_and_switching(monkeypatch, tmp_path):
+    from openskydive.gateway import streaming_asr
+    from openskydive.providers.transcription import normalize_whisper_language
+
+    assert streaming_asr.normalize_sensevoice_language("") == "auto"
+    assert streaming_asr.normalize_sensevoice_language("auto") == "auto"
+    assert streaming_asr.normalize_sensevoice_language("fr") == "auto"
+    assert streaming_asr.normalize_sensevoice_language("zh-CN") == "zh"
+    assert streaming_asr.normalize_sensevoice_language("yue-HK") == "yue"
+    assert normalize_whisper_language("") == ""
+    assert normalize_whisper_language("auto") == ""
+    assert normalize_whisper_language("yue") == "zh"
+    assert normalize_whisper_language("zh-CN") == "zh"
+
+    ensure_calls = []
+
+    def fake_ensure(_path):
+        ensure_calls.append(1)
+        return (tmp_path / "model.onnx", tmp_path / "tokens.txt", tmp_path / "vad.onnx")
+
+    load = Mock(side_effect=lambda **kw: SimpleNamespace(
+        lang=kw["language"],
+        create_stream=lambda: SimpleNamespace(accept_waveform=lambda *_: None, result=SimpleNamespace(text="ok")),
+        decode_stream=lambda _s: None,
+    ))
+    monkeypatch.setattr(streaming_asr, "ensure_sensevoice_models", fake_ensure)
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(
+        OfflineRecognizer=SimpleNamespace(from_sense_voice=load),
+        VadModelConfig=lambda: SimpleNamespace(silero_vad=SimpleNamespace()),
+        VoiceActivityDetector=lambda *_a, **_kw: _EnergyVad(),
+    ))
+    engine = streaming_asr.SenseVoiceVadASR(models_dir=tmp_path)
+    s1 = engine.create_session(language="zh")
+    s2 = engine.create_session(language="zh-CN")
+    assert s1._recognizer is s2._recognizer and load.call_count == 1
+    assert load.call_args.kwargs["language"] == "zh"
+    assert len(ensure_calls) == 1
+    # Switching language replaces the single recognizer without re-running model lookup.
+    s3 = engine.create_session(language="en")
+    assert s3._recognizer is not s1._recognizer and load.call_count == 2
+    assert load.call_args.kwargs["language"] == "en"
+    assert len(ensure_calls) == 1
+
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+        wf.writeframes(bytes(3200))
+    res = engine.transcribe_wav_sync(buf.getvalue(), language="yue")
+    assert res["ok"] is True and res["language"] == "yue"
+    assert load.call_count == 3 and load.call_args.kwargs["language"] == "yue"
+
+    async def run_ws():
+        seen = []
+        stt = GatewaySTT(backend="off")
+        stt.mode = "sensevoice"
+        monkeypatch.setattr(stt, "create_stream_session", lambda language="": (seen.append(language), _session("sensevoice"))[1])
+        app = create_gateway_app(Settings(), registry=AdapterRegistry(), stt=stt, auth_tokens={"local"})
+        async with TestServer(app) as server, aiohttp.ClientSession() as http:
+            async with http.ws_connect(
+                server.make_url("/gateway/v1/audio/stream?language=zh"),
+                headers={"Authorization": "Bearer local"},
+            ) as ws:
+                ready = await ws.receive_json()
+                assert ready["type"] == "ready"
+            async with http.ws_connect(
+                server.make_url("/gateway/v1/audio/stream"),
+                headers={"Authorization": "Bearer local"},
+            ) as ws:
+                ready = await ws.receive_json()
+                assert ready["type"] == "ready"
+        assert seen == ["zh", ""]
+
+    asyncio.run(run_ws())
 
 
 def test_automatic_backend_never_starts_a_model_download(monkeypatch, tmp_path):
@@ -320,7 +399,7 @@ def test_stt_only_gateway_flush_ack_and_incomplete_pcm(monkeypatch):
     async def run():
         stt = GatewaySTT(backend="off")
         stt.mode = "sensevoice"
-        monkeypatch.setattr(stt, "create_stream_session", lambda: _session("sensevoice"))
+        monkeypatch.setattr(stt, "create_stream_session", lambda _language="": _session("sensevoice"))
         app = create_gateway_app(Settings(), registry=AdapterRegistry(), stt=stt, auth_tokens={"local"})
         async with TestServer(app) as server, aiohttp.ClientSession() as http:
             async with http.get(server.make_url("/gateway/v1/health")) as resp:

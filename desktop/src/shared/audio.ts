@@ -657,12 +657,15 @@ export function isNarrationPlaying(): boolean {
   return narratingUntil > 0;
 }
 
-export function speakNarration(text: string, enabled: boolean): void {
+export function speakNarration(text: string, enabled: boolean, lang?: string): void {
   if (!enabled || !text.trim() || typeof window === "undefined" || typeof window.speechSynthesis === "undefined") return;
   try {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     utter.rate = 1.1;
+    if (/[\u4e00-\u9fff]/.test(text)) utter.lang = "zh-CN";
+    else if (lang && lang !== "auto") utter.lang = lang === "zh" ? "zh-CN" : lang;
+    else if (typeof document !== "undefined" && document.documentElement?.lang) utter.lang = document.documentElement.lang;
     const seq = ++narrationSeq;
     activeUtterance = utter;
     narrationActive = true;

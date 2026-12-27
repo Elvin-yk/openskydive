@@ -12,7 +12,7 @@ import time
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from aiohttp import WSMsgType, web
 
@@ -869,8 +869,9 @@ def create_app(
             gw_stt = gateway_stt_url(settings.gateway_url)
             form = aiohttp.FormData()
             form.add_field("file", audio_bytes, filename=filename, content_type=content_type)
-            if language:
-                form.add_field("language", language)
+            gw_lang = str(language or "").strip()
+            if gw_lang:
+                form.add_field("language", gw_lang)
             headers: dict[str, str] = {}
             if settings.gateway_token.strip():
                 headers["Authorization"] = f"Bearer {settings.gateway_token.strip()}"
@@ -1424,6 +1425,12 @@ def create_app(
             return ws
 
         gw_ws_url = gateway_stt_ws_url(address)
+        requested_lang = str(request.query.get("language") or settings.voice_lang or "").strip()
+        if requested_lang:
+            parts = urlsplit(gw_ws_url)
+            query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "language"]
+            query.append(("language", requested_lang))
+            gw_ws_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
         speech_streams.add(ws)
         try:
             if selects_local_asr(route.voice, address, token):

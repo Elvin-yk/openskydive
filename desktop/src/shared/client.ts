@@ -395,9 +395,10 @@ export class DaemonClient {
     });
   }
 
-  openStreamingAudio(handlers: StreamingAudioHandlers, revision?: number): StreamingAudioHandle {
+  openStreamingAudio(handlers: StreamingAudioHandlers, revision?: number, language?: string): StreamingAudioHandle {
     const audioWsUrl = new URL(this.wsUrl.replace(/\/ws(\?.*)?$/, "/ws/audio$1"));
     if (revision !== undefined) audioWsUrl.searchParams.set("revision", String(revision));
+    if (language) audioWsUrl.searchParams.set("language", language);
     if (this.token) audioWsUrl.searchParams.set("token", this.token);
     const ws = new WebSocket(audioWsUrl);
     ws.binaryType = "arraybuffer";

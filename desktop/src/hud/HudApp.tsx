@@ -10,7 +10,7 @@ import {
   STREAM_AUTO_SEND_MS, STREAM_FLUSH_MS, type SpeechOrigin, type StreamingAudioHandle,
 } from "../shared/client";
 import { confirmAction, confirmReason } from "../shared/confirm";
-import { t } from "../shared/i18n";
+import { resolveVoiceLanguage, SHELL_LANGUAGE, t } from "../shared/i18n";
 import { CheckIcon, ChevronIcon, CloseIcon, HistoryIcon, MicIcon, PlayIcon, SendIcon, SettingsIcon, ShieldIcon, StopIcon } from "../shared/icons";
 import { Orb } from "../shared/Orb";
 import { isEverydayPolicy, POLICIES, policyMenu, policyName } from "../shared/policy";
@@ -554,7 +554,7 @@ export function HudApp() {
         const res = await clientRef.current.transcribeAudio(wav, {
           signal,
           revision: curSettings?.connection_revision,
-          language: curSettings?.voice_lang || "",
+          language: resolveVoiceLanguage(curSettings?.voice_lang, SHELL_LANGUAGE),
           model: curSettings?.effective_stt_model || curSettings?.stt_model || "whisper-1",
         });
         if (signal.aborted) return;
@@ -998,7 +998,7 @@ export function HudApp() {
           }
         }
       },
-    }, settingsRef.current?.connection_revision);
+    }, settingsRef.current?.connection_revision, resolveVoiceLanguage(settingsRef.current?.voice_lang, SHELL_LANGUAGE));
     streamAsrRef.current = handle;
   }, [beginSpeech, cancelClosingSpeech, dispatchSpokenText, finishUtterance, invalidateCapture, showBriefToast, stopAll, stopByVoice]);
 
@@ -1069,7 +1069,8 @@ export function HudApp() {
               previous.effective_model !== next.effective_model ||
               previous.effective_stt_base_url !== next.effective_stt_base_url ||
               previous.has_stt_api_key !== next.has_stt_api_key ||
-              previous.stt_model !== next.stt_model)) {
+              previous.stt_model !== next.stt_model ||
+              previous.voice_lang !== next.voice_lang)) {
             const wasListening = !!audioRef.current || !!closingSpeech.current;
             invalidateCapture();
             setVoiceSetup("");
@@ -1197,7 +1198,8 @@ export function HudApp() {
           // Floating orb does not subscribe to preview frames.
         },
         onSpokenMessage: (text) => {
-          speakNarration(text, Boolean(settingsRef.current?.voice_tts));
+          speakNarration(text, Boolean(settingsRef.current?.voice_tts),
+            resolveVoiceLanguage(settingsRef.current?.voice_lang, SHELL_LANGUAGE));
         },
       }, cfg.daemonToken || "");
       clientRef.current = client;

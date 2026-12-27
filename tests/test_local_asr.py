@@ -48,6 +48,7 @@ class SpeechChild:
         self.stop = asyncio.Event()
         self.closed = False
         self.received = []
+        self.languages = []
         self.connections = 0
         self.options = {}
         app = web.Application()
@@ -63,6 +64,7 @@ class SpeechChild:
     async def speech(self, request):
         assert request.headers.get("Authorization") == "Bearer " + self.options["token"]
         self.connections += 1
+        self.languages.append(request.query.get("language", ""))
         stream = web.WebSocketResponse()
         await stream.prepare(request)
         await stream.send_json({"type": "ready", "sample_rate": 16000, "backend": "test-local"})
@@ -120,12 +122,13 @@ def test_save_reload_and_proxy_on_first_input(workers, tmp_path, profile):
             child = workers[0]
             assert not child.options["download"] and (await http.get("/api/health")).status == 200
             probes = [asyncio.create_task(http.post(TEST, json=route())) for _ in range(3)]
-            async with http.ws_connect("/ws/audio?revision=1") as audio:
+            async with http.ws_connect("/ws/audio?revision=1&language=zh") as audio:
                 child.report()
                 assert (await audio.receive_json(timeout=3))["type"] == "ready"
                 for response in await asyncio.gather(*probes):
                     assert await response.json() == {"ok": True, "backend": "test-local"}
                 assert len(workers) == 1 and not child.received
+                assert child.languages[-1] == "zh"
                 await audio.send_bytes(b"\x01\x00" * 100)
                 assert (await audio.receive_json(timeout=3))["type"] == "final"
                 assert child.received == [b"\x01\x00" * 100]

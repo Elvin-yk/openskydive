@@ -5,9 +5,31 @@ export const LANGUAGES: Record<string, string> = { en: "English", "zh-CN": "ç®€ä
 const catalogs: Record<string, Record<string, string>> = { "zh-CN": zhCN };
 
 const page = typeof document === "undefined" ? null : document;
+const base = (tag: string) => tag.toLowerCase().split(/[-_]/)[0];
+
+export function resolveUiLanguage(tag?: string | null): string {
+  if (!tag) return "en";
+  if (tag in LANGUAGES) return tag;
+  return Object.keys(LANGUAGES).find((id) => base(id) === base(tag)) ?? "en";
+}
+
+export function defaultVoiceLanguage(uiLang?: string | null): string {
+  if (!uiLang) return "";
+  const tag = base(uiLang);
+  return tag === "zh" ? "zh" : tag === "en" ? "en" : "";
+}
+
+export function resolveVoiceLanguage(setting?: string | null, shellLang?: string | null): string {
+  const saved = (setting || "").trim();
+  if (saved === "auto") return "auto";
+  if (saved) return saved;
+  return defaultVoiceLanguage(shellLang);
+}
+
 // The shell resolves the saved choice or the system language before the page loads.
-const requested = page ? window.skydiveShell?.language ?? navigator.language : "en";
-const language = requested in LANGUAGES ? requested : "en";
+export const SHELL_LANGUAGE = page ? window.skydiveShell?.language ?? "" : "";
+export const UI_LANGUAGE = page ? resolveUiLanguage(window.skydiveShell?.language ?? navigator.language) : "en";
+const language = UI_LANGUAGE;
 const messages = catalogs[language] ?? {};
 
 /** The English text is the key. A message without a translation stays in English. */
