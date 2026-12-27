@@ -20,9 +20,9 @@ The downloads include Python and need no terminal. They do not include a model. 
 
 *Earlier isolated-browser 2048 loop test: the 3B policy sends 60 arrow-key steps in a narrowed setup. [Full MP4](assets/demo-2048.mp4)*
 
-![OpenSkydive floating orb on a clean Windows desktop: it opens Chrome and 2048, sends four arrow commands, then plays 40 autonomous steps to score 104](assets/demo-orb-2048.gif)
+![OpenSkydive plays 2048 in an isolated browser: the user types the task into the floating orb, the model presses one arrow key per step, and the user stops it](assets/demo-orb-2048.gif)
 
-*Floating orb on a clean Windows desktop: opens Chrome/2048, presses up/down/left/right, then plays 40 autonomous steps to score 104. [Full 3:04 MP4](assets/demo-orb-2048.mp4)*
+*OpenSkydive 0.1.2 plays 2048 in an isolated browser. DeepSeek Flash looks at each screenshot and picks the next arrow key: 54 steps in 81 seconds, score 396, stopped by the user. The preview is partly 5x speed. [Full 1:30 MP4 in real time](assets/demo-orb-2048.mp4) · [Recording details](assets/README.md#2048-with-the-floating-orb)*
 
 OpenSkydive is a desktop assistant that can run on a personal GPU or a server shared by a small team. Give it a goal by voice or text. The desktop client shows proposals, requests confirmation, and executes approved actions. This independent, open-source alternative to Skydive has no affiliation with OpenAI.
 
