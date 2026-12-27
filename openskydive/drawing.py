@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 
-from .actions import Action
-from .protocol.actions_v3 import PEN_TOOLS
+from .actions import Action, rescale_action_to_screen
+from .protocol import ProtocolError
+from .protocol.actions_v3 import PEN_TOOLS, action_pixel_to_v3
 from .protocol.client_v2 import MAX_ACTIONS_LIMIT
 
 
@@ -41,6 +42,45 @@ def drawing_sequence(actions: list[dict], limit: int = MAX_DRAWING_ACTIONS) -> b
     return additive_marks(marks, limit)
 
 
+def mark_receipt(action: dict, screen_size: tuple[int, int], frame_size: tuple[int, int] | None) -> str:
+    """Describe delivered geometry in the current image units, omitting free text and client IDs."""
+    try:
+        native = Action(**{("drawing_id" if k == "id" else k): v for k, v in action.items()})
+        mark = action_pixel_to_v3(native, *screen_size)
+        if frame_size is not None:
+            mark = rescale_action_to_screen(native, screen_size, frame_size).to_dict()
+    except (ProtocolError, ValueError, TypeError, IndexError, KeyError, OverflowError):
+        return ""
+    kind = mark.get("shape") or mark.get("tool")
+    if not kind:
+        return ""
+    parts = [kind]
+    if points := mark.get("points"):
+        x, y = points[0]
+        u, v = points[-1]
+        parts.append(f"{x},{y}..{u},{v}")
+        if len(points) > 2:
+            xs, ys = zip(*points)
+            parts.append(f"bounds={min(xs)},{min(ys)}..{max(xs)},{max(ys)}")
+    elif "x" in mark and "y" in mark:
+        x, y = mark["x"], mark["y"]
+        if "to_x" in mark and "to_y" in mark:
+            u, v = mark["to_x"], mark["to_y"]
+            prefix = "box=" if kind in {"rect", "ellipse", "circle", "highlight"} else ""
+            parts.append(f"{prefix}{x},{y}..{u},{v}")
+            if kind == "ellipse":
+                parts.append(f"center={(x + u) // 2},{(y + v) // 2}")
+        else:
+            parts.append(f"{x},{y}")
+    else:
+        return ""
+    for key in ("radius", "rotation_degrees", "start_degrees", "end_degrees", "color", "fill", "stroke", "width"):
+        if key in mark:
+            value = mark[key]
+            parts.append(f"{key}={value:g}" if isinstance(value, float) else f"{key}={value}")
+    return " ".join(parts)
+
+
 def mark_anchor(action: Action) -> tuple[int, int] | None:
     """Locate the intended mark in native screen pixels, independent of its encoding."""
     if action.type not in {"ink", "annotate"}:
@@ -72,7 +112,8 @@ DRAWING_GUIDE = (
     "Do not launch an app, create a canvas, drag the mouse, edit the desktop or paint over the background. "
     "Locate targets on this screenshot. Outline wide targets closely and leave their text readable. "
     "Gray diagonal stripes hide unavailable pixels. Keep drawings out of them and never guess a covered target. "
-    "For a sketch choose clear space, plan the whole layout and draw back to front. "
+    "For a free sketch choose clear space, plan a readable silhouette with margins and draw back to front. "
+    "Use a consistent scale and palette. Join connected parts at matching landmarks from the latest image. "
     "Place repeated parts at distinct centers. An ellipse rotates about its own center. "
     "Use unequal axes for elongated parts. Rotating a circle changes nothing. Add foreground details last. "
     "Group related marks in paint order. If the drawing is complete, append done as the last command "

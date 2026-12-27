@@ -20,7 +20,7 @@ from ..actions import (
     rescale_action_to_screen,
 )
 from ..control_hints import control_context
-from ..drawing import JSON_DRAWING_GUIDE, drawing_instructions
+from ..drawing import JSON_DRAWING_GUIDE, drawing_instructions, mark_receipt
 from ..json_stream import JsonObjectStream
 from ..safety import GUIDE_BLOCKED_INPUTS
 from .action_schema import INK_GUIDE, V3_GUIDE
@@ -461,6 +461,10 @@ def history_feedback(
     action = item.get("action") or {}
     kind = action.get("type", "?")
     detail = item.get("detail", "")
+    if (item.get("ok") is True and kind in {"annotate", "ink"} and screen_size
+            and (normalized or frame_size is not None)):
+        # Screen-change heuristics can miss small overlay marks.
+        return mark_receipt(action, screen_size, None if normalized else frame_size) or kind, ""
     if (normalized or frame_size is not None) and kind in {"click", "double_click", "right_click", "move", "drag"}:
         label = str(action.get("label") or "").strip()
         coord_part = ""
@@ -548,6 +552,13 @@ def build_history_text(
                     continue
                 if item.get("kind") == "denied":
                     lines_c.append(f"- [safety] {item.get('detail', 'action denied')}")
+                    continue
+                if ctx.drawing:
+                    desc, detail = history_feedback(
+                        item, normalized=normalized, screen_size=ctx.screen_size,
+                        frame_size=None if normalized else (w, h),
+                    )
+                    lines_c.append(f"- {desc} -> {'ok' if item.get('ok') else 'FAILED'}: {detail}")
                     continue
                 act = item.get("action") or {}
                 t = str(act.get("type") or "?")

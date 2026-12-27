@@ -49,6 +49,7 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
 
     async def scenario():
         calls = []
+        frames = []
 
         async def handle(request):
             payload = await request.json()
@@ -62,6 +63,7 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                 ]
                 with Image.open(BytesIO(base64.b64decode(images[-1].split(",", 1)[1]))) as frame:
                     x, y = frame.width // 2, frame.height // 2
+                    frames.append((x, y))
                     assert min(frame.getpixel((10, 10))) < 245
                     if not gateway:
                         assert frame.size == (1920, 1080)
@@ -144,6 +146,12 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                     assert abs(x - 1920) <= 5 and abs(y - 1080) <= 5
                     assert len(calls) == (1 if finish else 2)
                     assert any(e["type"] == "drawing_checked" for e in result["events"]) == finish
+                    if kind == "group":
+                        cx, cy = frames[0]
+                        text = " ".join(p["text"] for p in calls[1]["messages"][-1]["content"] if p["type"] == "text")
+                        assert f"ellipse box={cx},{cy}..{cx + cx // 2},{cy + cy // 2}" in text
+                        assert f"pen 0,0..{cx},{cy}" in text
+                        assert "2880,1620" not in text
                     assert ("tools" in calls[0]) == (format in {"tools", "tool_content"})
                     assert ("response_format" in calls[0]) == (format in {"json_schema", "json_object"})
                     if format == "json_object":

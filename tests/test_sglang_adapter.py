@@ -864,7 +864,8 @@ def test_sglang_flushes_history_on_repeat_and_detects_unchanged_screen():
         app.router.add_post("/v1/chat/completions", handle_chat)
 
         async with TestServer(app) as server:
-            adapter = SGLangRealtimeAdapter(model="qwen3", base_url=str(server.make_url("/v1")), format="json")
+            adapter = SGLangRealtimeAdapter(model="qwen3", base_url=str(server.make_url("/v1")), format="json",
+                                             coord_space="norm1000")
             sess = await adapter.open(SessionConfig(session_id="s_rep", mode="realtime", task="Play 2048"))
             f1 = _make_frame("s_rep", 1)
             f2 = _make_frame("s_rep", 2)  # identical image pixels to f1
@@ -881,6 +882,18 @@ def test_sglang_flushes_history_on_repeat_and_detects_unchanged_screen():
             t2_text = "\n".join(c["text"] for c in captured[1]["messages"][-1]["content"] if c.get("type") == "text")
             assert "UNCHANGED" in t2_text
             assert "WARNING: You repeated" in t2_text
+
+            # Small marks can disappear from thumbnails. Drawing feedback
+            # uses receipts and the composite instead of generic input advice.
+            mark = {"type": "annotate", "shape": "ellipse", "x": 0, "y": 0, "to_x": 1279, "to_y": 799,
+                    "rotation_degrees": 35}
+            req = TurnRequest(session_id="s_rep", turn_id="t3", obs_seq=3, step=3,
+                              frame=_make_frame("s_rep", 3), metadata={"drawing": True, "read_only": True},
+                              history=[{"action": mark, "ok": True}] * 2)
+            _ = [e async for e in sess.infer(req)]
+            t3_text = "\n".join(c["text"] for c in captured[2]["messages"][-1]["content"] if c.get("type") == "text")
+            assert "ellipse box=0,0..1000,1000" in t3_text and "rotation_degrees=35" in t3_text
+            assert "UNCHANGED" not in t3_text and "WARNING: You repeated" not in t3_text
             await sess.close()
 
     asyncio.run(scenario())

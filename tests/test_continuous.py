@@ -786,6 +786,12 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(c
                 if case == "early_done":
                     tail = "done Finished\n" + tail
                 return f"pen color=#00ff00 width=9 100,500 900,500\n{tail}", 10, 8, 0
+            history = "\n".join(kwargs["history_lines"])
+            # Report the delivered points. On an 800-pixel screen, y=400
+            # maps to pixel 320 and back to 401 in inclusive norm1000.
+            assert "ellipse box=200,200..400,401 center=300,300" in history
+            assert "pen 100,501..900,501" in history
+            assert "1151,400" not in history
             return "done Finished", 10, 4, 0
 
     async def run():

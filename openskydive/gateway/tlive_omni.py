@@ -286,13 +286,14 @@ class _TLiveOmniSession(AdapterSession):
         frame = req.frame
         screen_w = int(getattr(frame, "screen_width", 0) or frame.width)
         screen_h = int(getattr(frame, "screen_height", 0) or frame.height)
-        history_lines = _history_to_compact(req.history, (screen_w, screen_h))
+        drawing = req.metadata.get("drawing") is True
+        history_lines = _history_to_compact(req.history, (screen_w, screen_h),
+                                            max_items=MAX_DRAWING_ACTIONS if drawing else 3)
         cancel_ev = threading.Event()
         self._active_cancels[req.turn_id] = cancel_ev
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
-        drawing = req.metadata.get("drawing") is True
         if drawing and self._v2_profile:
             req.limit_drawing(self._v2_profile["max_actions"])
         limit = drawing_budget(req.metadata, getattr(self.runtime, "max_new_tokens", 96), compact=True)
@@ -309,7 +310,7 @@ class _TLiveOmniSession(AdapterSession):
                     user_messages.append(
                         "Previous output was invalid. Reply with one valid compact action only."
                     )
-                if note := _history_feedback_note(req.history):
+                if not drawing and (note := _history_feedback_note(req.history)):
                     user_messages.append(note)
                 instructions = self.cfg.instructions
                 if drawing:
