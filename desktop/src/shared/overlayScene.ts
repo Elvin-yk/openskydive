@@ -31,6 +31,7 @@ export interface OverlayItem {
   to_x?: number | null;
   to_y?: number | null;
   radius?: number | null;
+  rotation_degrees?: number | null;
   start_degrees?: number | null;
   end_degrees?: number | null;
   points?: OverlayPoint[];
@@ -303,7 +304,7 @@ function normalizeItem(raw: unknown): OverlayItem | null {
   if (!isRecord(raw)) return null;
   const out = { ...raw } as OverlayItem;
   for (const key of [
-    "x", "y", "to_x", "to_y", "radius", "start_degrees", "end_degrees",
+    "x", "y", "to_x", "to_y", "radius", "rotation_degrees", "start_degrees", "end_degrees",
     "size", "width", "created_at", "speed",
   ]) {
     if (!(key in out)) continue;
@@ -1417,6 +1418,16 @@ function shapeBoxCanvas(item: OverlayItem, mapper: OverlayMapper): Box {
   return normalizeBox(mapper.x(x), mapper.y(y), mapper.x(toX), mapper.y(toY));
 }
 
+function ellipseCanvas(item: OverlayItem, mapper: OverlayMapper) {
+  const { x0, y0, x1, y1 } = shapeBoxCanvas(item, mapper);
+  const angle = (asNumber(item.rotation_degrees) ?? 0) * Math.PI / 180;
+  return {
+    cx: (x0 + x1) / 2, cy: (y0 + y1) / 2,
+    rx: (x1 - x0) / 2, ry: (y1 - y0) / 2,
+    angle, cos: Math.cos(angle), sin: Math.sin(angle),
+  };
+}
+
 function circleCanvas(item: OverlayItem, mapper: OverlayMapper): { cx: number; cy: number; r: number } {
   const cx = mapper.x(asNumber(item.x) ?? 0);
   const cy = mapper.y(asNumber(item.y) ?? 0);
@@ -1449,6 +1460,12 @@ function itemBoundsCanvas(item: OverlayItem, mapper: OverlayMapper): Box | null 
   const kind = typeof item.kind === "string" ? item.kind : "";
   if (kind === "annotation") {
     const shape = item.shape === "box" ? "rect" : String(item.shape ?? "circle");
+    if (shape === "ellipse") {
+      const { cx, cy, rx, ry, cos, sin } = ellipseCanvas(item, mapper);
+      const dx = Math.hypot(rx * cos, ry * sin);
+      const dy = Math.hypot(rx * sin, ry * cos);
+      return { x0: cx - dx, y0: cy - dy, x1: cx + dx, y1: cy + dy };
+    }
     if (shape === "circle" || shape === "arc") {
       const { cx, cy, r } = circleCanvas(item, mapper);
       return { x0: cx - r, y0: cy - r, x1: cx + r, y1: cy + r };
@@ -1529,6 +1546,34 @@ function renderAnnotationItem(
         );
       }
       strokeArc(ctx, cx, cy, r, outline, lineWidth);
+    }
+  } else if (shape === "ellipse") {
+    const { cx, cy, rx, ry, angle, cos, sin } = ellipseCanvas(item, mapper);
+    if (rx <= 0 || ry <= 0) return;
+    const path = () => {
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx, ry, angle, 0, 2 * Math.PI);
+    };
+    path();
+    if (fill) {
+      ctx.fillStyle = rgbaColor(fill);
+      ctx.fill();
+    }
+    const outline = stroke ?? color ?? (fill ? null : parseColor(ACCENT));
+    if (outline) {
+      const w = scaledWidth(mapper, widthRaw, DEFAULT_STROKE_WIDTH);
+      ctx.strokeStyle = rgbaColor(parseColor(HALO));
+      ctx.lineWidth = w + 4 * scale;
+      ctx.stroke();
+      if (glass) {
+        const points = circlePoints(0, 0, 1, 0, 2 * Math.PI, 96).slice(0, -1)
+          .map(([x, y]): OverlayPoint => [cx + x * rx * cos - y * ry * sin, cy + x * rx * sin + y * ry * cos]);
+        drawGlassBrushPath(ctx, points, outline, w, seed, { closed: true });
+        path();
+      }
+      ctx.strokeStyle = rgbaColor(outline);
+      ctx.lineWidth = w;
+      ctx.stroke();
     }
   } else if (shape === "rect" || shape === "highlight") {
     const box = shapeBoxCanvas(item, mapper);

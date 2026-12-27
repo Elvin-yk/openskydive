@@ -74,7 +74,7 @@ class Action:
     label: str | None = None
     ttl_ms: int | None = None
     path: list[list[int]] | None = None
-    # v2 protocol fields (openskydive.actions.v3 / model_output.v2)
+    # v2 protocol fields (openskydive.actions.v3.1 / model_output.v2.1)
     button: str | None = None
     click_count: int | None = None
     speed: float | None = None
@@ -99,6 +99,7 @@ class Action:
     canvas_id: str | None = None
     title: str | None = None
     radius: int | None = None
+    rotation_degrees: float | None = None
     start_degrees: float | None = None
     end_degrees: float | None = None
     tint: str | None = None
@@ -422,7 +423,7 @@ def normalize_action(
                 raise ActionError(f"field '{name}' must be a number")
             try:
                 parsed = float(v)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise ActionError(f"field '{name}' must be a number") from exc
             if not math.isfinite(parsed):
                 raise ActionError(f"field '{name}' must be a finite number")
@@ -605,6 +606,11 @@ def normalize_action(
         action.to_y = opt_int("to_y", "end_y", "y2")
         action.ttl_ms = opt_int("ttl_ms", "ttl")
         action.radius = opt_int("radius")
+        action.rotation_degrees = opt_num("rotation_degrees")
+        if action.rotation_degrees is not None and (
+            shape != "ellipse" or not -360 <= action.rotation_degrees <= 360
+        ):
+            raise ActionError("rotation_degrees requires an ellipse and an angle in [-360, 360]")
         action.start_degrees = opt_num("start_degrees")
         action.end_degrees = opt_num("end_degrees")
         action.style = opt_str("style", "text_style")
@@ -625,14 +631,19 @@ def normalize_action(
             raise ActionError("text annotation requires 'text'")
         if action.shape == "label" and not action.text:
             raise ActionError("label annotation requires 'text'")
-        if action.shape in {"circle", "rect", "highlight", "arrow", "line", "label", "platter"} and (
+        if action.shape in {"circle", "ellipse", "rect", "highlight", "arrow", "line", "label", "platter"} and (
             action.x is None or action.y is None
         ):
             raise ActionError(f"{action.shape} annotation requires x and y")
-        if action.shape in {"arrow", "line", "platter"} and (
+        if action.shape in {"arrow", "line", "ellipse", "platter"} and (
             action.to_x is None or action.to_y is None
         ):
             raise ActionError(f"{action.shape} annotation requires to_x and to_y")
+        if action.shape == "ellipse":
+            if action.x == action.to_x or action.y == action.to_y:
+                raise ActionError("ellipse requires a nonzero width and height")
+            if any(v is not None for v in (action.radius, action.points, action.start_degrees, action.end_degrees)):
+                raise ActionError("ellipse uses two opposite corners and optional rotation_degrees")
         if action.shape == "arc" and (
             action.radius is None or action.start_degrees is None or action.end_degrees is None
         ):

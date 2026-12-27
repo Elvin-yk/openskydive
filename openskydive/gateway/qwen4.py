@@ -15,7 +15,7 @@ Design boundaries:
 * Qwen4 thinks by default; production requests send
   ``chat_template_kwargs={"enable_thinking": false, "reasoning_effort": "off"}``
   unless explicitly overridden for an experiment.
-* Output is negotiated with ``openskydive.model_output.v2`` profile parsing:
+* Output is negotiated with ``openskydive.model_output.v2.1`` profile parsing:
   ``compact`` (compact_v2), ``json``, or ``action_tokens``.  Up to three
   actions per response (``max_actions=3``), one optional response-level
   confidence scalar in ``[0, 100]``, and canonical key/action parsing.
@@ -44,7 +44,9 @@ from PIL import Image
 
 from ..actions import Action
 from ..compact_v2 import COMPACT_COMMAND_GUIDE, encode_action_compact_v2
+from ..drawing import drawing_budget, drawing_instructions, drawing_note
 from ..providers.action_schema import INK_GUIDE
+from ..providers.base import ActionEnvelopeError
 from ..protocol import (
     COORDINATE_SPACE,
     INVALID_ACTION,
@@ -250,7 +252,7 @@ def prepare_qwen4_image(
 
 # --------------------------------------------------------------------------- prompts
 _JSON_ACTION_GUIDE = """\
-Use canonical openskydive.actions.v3 action objects with "type" and its fields:
+Use canonical openskydive.actions.v3.1 action objects with "type" and its fields:
 open_app, click, double_click, right_click, middle_click, move, drag, mouse_down,
 mouse_up, release, scroll, type, key, key_down, key_up, wait, annotate, ink,
 ink_move, ink_down, ink_up, stroke, hold, append, fill, canvas, canvas_list,
@@ -259,7 +261,7 @@ task_dismiss, task_finish, ask, done, noop.
 Coordinates x, y, to_x, to_y are integers in 0..1000 on each axis."""
 
 _ACTION_TOKEN_GUIDE = """\
-Use canonical openskydive.model_output.v2 action tokens. Frame one or more actions:
+Use canonical openskydive.model_output.v2.1 action tokens. Frame one or more actions:
 <|chunk_bos|> <action_1> [<|act_sep|> <action_2> ...] <|chunk_eos|>
 Action types are <|act_<type>|> (for example <|act_click|>, <|act_key|>, <|act_done|>).
 Coordinates are <|x_000|>..<|x_1000|> and <|y_000|>..<|y_1000|>.
@@ -841,6 +843,8 @@ class Qwen4Session(AdapterSession):
             if reason not in {"stop", "length"} or not isinstance(text, str):
                 raise ProtocolError(INVALID_ACTION, "Qwen4 warmup response was malformed.", retryable=False)
             text = ""
+        elif reason == "length":
+            raise ActionEnvelopeError("truncated")
         elif reason != "stop" or not isinstance(text, str) or not text.strip():
             raise ProtocolError(
                 INVALID_ACTION,
@@ -895,12 +899,17 @@ class Qwen4Session(AdapterSession):
         os_platform = metadata.get("client_platform")
         history = _history_lines(req.history, (screen_w, screen_h))
         profile = self._profile
+        instructions = self.cfg.instructions
+        compact = profile["format"] == "compact"
+        note = drawing_note(req.metadata)
+        if note:
+            instructions = drawing_instructions(instructions, compact=compact) + "\n" + note
         messages = build_qwen4_messages(
             image_url,
             task=self.cfg.task,
             screen_size=(screen_w, screen_h),
             history=history,
-            instructions=self.cfg.instructions,
+            instructions=instructions,
             corrections=list(self._corrections),
             os_platform=os_platform,
             fmt=profile["format"],
@@ -909,7 +918,12 @@ class Qwen4Session(AdapterSession):
             allowed_actions=profile["supported_action_types"],
         )
         try:
-            completion = await self._complete(messages, max_tokens=self.owner.max_tokens)
+            limit = drawing_budget(req.metadata, self.owner.max_tokens, compact=compact)
+            completion = await self._complete(messages, max_tokens=limit)
+        except ActionEnvelopeError as exc:
+            detail = str(exc) if note else "Qwen4 returned an incomplete or empty proposal."
+            yield AdapterEvent("error", ProtocolError(INVALID_ACTION, detail, retryable=False).to_error_dict())
+            return
         except asyncio.CancelledError:
             raise
         except ProtocolError as exc:

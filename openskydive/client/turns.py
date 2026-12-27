@@ -179,7 +179,7 @@ class GatewayTurns:
         """Freeze the frame ring until the gateway acknowledges this observation."""
         ctx = turn.context
         self.stream_enabled.clear()
-        include_prev = self.settings.temporal_context and (
+        include_prev = self.settings.temporal_context and not ctx.drawing and (
             ctx.prev_screen is not None or (self.mode != "step" and not self.plan.continuous)
         )
         async with self.frame_lock:

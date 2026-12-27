@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/wr-web/openskydive/main/docs/protocols/schemas/client-capabilities-v2.schema.json",
-  "title": "OpenSkydive Client Compatibility Capabilities v2",
+  "title": "OpenSkydive Client Compatibility Capabilities v2.1",
   "type": "object",
   "required": [
     "protocol",
@@ -11,7 +11,7 @@
   ],
   "additionalProperties": false,
   "properties": {
-    "protocol": {"const": "openskydive.client_compat.v2"},
+    "protocol": {"const": "openskydive.client_compat.v2.1"},
     "accepted_formats": {
       "type": "array",
       "minItems": 1,

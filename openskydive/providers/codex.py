@@ -7,6 +7,7 @@ import json
 import re
 from typing import AsyncIterator
 
+from ..drawing import MAX_DRAWING_ACTIONS
 from .action_schema import structured_action_variants
 from .base import (
     PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text,
@@ -23,7 +24,7 @@ def _output_schema(ctx: PlanContext) -> dict:
         return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
     actions = structured_action_variants(ctx)
-    return obj({"steps": {"type": "array", "minItems": 1, "maxItems": 1,
+    return obj({"steps": {"type": "array", "minItems": 1, "maxItems": MAX_DRAWING_ACTIONS if ctx.drawing else 1,
                           "items": {"anyOf": actions}}})
 
 
@@ -86,8 +87,8 @@ class CodexProvider(Provider):
             "approvalPolicy": "never", "environments": [], "serviceTier": "priority" if self.fast else "default",
             "baseInstructions": _build_tool_system_prompt(ctx, cli=True) + "\n"
             "Output only a steps array inside a JSON object. Use one final answer, no commentary. "
-            "Use lower-case key chords like ctrl+l. Propose exactly one action. "
-            "Past plans are only proposals. Only execution receipts describe actual inputs. "
+            + ("" if ctx.drawing else "Use lower-case key chords like ctrl+l. Propose exactly one action. ")
+            + "Past plans are only proposals. Only execution receipts describe actual inputs. "
             "Compare the latest screen with the goal. Never repeat an already applied input.",
         }
         if self.model:
@@ -187,7 +188,8 @@ class CodexProvider(Provider):
                 elif method == "turn/completed":
                     if params["turn"].get("status") != "completed" or answer.text is None:
                         raise ProviderError("Codex did not complete a valid action plan.")
-                    proposal = decode_desktop(answer.text, vision_only=ctx.vision_only, frame_size=ctx.pixel_frame)
+                    proposal = decode_desktop(answer.text, vision_only=ctx.vision_only,
+                                              frame_size=ctx.pixel_frame, drawing=ctx.drawing)
                     actions = _tool_actions(proposal["steps"], ctx)
                     completed = True
                     return actions
@@ -214,5 +216,5 @@ class CodexProvider(Provider):
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
         self.last_usage = Usage()
-        action, = await self._turn(ctx)
-        yield json.dumps({"action": action}, ensure_ascii=False)
+        actions = await self._turn(ctx)
+        yield json.dumps({"action": actions[0]} if len(actions) == 1 else {"actions": actions}, ensure_ascii=False)

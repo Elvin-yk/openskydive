@@ -7,6 +7,7 @@ import re
 from io import StringIO
 from typing import Any
 
+from ..drawing import MAX_DRAWING_ACTIONS, additive_marks
 from ..protocol import ProtocolError, validate_v3_action
 from ..protocol.actions_v3 import ACTION_FIELDS
 from ..protocol.client_v2 import build_profile, canonicalize_action_v2, canonicalize_model_action_keys
@@ -170,13 +171,15 @@ class DesktopCall:
             raise ProviderError("Desktop arguments exceed the size limit.")
         self._args.write(fragment or "")
 
-    def finish(self) -> dict[str, Any]:
+    def finish(self, *, drawing: bool = False) -> dict[str, Any]:
         if self.name != "desktop":
             raise ProviderError("Incomplete desktop tool call.")
-        return decode_desktop(self._args.getvalue(), vision_only=self.vision_only, frame_size=self.frame_size)
+        return decode_desktop(self._args.getvalue(), vision_only=self.vision_only, frame_size=self.frame_size,
+                              drawing=drawing)
 
 
-def decode_desktop(text: str, *, vision_only: bool, frame_size: tuple[int, int] | None = None) -> dict[str, Any]:
+def decode_desktop(text: str, *, vision_only: bool, frame_size: tuple[int, int] | None = None,
+                   drawing: bool = False) -> dict[str, Any]:
     """Validate the same complete proposal for HTTP tools and Codex structured output."""
     if len(text) > MAX_ARGUMENT_CHARS:
         raise ProviderError("Desktop arguments exceed the size limit.")
@@ -186,7 +189,9 @@ def decode_desktop(text: str, *, vision_only: bool, frame_size: tuple[int, int] 
     ):
         raise ProviderError("Unexpected desktop arguments.")
     steps = data.get("steps")
-    if not isinstance(steps, list) or len(steps) != 1:
+    if not isinstance(steps, list) or not steps or len(steps) > (MAX_DRAWING_ACTIONS if drawing else 1):
         raise ProviderError("Expected exactly one desktop step.")
-    steps[0] = validate_desktop_step(steps[0], vision_only=vision_only, frame_size=frame_size)
+    data["steps"] = [validate_desktop_step(s, vision_only=vision_only, frame_size=frame_size) for s in steps]
+    if len(steps) > 1 and not additive_marks(data["steps"]):
+        raise ProviderError("Only complete overlay marks may share a drawing step.")
     return data

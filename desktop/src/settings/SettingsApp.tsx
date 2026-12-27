@@ -457,6 +457,7 @@ function SettingsEditor({ http, token, initial, protocols, mac }: {
 
 export function SettingsApp() {
   const [shared, setShared] = useState(false);
+  useEffect(() => window.skydiveShell?.onSharingChanged?.(setShared), []);
   const [mac, setMac] = useState(false);
   const [initial, setInitial] = useState<{ http: string; token: string; settings: ClientSettings; protocols: Protocols } | null>(null);
   const [error, setError] = useState(false);

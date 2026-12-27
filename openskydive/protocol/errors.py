@@ -20,7 +20,7 @@ QUOTA_EXCEEDED = "quota_exceeded"
 CANCELLED = "cancelled"
 SESSION_EXPIRED = "session_expired"
 INTERNAL = "internal"
-# openskydive.client_compat.v2 / model_output.v2 structured error codes
+# openskydive.client_compat.v2.1 / model_output.v2.1 structured error codes
 UNSUPPORTED_PROFILE = "unsupported_profile"
 AMBIGUOUS_COORD_SPACE = "ambiguous_coord_space"
 FRAME_MISMATCH = "frame_mismatch"

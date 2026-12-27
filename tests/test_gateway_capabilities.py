@@ -38,7 +38,7 @@ def test_gateway_builders_advertise_only_requested_canonical_actions():
 
     welcome = build_welcome("c", actions=["ink", "click", "unknown"])["capabilities"]
     assert welcome["actions"] == ["click", "ink"]
-    assert welcome["action_schema"] == "openskydive.actions.v3"
+    assert welcome["action_schema"] == "openskydive.actions.v3.1"
 
     hello = build_hello(actions=["type", "click", "unknown"])["capabilities"]
     assert hello["actions"] == ["click", "type"]

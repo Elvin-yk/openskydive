@@ -77,6 +77,8 @@ Open the HUD history to check the selected planner and its first proposed action
 
 Windows control hints have a separate switch. Save the action connection first and check Data destinations before enabling sharing. Up to 48 filtered foreground names, roles and centers can accompany an action request. Changing the recipient or enabling Vision only clears consent. See the [Windows trial and recovery options](../QUICKSTART.md#windows-control-assistance).
 
+On Windows, right-click the tray icon and check **Show the orb, annotations and Settings on remote desktop**. The switch applies immediately to open windows and to Settings opened later. Remote viewers and recordings may see configuration fields. The setup guide stays protected unless you also check **Also show the setup guide**. Uncheck the main item to protect all windows. The next launch uses the original startup preferences.
+
 For local development, plain `npm start` can read an untracked `desktop/.env.local`. To make the same windows visible locally and over remote desktop, use these entries only if you trust everyone who can see the screen:
 
 ```dotenv
@@ -85,7 +87,7 @@ OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE=1
 OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE=1
 ```
 
-Screen capture can now include task text, approvals, annotations and visible settings. Sharing settings also requires sharing the HUD. Remove these three entries and fully quit and restart to restore protection. The file also accepts `OPENSKYDIVE_HOME` and `OPENSKYDIVE_PYTHON` (paths relative to `desktop` or absolute), and `OPENSKYDIVE_DAEMON_PORT`. Environment variables take precedence. An explicit `OPENSKYDIVE_HOME` or a named launch script skips these local preferences entirely.
+Screen capture can now include task text, approvals, annotations and visible settings. Sharing settings also requires sharing the HUD. Remove these entries to restore private startup defaults. The file also accepts `OPENSKYDIVE_HOME` and `OPENSKYDIVE_PYTHON` (paths relative to `desktop` or absolute), and `OPENSKYDIVE_DAEMON_PORT`. Environment variables take precedence. An explicit `OPENSKYDIVE_HOME` or a named launch script skips these local preferences entirely.
 
 On Windows the local runtime masks the shared HUD in its own screenshots. Remote viewers still see the orb, task text and approval prompts. If the orb covers a target, move it before retrying. The HUD mask does not hide other windows or protect recordings made by other programs.
 

@@ -73,7 +73,15 @@ def test_hud_lookup_requires_the_visible_launching_shell_and_clips_bounds(monkey
         rect.left, rect.top, rect.right, rect.bottom = 3333, 2000, 4150, 2400
         return True
 
+    affinity = 0
+
+    def get_affinity(hwnd, ptr):
+        assert hwnd == 3
+        ptr._obj.value = affinity
+        return True
+
     user32 = SimpleNamespace(
+        GetWindowDisplayAffinity=get_affinity,
         FindWindowExW=lambda parent, prev, cls, title: {None: 1, 1: 2, 2: 3}.get(prev),
         IsWindowVisible=lambda hwnd: hwnd != 2, GetWindowRect=bounds,
     )
@@ -82,8 +90,39 @@ def test_hud_lookup_requires_the_visible_launching_shell_and_clips_bounds(monkey
     monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "37")
     assert rt._shared_hud_bounds() is None
     monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
-    monkeypatch.setenv("OPENSKYDIVE_HUD_ALLOW_CAPTURE", "0")
+    # A tray click can change protection without changing the daemon environment.
+    affinity = 0x11
     assert rt._shared_hud_bounds() is None
+    monkeypatch.setenv("OPENSKYDIVE_HUD_ALLOW_CAPTURE", "0")
+    affinity = 0
+    assert rt._shared_hud_bounds() == (3333, 2000, 3840, 2160)
+    user32.GetWindowDisplayAffinity = lambda hwnd, ptr: False
+    assert rt._shared_hud_bounds() == (3333, 2000, 3840, 2160)
+
+
+def test_only_a_visible_shared_shell_overlay_suppresses_compositing(monkeypatch):
+    from PIL import Image
+
+    rt = make_runtime()
+    rt.display_layout = lambda: SimpleNamespace(size=(320, 200))
+    rt._bind_capture = lambda layout: None
+    rt._capture_windows = lambda: Image.new("RGB", (320, 200))
+    rt._shared_hud_bounds = lambda: None
+    rt._visible_shell_window = lambda title: 42 if title == "OpenSkydive Overlay" else None
+
+    def get_affinity(hwnd, ptr):
+        assert hwnd == 42
+        ptr._obj.value = affinity
+        return True
+
+    user32 = SimpleNamespace(GetWindowDisplayAffinity=get_affinity)
+    monkeypatch.setattr(real, "_user32", user32)
+    for affinity in (0, 0x11, 0):
+        assert rt._capture_sync().info.get("_client_overlay_visible", False) == (affinity == 0)
+    user32.GetWindowDisplayAffinity = lambda hwnd, ptr: False
+    assert "_client_overlay_visible" not in rt._capture_sync().info
+    rt._visible_shell_window = lambda title: None
+    assert "_client_overlay_visible" not in rt._capture_sync().info
 
 
 @pytest.mark.parametrize("pid,owned", [(91, True), (17, False), (0, None)])

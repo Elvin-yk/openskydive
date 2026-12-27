@@ -1,4 +1,4 @@
-"""Compact line-oriented DSL for ``openskydive.model_output.v2``.
+"""Compact line-oriented DSL for ``openskydive.model_output.v2.1``.
 
 This is the v2 compact format: a strict superset of the v1 compact grammar with
 explicit commands for pointer buttons/speed, held input, monotonic waits,
@@ -36,6 +36,7 @@ wait MS | sleep MS | wait_until TIMESTAMP
 annotate SHAPE X Y TO_X TO_Y [options] [TEXT]
 box X1 Y1 X2 Y2 [options] [TEXT] | line X1 Y1 X2 Y2 [options]
 circle CX CY R [options] [TEXT] | arc CX CY R START END [options]
+ellipse X1 Y1 X2 Y2 [rotation_degrees=N] [options] [TEXT]
 polyline X1,Y1 X2,Y2 ... [options] | label X Y [options] TEXT
 platter X1 Y1 X2 Y2 [options]
 pen[2..7] [options] X,Y ... | eraser [options] X,Y ...
@@ -62,7 +63,7 @@ You may put one optional short line starting with "think: " before the command.
 """ + coordinate_instruction + """
 A command may end with an optional "conf=NN.N" confidence suffix in [0, 100].
 For a freehand overlay use pen X,Y X,Y ... rather than dragging the mouse.
-Propose one command for the current step and wait for a new observation.
+Propose one command and wait for a new observation. Only when desktop annotation mode is requested, group up to three overlay marks.
 For clicks always add a short label describing the visible target.
 Use done as soon as the task is complete; ask only when blocked."""
 
@@ -117,6 +118,7 @@ _COMMAND_ALIASES = {
     "line": "line",
     "arc": "arc",
     "circle": "circle",
+    "ellipse": "ellipse",
     "polyline": "polyline",
     "label": "label",
     "platter": "platter",
@@ -371,7 +373,7 @@ def _parse_point_pairs(tokens: list[str], field: str) -> list[list[int]]:
 
 def _apply_common_options(data: dict[str, Any], opts: dict[str, str]) -> None:
     int_keys = {"radius", "ttl_ms", "interval_ms", "hold_ms", "count", "click_count", "duration_ms"}
-    num_keys = {"speed", "width", "size", "start_degrees", "end_degrees"}
+    num_keys = {"speed", "width", "size", "start_degrees", "end_degrees", "rotation_degrees"}
     for key, val in opts.items():
         if key == "count":
             data["click_count"] = _parse_int(val)
@@ -626,8 +628,14 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
         _apply_common_options(data, opts)
         return normalize_action(data, width, height)
 
-    if cmd in {"box", "line", "platter"}:
+    if cmd in {"box", "line", "ellipse", "platter"}:
         opts, remainder = _split_options(tokens)
+        if cmd == "ellipse" and (
+            len(opts) + len(remainder) != len(tokens)
+            or set(opts) - {"rotation_degrees", "color", "fill", "stroke", "tint", "width", "style",
+                            "font", "size", "emphasized", "ttl_ms", "id", "canvas_id"}
+        ):
+            raise ActionError("unexpected or duplicate ellipse option")
         if len(remainder) < 4:
             raise ActionError(f"{cmd} requires X1 Y1 X2 Y2")
         shape = "rect" if cmd == "box" else cmd
@@ -1049,10 +1057,12 @@ def parse_compact_commands_v2(text: str, width: int | None = 1280, height: int |
 def _encode_common_options(data: dict[str, Any]) -> str:
     keys = [
         "color", "fill", "stroke", "tint", "width", "style", "font", "size",
-        "emphasized", "radius", "ttl_ms", "id", "canvas_id", "speed",
+        "emphasized", "rotation_degrees", "radius", "ttl_ms", "id", "canvas_id", "speed",
     ]
     out = []
     for key in keys:
+        if key == "radius" and data.get("shape") in {"circle", "arc"}:
+            continue  # Already present in the positional geometry.
         if key in data and data[key] is not None:
             out.append(f"{key}={_fmt_num(data[key])}")
     return (" " + " ".join(out)) if out else ""
@@ -1174,8 +1184,8 @@ def encode_action_compact_v2(action: dict[str, Any]) -> str:
             tx_s = "-1" if tx is None else str(int(tx))
             ty_s = "-1" if ty is None else str(int(ty))
             return f"annotate {shape} {int(action.get('x') or 0)} {int(action.get('y') or 0)} {tx_s} {ty_s}{extra}{tail}"
-        if shape == "line":
-            return f"line {int(action.get('x') or 0)} {int(action.get('y') or 0)} {int(action.get('to_x') or 0)} {int(action.get('to_y') or 0)}{extra}{tail}"
+        if shape in {"line", "ellipse"}:
+            return f"{shape} {int(action.get('x') or 0)} {int(action.get('y') or 0)} {int(action.get('to_x') or 0)} {int(action.get('to_y') or 0)}{extra}{tail}"
         if shape == "arc":
             return (
                 f"arc {int(action.get('x') or 0)} {int(action.get('y') or 0)} {int(action.get('radius') or 0)} "

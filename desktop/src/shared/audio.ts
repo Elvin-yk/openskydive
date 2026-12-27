@@ -15,6 +15,7 @@ const STOP_ZH_MEDIA = /(?:视频|音乐|音频|歌曲|播[放客]?|电影|剧|�
 const STOP_EN = /\b(?:stop|halt|cancel|abort|pause|freeze)\b/i;
 const STOP_EN_MEDIA = /\b(?:video|music|audio|song|playback|playing|movie|film|stream|game|sound|recording|timer|download)\b/i;
 const STOP_ZH_FINAL_PUNCT = /[\s，,。.！!？?、；;…\ufe50\ufe51\ufe52\ufe54\ufe56\ufe57]+/g;
+const STOP_ZH_DRAWING = /^(?:请|你|先)*(?:(?:退出|离开|结束|关闭|切出)(?:画画|绘画|绘图|画图|涂鸦|标注|桌面标注)模式|(?:停止|结束|取消|别再|别|不再|不要再|不要|不用|不)(?:画画?|绘画|绘图|画图|涂鸦))(?:吧|了)?$/;
 const STOP_ZH_FINAL_WITHDRAWAL = /^(?:[请請]|你|先|快|[赶趕][紧緊]|[马馬]上|等下|等等|不[对對])*(?:停+(?:止|下(?:[来來])?|一下|手)?|[暂暫]停一下|(?:停止|[暂暫]停|取消)(?:(?:[这這][个個]|[当當]前的?)?(?:任[务務]|操作|[请請]求|[输輸]入|[点點][击擊]|[执執]行))?|(?:[别別]|不要)(?:再)?(?:[动動]|[点點]|按|[点點][击擊]|操作|[输輸]入|[继繼][续續])|我(?:自己)?[来來](?:接管|操作)?|我接管|[让讓]我[来來]|等一下|等[会會][儿兒]?|等等|算了|到此[为為]止|不要|不用|不[对對])(?:吧|了)?$/;
 
 export function isVoiceStopCommand(raw: string, final = false): boolean {
@@ -22,6 +23,8 @@ export function isVoiceStopCommand(raw: string, final = false): boolean {
   // transcript establishes these as independent withdrawals.
   if (final && raw.length <= 100) {
     const phrase = raw.replace(/’/g, "'").replace(STOP_ZH_FINAL_PUNCT, " ").trim();
+    if (/^(?:please )?(?:(?:exit|leave|close|end) (?:the )?(?:draw|drawing|sketch|annotation) mode|stop drawing)(?: please)?$/i.test(phrase)) return true;
+    if (STOP_ZH_DRAWING.test(phrase.replace(/ /g, ""))) return true;
     if (/^(?:(?:please|just|now|no|wait) )*(?:no|wait|hold on|never ?mind|cancel+|(?:don't|do not) (?:click|move|continue|type|press)|(?:i'll|i will|let me) take over|i(?:'m| am) taking over)(?: please)?$/i.test(phrase)) return true;
     if (STOP_ZH_FINAL_WITHDRAWAL.test(phrase.replace(/ /g, ""))) return true;
   }

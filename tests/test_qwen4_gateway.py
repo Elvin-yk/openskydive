@@ -345,6 +345,27 @@ def test_qwen4_history_canonicalizes_key_aliases_without_task_keyword_rules():
 
 
 # --------------------------------------------------------------------------- parsing/events
+def test_qwen4_drawing_retries_truncated_commands():
+    from openskydive.providers.base import ActionEnvelopeError
+
+    async def scenario():
+        command = "pen 100,400 500,400"
+        async with engine(lambda: _completion(command, reason="length"), command) as (make, calls, _):
+            adapter = make(max_tokens=32)
+            cfg = SessionConfig("s", mode="step", task="Draw a stroke")
+            meta = {"drawing": True, "read_only": True}
+            error, = await _turn(adapter, _frame(), cfg=cfg, metadata=meta)
+            assert error.kind == "error"
+            assert ActionEnvelopeError.from_message(error.data["message"]).reason == "truncated"
+            events = await _turn(adapter, _frame(2), cfg=cfg,
+                                 metadata={**meta, "retry_envelope": True, "retry_truncated": True})
+            assert events[0].data["action"]["type"] == "ink"
+            assert [call["max_tokens"] for call in calls] == [384, 768]
+            assert "8 points" in str(calls[1]["messages"])
+
+    asyncio.run(scenario())
+
+
 def test_qwen4_compact_chunk_thought_confidence_and_key_canonicalization():
     async def scenario():
         async with engine(

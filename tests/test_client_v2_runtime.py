@@ -1,4 +1,4 @@
-"""Client runtime support for every openskydive.actions.v3 action.
+"""Client runtime support for every openskydive.actions.v3.1 action.
 
 These tests exercise the client compatibility boundary: canonical v3 actions
 are denormalized to pixel actions and executed by the virtual desktop, plus
@@ -214,12 +214,12 @@ def test_virtual_runtime_paint_flow_draws_line_circle_and_fill():
 def test_client_capabilities_and_v2_profile_negotiation():
     rt = VirtualRuntime()
     caps = rt.client_capabilities()
-    assert caps["protocol"] == "openskydive.client_compat.v2"
+    assert caps["protocol"] == "openskydive.client_compat.v2.1"
     assert len(caps["supported_action_types"]) == 40
     assert caps["max_actions"] == 3
 
     model_profile = {
-        "protocol": "openskydive.model_output.v2",
+        "protocol": "openskydive.model_output.v2.1",
         "format": "json",
         "coord_space": "norm1000",
         "supported_action_types": list(CANONICAL_ACTION_TYPES),
@@ -363,7 +363,7 @@ def _frame(session_id: str, seq: int = 1):
 def test_gateway_v2_model_profile_parses_new_actions(fmt, response):
     async def run():
         profile = {
-            "protocol": "openskydive.model_output.v2",
+            "protocol": "openskydive.model_output.v2.1",
             "format": fmt,
             "coord_space": "norm1000",
             "supported_action_types": list(CANONICAL_ACTION_TYPES),

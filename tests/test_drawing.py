@@ -1,0 +1,807 @@
+"""Drawing feedback with synthetic captures and loopback inference only."""
+
+import asyncio
+import base64
+import json
+import time
+from io import BytesIO
+from unittest.mock import AsyncMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from PIL import Image
+
+from openskydive.actions import Action
+from openskydive.agent import AgentEngine
+from openskydive.backends.overlay_engine import OverlayEngine
+from openskydive.backends.virtual import VirtualRuntime
+from openskydive.client.scope import TaskScope
+from openskydive.config import Settings
+from openskydive.drawing import DRAWING_GUIDE, bracketed_style, stroke_key
+from openskydive.providers.base import ActionEnvelopeError, PlanContext, Provider, ProviderError
+from openskydive.store import Store
+
+
+@pytest.mark.parametrize("task", [
+    "桌面画个椭圆", "呃，再画一朵花。", "嗯，不够圆，你再画圆一点",
+    "画个圈。", "画一朵花。", "呃，画一朵向日葵。", "请在屏幕上画一个正方形", "在屏幕中间画一朵花",
+    "Draw a flower on the screen", "Please sketch a house", "On my desktop, draw a square",
+    "在屏幕上画一个中国结", "Draw the word hello",
+    "在桌面画一朵向日葵。", "现在帮我画个自行车", "进入画画模式", "开启绘画模式，画个月亮",
+    "能帮我画只猫吗", "你帮我在屏幕上画个圆", "画一个指向右上方的箭头",
+    "Enter drawing mode", "Please switch to sketch mode and draw a bird",
+    "进入标注模式", "开启桌面标注模式", "Enter annotation mode",
+])
+def test_drawing_scope(task):
+    scope = TaskScope().restrict(task)
+    assert scope.metadata() == {"drawing": True, "read_only": True}
+    assert DRAWING_GUIDE in scope.instructions("")
+    assert scope.restrict("add two more petals").drawing
+
+
+@pytest.mark.parametrize("task", [
+    "在画图里画一朵花", "在照片上画一个圈", "打开画图", "圈出保存按钮", "输入“画个圈”",
+    "Draw a flower in Paint", "Open Paint and draw a flower", "Draw on my photo",
+    "Type “draw a flower”", "Draw a conclusion", "Paint settings",
+])
+def test_drawing_does_not_replace_other_intents(task):
+    assert not TaskScope().restrict(task).drawing
+
+
+@pytest.mark.parametrize("task", [
+    "画个箭头指向保存按钮", "在设置图标周围画个圈", "画个红框框住左边的菜单", "圈出设置按钮",
+    "Draw an arrow pointing to the menu", "Draw a circle around Save", "Draw a line under the tab label",
+])
+def test_marking_visible_targets_uses_the_desktop(task):
+    for initial in (TaskScope(), TaskScope().restrict("画一朵花")):
+        scope = initial.restrict(task)
+        assert scope.read_only and not scope.drawing
+
+
+def test_drawing_corrections_preserve_the_canvas_until_a_change_of_intent():
+    scope = TaskScope().restrict("进入画画模式")
+    for correction in ("画一朵花", "不要画花茎", "再加两片叶子", "改成蓝色", "add two petals", "Draw petals around the center"):
+        scope = scope.restrict(correction)
+        assert scope.drawing and scope.read_only
+    for new_task in ("退出画画模式", "不画了", "打开计算器", "Read the screen",
+                     "在画图里画一朵花", "只用文字告诉我", "指出设置按钮", "退出绘图模式，帮我看一下屏幕"):
+        revised = scope.restrict(new_task)
+        assert not revised.drawing and revised.read_only
+
+
+def test_repaired_drawing_instruction_drops_the_withdrawn_action():
+    text = "打开画图，不对，在屏幕上画个圆。"
+    scope = TaskScope().restrict(text)
+    assert scope.drawing and scope.planning_text(text) == "在屏幕上画个圆。"
+
+
+def test_drawing_frame_contains_only_held_marks_on_desktop():
+    desktop = Image.new("RGB", (320, 200), "#103755")
+    engine = OverlayEngine((320, 200))
+
+    def mark(y, now):
+        stroke = Action(type="ink", tool="pen", color="#ff0000", width=8, points=[[10, y], [200, y]])
+        assert engine.apply(stroke, ttl_ms=4000, now=now).ok
+
+    mark(40, 1)
+    engine.begin_drawing()
+    assert engine.drawing_frame(desktop) is desktop
+    mark(80, 2)
+    view = engine.drawing_frame(desktop)
+    assert view.getpixel((100, 40)) == (16, 55, 85)
+    assert view.getpixel((100, 80))[0] > 200
+    assert desktop.getpixel((100, 80)) == (16, 55, 85)
+    mark(120, 20)
+    held = engine.snapshot(now=30)["items"]
+    assert len(held) == 2 and all(item["expires_at"] is None for item in held)
+    engine.finish_drawing(4000, now=30)
+    assert engine.drawing_frame(desktop) is desktop
+    assert [it["expires_at"] for it in engine.snapshot(now=33)["items"]] == [34, 34]
+    assert not engine.snapshot(now=35)["items"]
+
+
+def test_same_path_ignores_sampling_direction_and_pen():
+    a = Action(type="ink", tool="pen2", points=[[20, 10], [20, 30], [20, 30], [20, 40]])
+    b = Action(type="ink", tool="pen7", points=[[20, 40], [20, 10]])
+    assert stroke_key(a) == stroke_key(b)
+    b.points.insert(1, [22, 25])
+    assert stroke_key(a) != stroke_key(b)
+
+
+class DrawingScript(Provider):
+    def __init__(self, *outputs):
+        super().__init__()
+        self.outputs = iter(outputs)
+        self.frames = []
+
+    async def stream_raw(self, ctx):
+        self.frames.append(ctx)
+        actions = next(self.outputs)
+        yield json.dumps({"actions": actions} if isinstance(actions, list) else {"action": actions})
+
+
+class CleanCapture(VirtualRuntime):
+    """Simulate a visibly different desktop, keeping all input virtual."""
+
+    mode = "real"
+
+    async def capture(self):
+        return Image.new("RGB", self.size, "#10d755")
+
+
+def test_shared_overlay_is_not_drawn_twice_after_a_tray_switch():
+    class RemoteCapture(CleanCapture):
+        async def capture(self):
+            frame = await super().capture()
+            if len(model.frames) == 1:
+                frame.info["_client_overlay_visible"] = True
+                # Distinguish pixels already painted by the shell from a local redraw.
+                frame.putpixel((400, 300), (99, 0, 0))
+            return frame
+
+    async def run():
+        runtime, store = RemoteCapture(), Store(":memory:")
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False, step_delay_ms=0),
+                             runtime, store, provider=model)
+        try:
+            assert (await engine.run_task("Draw two circles"))["status"] == "done"
+            assert model.frames[1].screen.getpixel((400, 300)) == (99, 0, 0)
+            assert model.frames[2].screen.getpixel((400, 300)) == (255, 0, 0)
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    mark = dict(type="annotate", shape="circle", x=400, y=300, radius=30, fill="#ff0000")
+    model = DrawingScript(mark, dict(mark, x=500), dict(type="done", text="Complete"))
+    asyncio.run(run())
+
+
+def test_drawing_equivalent_ellipse_retry_restores_an_obscured_center_and_resumes():
+    async def run():
+        center = dict(type="annotate", shape="circle", x=400, y=300, radius=30, fill="#0000ff")
+        outer = dict(type="annotate", shape="ellipse", x=310, y=210, to_x=490, to_y=390, fill="#ff0000")
+        done = dict(type="done", text="Complete")
+        model = DrawingScript([center, outer], dict(outer, rotation_degrees=45), center, done,
+                              dict(outer, x=530, to_x=590), done, center, done)
+        runtime, store = CleanCapture(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        settings = Settings(monitor="off", takeover_guard=False, local_fast_commands=False,
+                            step_delay_ms=0, ui_settle=False, annotate_ttl_ms=30000)
+        engine = AgentEngine(settings, runtime, store, provider=model)
+        try:
+            result = await engine.run_task("在桌面画一朵向日葵")
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert runtime.execute.await_count == 3
+            assert model.frames[2].metadata["drawing_feedback"] == "repeated_shape"
+            assert model.frames[2].screen.getpixel((400, 300)) == (255, 0, 0)
+            assert model.frames[3].screen.getpixel((400, 300)) == (0, 0, 255)
+            assert (await engine.run_task("给刚才的花加两片叶子"))["status"] == "done"
+            assert model.frames[4].drawing and model.frames[4].screen.getpixel((400, 300)) == (0, 0, 255)
+            assert (await engine.run_task("Draw a new picture"))["status"] == "done"
+            assert model.frames[6].screen.getpixel((400, 300)) == (16, 215, 85)
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("tail", [
+    {"type": "done", "text": "too early"}, {"type": "click", "x": 10, "y": 10},
+    {"type": "ink", "tool": "eraser", "points": [[100, 100], [200, 200]]},
+    {"type": "clear"}, {"type": "canvas", "op": "clear"},
+])
+def test_mixed_group_never_displays_a_prefix(tail):
+    async def run():
+        mark = dict(type="annotate", shape="circle", x=400, y=300, radius=30)
+        runtime, store = CleanCapture(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        model = DrawingScript([mark, tail], [mark, tail])
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False), runtime, store, provider=model)
+        try:
+            result = await engine.run_task("Draw two shapes")
+            assert result["status"] == "error"
+            runtime.execute.assert_not_awaited()
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
+def test_correction_during_drawing_group_discards_remaining_marks():
+    async def run():
+        first = dict(type="annotate", shape="circle", x=400, y=300, radius=30, fill="#0000ff")
+        model = DrawingScript([first, dict(first, x=600)], dict(type="done", text="Finished"))
+        runtime, store = CleanCapture(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False), runtime, store, provider=model)
+
+        async def correct(event):
+            if event["type"] == "overlay_action":
+                await engine.send_message("只保留第一个圆")
+
+        engine.broadcaster = correct
+        try:
+            result = await asyncio.wait_for(engine.run_task("画两个圆"), 5)
+            assert result["status"] == "done"
+            runtime.execute.assert_awaited_once()
+            assert model.frames[1].corrections
+            assert model.frames[1].screen.getpixel((600, 300)) == (16, 215, 85)
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
+def test_clear_annotation_command_cancels_pending_marks_and_stays_local():
+    async def run():
+        mark = dict(type="annotate", shape="circle", x=200, y=200, radius=40)
+        model = DrawingScript([mark, dict(mark, x=600)])
+        runtime, store = CleanCapture(), Store(":memory:")
+        runtime.capture = AsyncMock(wraps=runtime.capture)
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False), runtime, store, provider=model)
+
+        async def clear(event):
+            if event["type"] == "overlay_action":
+                await engine.send_message("清除标注", source="voice")
+
+        engine.broadcaster = clear
+        try:
+            result = await asyncio.wait_for(engine.run_task("画两个圆"), 4)
+            assert result["status"] == "stopped" and not engine.status()["drawing"]
+            runtime.execute.assert_awaited_once()
+            assert not runtime.overlay_snapshot()["items"]
+            runtime.desktop.overlay.apply(Action(**mark))
+            assert runtime.overlay_snapshot()["items"]
+            assert (await engine.run_task("Clear all annotations"))["status"] == "done"
+            assert not runtime.overlay_snapshot()["items"]
+            runtime.capture.assert_awaited_once()
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
+def test_drawing_rejects_an_inconsistent_overlay_without_desktop_fallback():
+    async def run():
+        runtime, store = CleanCapture(), Store(":memory:")
+        runtime.desktop.overlay = OverlayEngine((320, 200))
+        runtime.capture = AsyncMock(wraps=runtime.capture)
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        engine = AgentEngine(Settings(provider="mock", monitor="off", takeover_guard=False), runtime, store)
+        try:
+            result = await asyncio.wait_for(engine.run_task("Draw a sunflower"), 4)
+            assert result["status"] == "error"
+            assert any(e["data"].get("code") == "display_unavailable" for e in result["events"])
+            runtime.capture.assert_not_awaited()
+            runtime.execute.assert_not_awaited()
+        finally:
+            await engine.close()
+            store.close()
+            runtime.close()
+
+    asyncio.run(run())
+
+
+def test_flash_drawing_plans_once_and_increases_the_retry_budget_offline():
+    from openskydive.providers.openai_compat import OpenAICompatProvider
+
+    config = dict(model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="compact")
+    model = OpenAICompatProvider(**config)
+    task = "画一朵花。"
+    ctx = PlanContext(task, 1, Image.new("RGB", (1920, 1080)), (3840, 2160),
+                      metadata=TaskScope().restrict(task).metadata())
+    tool_messages = OpenAICompatProvider(**config, tool_calling=True)._build_tool_messages(ctx)
+    assert "only plain text" not in str(tool_messages[-1]["content"][0])
+    first = model._direct_compact_payload(ctx)[0]
+    assert first["max_tokens"] == 2048 and first["thinking"]["type"] == "enabled"
+    assert "1920x1080" in str(first["messages"][-1]["content"][0])
+    ctx.step += 1
+    assert model._direct_compact_payload(ctx)[0]["max_tokens"] == 2048
+    ctx.metadata.update(retry_envelope=True, retry_truncated=True)
+    retry = model._direct_compact_payload(ctx)[0]
+    assert retry["max_tokens"] == 3072 and retry["thinking"]["type"] == "disabled"
+    capped = OpenAICompatProvider(**config, max_tokens=768)
+    assert capped._direct_compact_payload(ctx)[0]["max_tokens"] == 768
+    ctx.metadata.clear()
+    ctx.task = "Show the current time"
+    assert model._direct_compact_payload(ctx)[0]["max_tokens"] == 512
+
+
+def test_tool_conversation_drops_images_across_view_changes():
+    from openskydive.providers.openai_compat import OpenAICompatProvider
+
+    provider = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1",
+                                    tool_calling=True)
+    for step, drawing in enumerate((False, True, False), start=1):
+        screen = Image.new("RGB", (400, 300), "white" if drawing else "blue")
+        ctx = PlanContext("Help me", step, screen, screen.size, metadata={"read_only": True, "drawing": drawing})
+        messages = provider._build_tool_messages(ctx)
+        assert (DRAWING_GUIDE in messages[0]["content"]) == drawing
+        images = [part for msg in messages if isinstance(msg["content"], list)
+                  for part in msg["content"] if part["type"] == "image_url"]
+        assert len(images) == 1
+
+
+@pytest.mark.parametrize("format", ["compact", "json_object", "json_schema", "pixel", "tools"])
+def test_direct_drawing_retries_and_checks_the_latest_image(format):
+    async def run():
+        calls, pixels = [], []
+
+        async def reply(request):
+            payload = await request.json()
+            calls.append(payload)
+            step = len(calls)
+            images = [
+                part["image_url"]["url"] for msg in payload["messages"] if isinstance(msg["content"], list)
+                for part in msg["content"] if part["type"] == "image_url"
+            ]
+            with Image.open(BytesIO(base64.b64decode(images[-1].split(",", 1)[1]))) as shot:
+                assert shot.size == (1280, 800)
+                pixels.append([shot.getpixel((300, y))[1] for y in (100, 200)])
+            y = 200 if step == 4 else 100
+            points = [[500, y], [100, y]] if step == 3 else [[100, y], [500, y]]
+            pen = "pen7" if step == 3 else "pen"
+            if format == "compact":
+                content = f"{pen} color=#ff0000 width=8 " + " ".join(f"{x},{y}" for x, y in points)
+                if step >= 5:
+                    content = "done Finished"
+            else:
+                action = {"type": "ink", "tool": pen, "color": "#ff0000", "width": 8, "points": points}
+                if step >= 5:
+                    action = {"type": "done", "text": "Finished"}
+                content = json.dumps({"action": action})
+            message = {"content": content}
+            reason = "stop"
+            if format == "tools":
+                message = {"tool_calls": [{
+                    "type": "function", "id": f"call_{step}", "index": 0,
+                    "function": {"name": "desktop", "arguments": json.dumps({"steps": [action]})},
+                }]}
+                reason = "tool_calls"
+            return web.json_response({"choices": [{
+                "index": 0, "message": message, "finish_reason": "length" if step == 1 else reason,
+            }]})
+
+        model = web.Application()
+        model.router.add_post("/v1/chat/completions", reply)
+        async with TestServer(model) as http:
+            settings = Settings(
+                provider="openai", base_url=str(http.make_url("/v1")), api_key="local", model="synthetic",
+                monitor="off", vision_only=True, openai_tool_calling=format == "tools",
+                openai_json_format="pixel" if format == "tools" else format,
+                local_fast_commands=False, step_delay_ms=0, ui_settle=False, takeover_guard=False, cursor_speed=0,
+            )
+            runtime, store = CleanCapture(), Store(":memory:")
+            runtime.capture = AsyncMock(wraps=runtime.capture)
+            runtime.execute = AsyncMock(wraps=runtime.execute)
+            engine = AgentEngine(settings, runtime, store)
+            try:
+                engine._warm_frame = Image.new("RGB", runtime.size, "#1388cc")
+                engine._warm_frame_at = time.monotonic()
+                engine._warm_frame_window_id = engine._foreground_id()
+                result = await asyncio.wait_for(engine.run_task("画一朵花。", source="voice"), 8)
+                assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+                assert runtime.capture.await_count == 5
+                assert engine._warm_frame is None
+                assert len(calls) == 5 and runtime.execute.await_count == 2
+                assert calls[1]["max_tokens"] > calls[0]["max_tokens"] >= 1024
+                assert DRAWING_GUIDE in calls[0]["messages"][0]["content"]
+                assert "24 points" in str(calls[0]["messages"][-1])
+                assert "8 points" in str(calls[1]["messages"][-1])
+                if format == "tools":
+                    for request, limit in zip(calls[:2], (24, 8)):
+                        steps = request["tools"][0]["function"]["parameters"]["properties"]["steps"]
+                        assert steps["items"]["properties"]["points"]["maxItems"] == limit
+                assert "already drawn" in str(calls[3]["messages"][-1])
+                assert [[value < 120 for value in pair] for pair in pixels] == [
+                    [False, False], [False, False], [True, False], [True, False], [True, True],
+                ]
+                snapshots = [e["data"] for e in result["events"] if e["type"] == "overlay_snapshot"]
+                assert snapshots[0]["has_persistent"] and snapshots[-1]["expires_at_epoch"]
+                assert len(snapshots[-1]["snapshot"]["items"]) == 2
+            finally:
+                await engine.close()
+                store.close()
+                runtime.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("format", ["compact", "json_object", "json_schema", "pixel", "tools"])
+def test_ellipse_reaches_the_next_screenshot_as_one_native_mark(format):
+    async def run():
+        captures = []
+
+        async def reply(request):
+            payload = await request.json()
+            prompt = payload["messages"][0]["content"]
+            for keyword in ("circle", "ellipse", "rotation_degrees", "line", "arc", "polyline", "pen",
+                            "box" if format == "compact" else "rect", "fill", "stroke", "width"):
+                assert keyword in prompt
+            assert prompt.count(DRAWING_GUIDE) == 1
+            assert "current desktop plus your visible marks" in prompt
+            for irrelevant in ("Ctrl+A", "mouse and keyboard", "512 ordered"):
+                assert irrelevant not in prompt
+            if format in {"json_schema", "tools"}:
+                contract = json.dumps(payload["tools"] if format == "tools" else payload["response_format"])
+                for disallowed in ("eraser", "selection", "bg", "canvas_id", "click", "drag"):
+                    assert f'"{disallowed}"' not in contract
+            images = [part["image_url"]["url"] for message in payload["messages"]
+                      if isinstance(message["content"], list) for part in message["content"]
+                      if part["type"] == "image_url"]
+            with Image.open(BytesIO(base64.b64decode(images[-1].split(",", 1)[1]))) as shot:
+                captures.append((shot.getpixel((300, 100))[1], shot.getpixel((400, 200))[1]))
+            first = len(captures) == 1
+            action = ({"type": "annotate", "shape": "ellipse", "x": 200, "y": 160, "to_x": 400,
+                       "to_y": 240, "rotation_degrees": 90, "fill": "#3366ff", "stroke": "#ff0000", "width": 12}
+                      if first else {"type": "done", "text": "Finished"})
+            content = json.dumps({"action": action})
+            if format == "compact":
+                content = ("ellipse 200 160 400 240 rotation_degrees=90 fill=#3366ff stroke=#ff0000 width=12"
+                           if first else "done Finished")
+            message, reason = {"content": content}, "stop"
+            if format == "tools":
+                message = {"tool_calls": [{"type": "function", "id": f"call_{len(captures)}", "index": 0,
+                            "function": {"name": "desktop", "arguments": json.dumps({"steps": [action]})}}]}
+                reason = "tool_calls"
+            return web.json_response({"choices": [{"index": 0, "message": message, "finish_reason": reason}]})
+
+        model = web.Application()
+        model.router.add_post("/v1/chat/completions", reply)
+        async with TestServer(model) as http:
+            settings = Settings(
+                provider="openai", base_url=str(http.make_url("/v1")), api_key="local", model="synthetic",
+                monitor="off", vision_only=True, openai_tool_calling=format == "tools",
+                openai_json_format="pixel" if format == "tools" else format,
+                local_fast_commands=False, step_delay_ms=0, ui_settle=False, takeover_guard=False, cursor_speed=0,
+            )
+            runtime, store = CleanCapture(), Store(":memory:")
+            runtime.execute = AsyncMock(wraps=runtime.execute)
+            engine = AgentEngine(settings, runtime, store)
+            try:
+                result = await asyncio.wait_for(engine.run_task("桌面画个竖着的椭圆", source="voice"), 8)
+                assert result["status"] == "done"
+                assert runtime.execute.await_count == 1
+                assert len(captures) == 2 and min(captures[0]) > 195
+                assert captures[1][0] < 130 and captures[1][1] > 195
+                scenes = [e["data"]["snapshot"] for e in result["events"] if e["type"] == "overlay_snapshot"]
+                item, = scenes[-1]["items"]
+                assert item["shape"] == "ellipse" and item["rotation_degrees"] == 90
+                assert item["fill"] == "#3366ff" and item["stroke"] == "#ff0000"
+            finally:
+                await engine.close()
+                store.close()
+                runtime.close()
+
+    asyncio.run(run())
+
+
+def test_ellipse_fill_erase_and_rotated_bounds():
+    engine = OverlayEngine((320, 240))
+    oval = Action(type="annotate", shape="ellipse", x=230, y=130, to_x=70, to_y=90,
+                  rotation_degrees=90, drawing_id="petal", color="red")
+    assert engine.apply(oval).ok
+    assert not engine.dismiss_at(224, 110)
+    eraser = Action(type="ink", tool="eraser", points=[[150, 110]], width=5)
+    engine.apply(eraser)
+    assert len(engine.snapshot()["items"]) == 1
+    assert engine.apply(Action(type="fill", drawing_id="petal", color="blue")).ok
+    assert engine.render_pil().getpixel((150, 110))[:3] == (0, 0, 255)
+    assert engine.apply(eraser).ok
+    assert not engine.snapshot()["items"]
+
+
+def test_whole_pen_smooths_landmarks_and_polyline_preserves_corners():
+    engine = OverlayEngine((320, 240))
+    points = [[20, 160], [140, 40], [260, 160]]
+    action = Action(type="ink", tool="pen", points=[p[:] for p in points])
+    assert engine.apply(action).ok
+    assert engine.apply(Action(type="annotate", shape="polyline", points=points)).ok
+    smooth, sharp = engine.snapshot()["items"]
+    assert sharp["points"] == action.points == points
+    path = smooth["points"]
+    assert path[0] == points[0] and path[-1] == points[-1] and points[1] in path
+    assert any(x == 80 and y < 100 for x, y in path)
+    assert all(20 <= x <= 260 and 40 <= y <= 160 for x, y in path)
+
+
+def test_compact_shape_style_cannot_silently_turn_into_a_label():
+    from openskydive.providers.openai_compat import _decode_direct_compact
+
+    ctx = PlanContext("Draw a circle", 1, Image.new("RGB", (800, 600)), (800, 600),
+                      metadata=TaskScope().restrict("Draw a circle").metadata())
+
+    bad = json.loads(_decode_direct_compact("circle 200 200 60 [color=red]", ctx))["action"]
+    assert bracketed_style(Action(**bad))
+    group = json.loads(_decode_direct_compact("circle 200 200 60\nline 100 200 350 200", ctx))
+    assert [mark["shape"] for mark in group["actions"]] == ["circle", "line"]
+    with pytest.raises(ActionEnvelopeError):
+        _decode_direct_compact("circle 200 200 60\nclick 100 200", ctx)
+    mark = json.loads(_decode_direct_compact("circle 200 200 60 color=red", ctx))["action"]
+    assert mark["color"] == "red" and not mark.get("text")
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+def test_drawing_recovers_only_from_token_limit(provider):
+    from openskydive.providers.anthropic import AnthropicProvider
+    from openskydive.providers.gemini import GeminiProvider
+
+    async def run():
+        async def reply(request):
+            payload = await request.json()
+            assert "8 points" in str(payload)
+            if provider == "anthropic":
+                return web.json_response({"stop_reason": "refusal" if blocked else "max_tokens", "content": []})
+            return web.json_response({"candidates": [{
+                "finishReason": "MAX_TOKENS", "safetyRatings": [{"blocked": blocked}],
+            }]})
+
+        app = web.Application()
+        app.router.add_post("/{path:.*}", reply)
+        async with TestServer(app) as http:
+            cls = AnthropicProvider if provider == "anthropic" else GeminiProvider
+            model = cls(model="local", api_key="test", base_url=str(http.make_url("/")))
+            scope = TaskScope().restrict("Draw a circle")
+            ctx = PlanContext("Draw a circle", 2, Image.new("RGB", (800, 600)), (800, 600),
+                              metadata={**scope.metadata(), "retry_envelope": True},
+                              instructions=scope.instructions(""))
+            try:
+                for blocked in [False, True]:
+                    with pytest.raises(ProviderError) as error:
+                        _ = [item async for item in model.stream_raw(ctx)]
+                    assert isinstance(error.value, ActionEnvelopeError) == (not blocked)
+            finally:
+                await model.aclose()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("backend", ["deepseek", "sglang-compact", "sglang-json", "sglang-object", "tlive"])
+def test_gateway_drawing_waits_for_final_length_event(backend):
+    from openskydive.gateway import DeepSeekRealtimeSimAdapter, SGLangRealtimeAdapter, SessionConfig, TurnRequest
+    from openskydive.gateway.tlive_omni import TLiveOmniAdapter
+    from openskydive.protocol import encode_frame_message, validate_frame_message
+
+    async def run():
+        budgets = []
+        ink = {"type": "ink", "tool": "pen", "points": [[100, 100], [200, 200]]}
+
+        class LocalModel:
+            calibrator = None
+
+            def generate(self, **kwargs):
+                budgets.append(kwargs["max_new_tokens"])
+                n = budgets[-1] if len(budgets) == 1 else 12
+                return {"text": "pen 100,100 200,200", "parse_ok": True, "actions": [ink], "token_ids": [1] * n}
+
+        async def reply(request):
+            payload = await request.json()
+            budgets.append(payload["max_tokens"])
+            content = "pen 100,100 200,200\n" if backend == "sglang-compact" else json.dumps({"action": ink})
+            reason = "length" if len(budgets) == 1 else "stop"
+            if backend == "sglang-object":
+                return web.json_response({"choices": [{"message": {"content": content}, "finish_reason": reason}]})
+            events = [
+                {"choices": [{"delta": {"content": content}}]},
+                {"choices": [{"delta": {}, "finish_reason": reason}]},
+            ]
+            text = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
+            return web.Response(text=text, content_type="text/event-stream")
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", reply)
+        async with TestServer(app) as http:
+            url = str(http.make_url("/v1"))
+            if backend == "deepseek":
+                adapter = DeepSeekRealtimeSimAdapter(base_url=url, model="synthetic", api_key="local")
+            elif backend == "tlive":
+                adapter = TLiveOmniAdapter(model_id="local", checkpoint_dir=None, load_in_4bit=False)
+                adapter._runtime = LocalModel()
+            else:
+                fmt = "compact" if backend == "sglang-compact" else "json"
+                adapter = SGLangRealtimeAdapter(base_url=url, format=fmt, coord_space="norm1000")
+            scope = TaskScope().restrict("Draw a stroke")
+            session = await adapter.open(SessionConfig(
+                session_id="s", mode="step", task="Draw a stroke", instructions=scope.instructions(""),
+            ))
+            try:
+                for step in (1, 2):
+                    msg, _ = encode_frame_message(Image.new("RGB", (800, 600)), session_id="s", frame_seq=step,
+                                                  screen_size=(800, 600))
+                    frame = validate_frame_message(msg, expected_session_id="s")
+                    turn = TurnRequest(session_id="s", turn_id=f"t{step}", obs_seq=step, step=step, frame=frame,
+                                       metadata={**scope.metadata(), "retry_truncated": step == 2, "retry_envelope": step == 2})
+                    events = [event async for event in session.infer(turn)]
+                    actions = [event.data["action"] for event in events if event.kind == "action"]
+                    if step == 1:
+                        assert not actions and events[-1].kind == "error", events
+                        assert ActionEnvelopeError.from_message(events[-1].data["message"]).reason == "truncated"
+                    else:
+                        assert len(actions) == 1 and actions[0]["type"] == "ink", events
+                assert budgets[1] > budgets[0] >= 256
+            finally:
+                await session.close()
+
+    asyncio.run(run())
+
+
+def test_drawing_reobserves_shapes_and_returns_marks_to_timed_expiry_on_stop():
+    class Script(Provider):
+        async def stream_raw(self, ctx):
+            if ctx.step == 1:
+                yield json.dumps({"action": {"type": "annotate", "shape": "circle", "x": 400, "y": 300,
+                                             "radius": 40, "text": "[color=red]"}})
+            elif ctx.step <= 3:
+                if ctx.step == 2:
+                    assert ctx.metadata["drawing_feedback"] == "bracketed_style"
+                circle = {"type": "annotate", "shape": "circle", "x": 400, "y": 300, "radius": 40 * (ctx.step - 1)}
+                yield json.dumps({"action": circle})
+            else:
+                yield json.dumps({"action": {"type": "ask", "text": "Which color?"}})
+
+    async def run():
+        settings = Settings(monitor="off", step_delay_ms=0, ui_settle=False)
+        runtime, store = VirtualRuntime(), Store(":memory:")
+        engine = AgentEngine(settings, runtime, store, provider=Script())
+        asked = asyncio.Event()
+
+        async def observe(event):
+            if event["type"] == "ask":
+                asked.set()
+
+        engine.broadcaster = observe
+        try:
+            engine.start_task("Draw two rings")
+            await asyncio.wait_for(asked.wait(), 4)
+            snapshot = runtime.overlay_snapshot()
+            assert snapshot["has_persistent"] and len(snapshot["items"]) == 2
+            await asyncio.wait_for(engine.stop("user"), 3)
+            assert engine.session.status == "stopped"
+            assert runtime.overlay_snapshot()["expires_at_epoch"]
+        finally:
+            await engine.close()
+            store.close()
+            runtime.close()
+
+    asyncio.run(run())
+
+
+def test_mid_task_switches_drop_old_images_and_release_drawing_marks():
+    class Script(Provider):
+        def __init__(self):
+            super().__init__()
+            self.frames = []
+
+        async def stream_raw(self, ctx):
+            self.frames.append(ctx)
+            action = [
+                {"type": "ask", "text": "What would you like me to show?"},
+                {"type": "annotate", "shape": "circle", "x": 300, "y": 220, "radius": 50, "fill": "#ff0000"},
+                {"type": "ask", "text": "Anything else?"},
+                {"type": "annotate", "shape": "circle", "x": 80, "y": 80, "text": "Save"},
+            ][len(self.frames) - 1]
+            yield json.dumps({"action": action})
+
+    async def run():
+        settings = Settings(monitor="off", temporal_context=True, vision_only=False, step_delay_ms=0,
+                            local_fast_commands=False, takeover_guard=False, ui_settle=False)
+        runtime, store, model = CleanCapture(), Store(":memory:"), Script()
+        runtime.capture = AsyncMock(wraps=runtime.capture)
+        engine = AgentEngine(settings, runtime, store, provider=model)
+        replies = iter(["改成在桌面画个红色的圆", "指出保存按钮"])
+
+        async def respond(event):
+            if event["type"] == "ask":
+                assert await engine.send_message(next(replies))
+
+        engine.broadcaster = respond
+        try:
+            result = await asyncio.wait_for(engine.run_task("Describe the desktop"), 5)
+            assert result["status"] == "done"
+            assert [event["data"]["drawing"] for event in result["events"]
+                    if event["type"] == "observation"] == [False, True, True, False]
+            before, blank, marked, after = model.frames
+            assert before.screen.getpixel((0, 0)) == after.screen.getpixel((0, 0)) == (16, 215, 85)
+            assert after.response_types == ("annotate", "ask") and DRAWING_GUIDE not in after.instructions
+            assert runtime.capture.await_count == 4
+            for ctx in (blank, marked):
+                assert ctx.drawing and ctx.prev_screen is None
+                assert not {"active_window", "control_hints", "virtual_state", "targets",
+                            "inspect_crop_image", "last_pointer_xy"}.intersection(ctx.metadata)
+            assert blank.screen.getpixel((300, 220)) == (16, 215, 85)
+            assert marked.screen.getpixel((300, 220)) == (255, 0, 0)
+            assert after.prev_screen is None
+            assert not runtime.overlay_snapshot()["has_persistent"]
+            assert engine.session.drawing_overlay is None
+        finally:
+            await engine.close()
+            store.close()
+            runtime.close()
+
+    asyncio.run(run())
+
+
+def test_drawing_exit_stops_locally_and_next_task_sees_the_desktop():
+    class Script(Provider):
+        async def stream_raw(self, ctx):
+            if ctx.drawing:
+                assert ctx.screen.getpixel((0, 0)) == (16, 215, 85)
+                yield json.dumps({"action": {"type": "ask", "text": "Which shape?"}})
+            else:
+                assert ctx.prev_screen is None
+                assert ctx.screen.getpixel((0, 0)) == (16, 215, 85)
+                yield json.dumps({"action": {"type": "done", "text": "Desktop visible"}})
+
+    async def run():
+        settings = Settings(monitor="off", takeover_guard=False, temporal_context=True, local_fast_commands=False)
+        runtime, store = CleanCapture(), Store(":memory:")
+        runtime.capture = AsyncMock(wraps=runtime.capture)
+        engine = AgentEngine(settings, runtime, store, provider=Script())
+        asked = asyncio.Event()
+
+        async def observe(event):
+            if event["type"] == "ask":
+                asked.set()
+
+        engine.broadcaster = observe
+        try:
+            engine.start_task("进入画画模式")
+            await asyncio.wait_for(asked.wait(), 4)
+            assert engine.status()["drawing"]
+            assert await engine.send_message("退出画画模式", source="voice")
+            assert engine.session.status == "stopped" and not engine.active
+            assert not engine.status()["drawing"]
+            runtime.capture.assert_awaited_once()
+            result = await asyncio.wait_for(engine.run_task("Describe the desktop"), 4)
+            assert result["status"] == "done"
+            assert runtime.capture.await_count == 2
+        finally:
+            await engine.close()
+            store.close()
+            runtime.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind,expected", [
+    ("launch", "task_scope"), ("done", "missing_drawing"), ("ink", "loop_guard"),
+])
+def test_drawing_refuses_app_launch_empty_completion_and_repeated_paths(kind, expected):
+    class Script(Provider):
+        async def stream_raw(self, ctx):
+            proposal = {
+                "launch": {"type": "open_app", "text": "mspaint"},
+                "done": {"type": "done", "text": "finished"},
+                "ink": {"type": "ink", "tool": "pen", "points": [[10, 20], [30, 40]]},
+            }[kind]
+            yield json.dumps({"action": proposal})
+
+    async def run():
+        settings = Settings(monitor="off", local_fast_commands=False, step_delay_ms=0, ui_settle=False, max_steps=5)
+        runtime, store = VirtualRuntime(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        engine = AgentEngine(settings, runtime, store, provider=Script())
+        try:
+            result = await asyncio.wait_for(engine.run_task("Draw a flower"), 5)
+            errors = [e["data"]["code"] for e in result["events"] if e["type"] == "error"]
+            assert expected in errors
+            assert runtime.execute.await_count == int(kind == "ink")
+            if kind == "ink":
+                assert runtime.overlay_snapshot()["expires_at_epoch"]
+        finally:
+            await engine.close()
+            store.close()
+            runtime.close()
+
+    asyncio.run(run())

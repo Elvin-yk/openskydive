@@ -7,7 +7,7 @@ S3 calibrated confidence head + per-length calibrator) directly on a local GPU.
 Each gateway turn builds the exact prompt used by the v2 training/eval bundle
 (task + screen size + previous compact actions + ``Next action.``), runs one
 greedy generation through :class:`training.train_omni_v2.ModelBundle`, and
-streams the resulting ``actions.v3`` action (norm1000) back as an AdapterEvent.
+streams the resulting ``actions.v3.1`` action (norm1000) back as an AdapterEvent.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from ..actions import Action
+from ..drawing import additive_marks, drawing_budget, drawing_instructions, drawing_note
+from ..providers.base import ActionEnvelopeError
 from ..compact_v2 import encode_action_compact_v2
 from ..protocol.client_v2 import (
     canonicalize_action_v2,
@@ -288,6 +290,9 @@ class _TLiveOmniSession(AdapterSession):
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
+        drawing = req.metadata.get("drawing") is True
+        limit = drawing_budget(req.metadata, getattr(self.runtime, "max_new_tokens", 96), compact=True)
+
         def _worker() -> None:
             try:
                 client_os = (
@@ -302,9 +307,13 @@ class _TLiveOmniSession(AdapterSession):
                     )
                 if note := _history_feedback_note(req.history):
                     user_messages.append(note)
+                instructions = self.cfg.instructions
+                if drawing:
+                    instructions = drawing_instructions(instructions, compact=True) + "\n" + drawing_note(req.metadata)
                 res = self.runtime.generate(
                     task=self.cfg.task,
-                    instructions=self.cfg.instructions,
+                    instructions=instructions,
+                    **({"max_new_tokens": limit} if drawing else {}),
                     screen_size=(screen_w, screen_h),
                     frame_bytes=frame.data,
                     history_lines=history_lines,
@@ -392,6 +401,11 @@ class _TLiveOmniSession(AdapterSession):
                 )
                 return
         output_tokens = len(result.get("token_ids") or [])
+        if drawing and output_tokens >= limit:
+            yield AdapterEvent("error", {
+                "code": INVALID_ACTION, "message": str(ActionEnvelopeError("truncated")), "retryable": True,
+            })
+            return
         logger.info(
             "TLive-Omni step %d: parse_ok=%s actions=%d conf=%s out_tok=%d text=%r",
             req.step,
@@ -425,8 +439,7 @@ class _TLiveOmniSession(AdapterSession):
                 },
             )
             return
-        # Closed-loop re-observation: emit strictly one action per turn, but
-        # validate the complete emitted sequence against the negotiated profile.
+        # Only complete groups of overlay marks may share a desktop observation.
         try:
             if self._v2_profile is not None:
                 if len(actions) > self._v2_profile["max_actions"]:
@@ -455,22 +468,26 @@ class _TLiveOmniSession(AdapterSession):
                 {"code": INVALID_ACTION, "message": f"invalid action: {exc}", "retryable": True},
             )
             return
-        norm_action = canonical[0]
-        event_data: dict[str, Any] = {
-            "action": norm_action,
-            "thought": str(result.get("thought") or ""),
-            "message": "",
-            "response_action_count": len(canonical),
-        }
-        if confidence is not None:
-            event_data["confidence"] = confidence
-        yield AdapterEvent("action", event_data)
+        if drawing and len(canonical) > 1 and not additive_marks(canonical):
+            yield AdapterEvent("error", ProtocolError(INVALID_ACTION, "Invalid overlay group").to_error_dict())
+            return
+        proposed = canonical if drawing else canonical[:1]
+        for i, norm_action in enumerate(proposed):
+            event_data: dict[str, Any] = {
+                "action": norm_action,
+                "thought": str(result.get("thought") or "") if i == 0 else "",
+                "message": "",
+                "response_action_count": len(canonical),
+            }
+            if i == 0 and confidence is not None:
+                event_data["confidence"] = confidence
+            yield AdapterEvent("action", event_data)
         yield AdapterEvent(
             "usage",
             {"input_tokens": 0, "output_tokens": output_tokens, "total_tokens": output_tokens},
         )
-        finish_reason = norm_action["type"] if norm_action["type"] in TERMINAL_ACTION_TYPES else "actions"
-        yield AdapterEvent("turn_completed", {"finish_reason": finish_reason, "action_count": 1})
+        finish_reason = proposed[-1]["type"] if proposed[-1]["type"] in TERMINAL_ACTION_TYPES else "actions"
+        yield AdapterEvent("turn_completed", {"finish_reason": finish_reason, "action_count": len(proposed)})
 
     async def cancel(self, turn_id: str) -> None:
         ev = self._active_cancels.get(turn_id)

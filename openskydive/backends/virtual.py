@@ -542,7 +542,7 @@ class VirtualDesktop:
         self.annotations.clear()
 
     # ---------------------------------------------------------------- rendering
-    def render(self) -> Image.Image:
+    def render(self, *, include_overlay: bool = True) -> Image.Image:
         now = time.monotonic()
         self.annotations = [a for a in self.annotations if a.get("expires_at", 0) > now]
         img = _wallpaper().copy()
@@ -551,7 +551,7 @@ class VirtualDesktop:
         if self.active_app:
             self._draw_window(img, d)
         self._draw_taskbar(img, d)
-        return self.overlay.render_pil(now=now, background=img).convert("RGB")
+        return self.overlay.render_pil(now=now, background=img).convert("RGB") if include_overlay else img
 
     def _draw_desktop_icons(self, d: ImageDraw.ImageDraw) -> None:
         for i, app in enumerate(APPS):
@@ -839,6 +839,9 @@ class VirtualRuntime(Runtime):
 
     async def capture(self) -> Image.Image:
         async with self._lock:
+            # During annotation the controller adds only this task's marks once.
+            if self.desktop.overlay.drawing_active:
+                return self.desktop.render(include_overlay=False)
             return self.desktop.render()
 
     def held_inputs(self) -> tuple[tuple[str, ...], bool]:
@@ -979,6 +982,9 @@ class VirtualRuntime(Runtime):
 
     def clear_annotations(self) -> None:
         self.desktop.clear_annotations()
+
+    def drawing_overlay(self) -> OverlayEngine:
+        return self.desktop.overlay
 
     def overlay_snapshot(self) -> dict | None:
         try:

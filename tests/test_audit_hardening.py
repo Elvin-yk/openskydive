@@ -506,9 +506,9 @@ def test_gateway_client_ignores_stale_error_on_create_session():
                 "request_id": captured["req_id"],
                 "session_id": "s_new",
                 "event_seq": 1,
-                "action_schema": "openskydive.actions.v3",
+                "action_schema": "openskydive.actions.v3.1",
                 "coordinate_space": "norm1000",
-                "capabilities": {"action_schema": "openskydive.actions.v3", "coordinate_space": "norm1000"},
+                "capabilities": {"action_schema": "openskydive.actions.v3.1", "coordinate_space": "norm1000"},
                 "route": "mock",
             })
 

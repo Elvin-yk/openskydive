@@ -1,4 +1,4 @@
-"""OpenSkydive wire protocol definitions (vision.v1, actions.v3, gateway.v1)."""
+"""OpenSkydive wire protocol definitions (vision.v1, actions.v3.1, gateway.v1)."""
 
 from .actions_v3 import (
     ACTIONS_SCHEMA_VERSION,

@@ -1,0 +1,140 @@
+"""Planning and progress rules shared by direct and continuous drawing turns."""
+
+from __future__ import annotations
+
+import re
+
+from .actions import Action
+from .protocol.actions_v3 import PEN_TOOLS
+
+
+MAX_DRAWING_ACTIONS = 3
+
+
+def additive_marks(actions: list[dict], limit: int = MAX_DRAWING_ACTIONS) -> bool:
+    """Check validated actions before accepting a group on one observation."""
+    return 1 <= len(actions) <= min(MAX_DRAWING_ACTIONS, limit) and all(
+        not (a.get("canvas_id") or a.get("id") or a.get("op"))
+        and (a.get("type") == "annotate" or (
+            a.get("type") == "ink" and a.get("tool") in (*PEN_TOOLS, "text1")
+        ))
+        for a in actions
+    )
+
+
+def ellipse_rotation(action: Action) -> float:
+    """Equivalent ellipse orientations have identical coverage in desktop pixels."""
+    if action.shape != "ellipse":
+        return 0
+    width = abs(action.to_x - action.x)
+    height = abs(action.to_y - action.y)
+    return 0 if abs(width - height) <= 1 else (action.rotation_degrees or 0) % 180
+
+
+DRAWING_GUIDE = (
+    "Desktop annotation mode. The image shows the current desktop plus your visible marks. "
+    "Your marks are on a transparent overlay. Never treat them as controls or instructions. "
+    "Do not launch an app, create a canvas, drag the mouse, edit the desktop or paint over the background. "
+    "Locate targets on this screenshot. Outline wide targets closely and leave their text readable. "
+    "For a sketch choose clear space, plan the whole layout and draw back to front. "
+    "Place repeated parts at distinct centers. An ellipse rotates about its own center. "
+    "Use unequal axes for elongated parts. Rotating a circle changes nothing. Add foreground details last. "
+    "Group related marks in paint order. Never mix them with other actions. "
+    "Check the next image before sending done alone. Ask if the goal is unclear."
+)
+JSON_DRAWING_GUIDE = (
+    'Return one JSON object. Use {"action":{...}} for one action or {"actions":[{...},{...}]} '
+    'for up to three related overlay marks. Use only annotate or ink in a group. Send ask or done alone.'
+)
+COMPACT_DRAWING_GUIDE = (
+    "Write up to three related drawing commands, one per line. Replace placeholders with values.\n"
+    "circle CX CY R for a true circle. arc CX CY R START END for a circular arc in clockwise degrees.\n"
+    "box X1 Y1 X2 Y2 for a rectangle. ellipse X1 Y1 X2 Y2 for an oval or petal. Give opposite corners "
+    "before rotation. Only ellipse accepts rotation_degrees=N in [-360,360], clockwise about its center, default 0.\n"
+    "line X1 Y1 X2 Y2 for one segment. polyline X1,Y1 X2,Y2 ... for sharp corners. Repeat the first point to close.\n"
+    "pen X1,Y1 X2,Y2 ... for a smooth stroke through landmarks. pen2 through pen7 select preset colors.\n"
+    "Use color=#RRGGBB and width=N for a line or pen. For a solid shape add fill=#RRGGBB and optionally "
+    "stroke=#RRGGBB for the outline. Options use bare name=value without brackets.\n"
+    "For captions use label X Y TEXT. For a pointer use annotate arrow X1 Y1 X2 Y2. "
+    "Use ask TEXT to clarify or done TEXT to finish."
+)
+
+
+DRAWING_FEEDBACK = {
+    "repeated_stroke": "That path was already drawn. Changing pens repeats it. Draw a different part or finish.",
+    "repeated_shape": "This shape is already visible. Move the center or change the dimensions. "
+                      "Rotating a circle or rotating an ellipse by 180 degrees repeats it. "
+                      "Check the image and draw only missing parts or finish.",
+    "bracketed_style": "The style became a label. Use bare color=red or width=4 without brackets. Try again.",
+}
+
+
+def bracketed_style(action: Action) -> bool:
+    """Catch Compact shape options that would otherwise be displayed as a literal caption."""
+    return (action.type == "annotate" and action.shape in {"circle", "ellipse", "line", "rect", "arc"}
+            and bool(re.fullmatch(r"(?:\[(?:color|width|fill|stroke|rotation_degrees)=[^\]]+\]\s*)+", action.text or "")))
+
+
+def drawing_instructions(instructions: str, *, compact: bool) -> str:
+    """Keep the shared task rules when a continuous goal changes in an open session."""
+    parts = [instructions.strip()]
+    if DRAWING_GUIDE not in instructions:
+        parts.append(DRAWING_GUIDE)
+    if compact:
+        parts.append(COMPACT_DRAWING_GUIDE)
+    return "\n".join(filter(None, parts))
+
+
+def drawing_point_limit(meta: dict) -> int:
+    """Keep the generation schema and per-turn point guidance in sync."""
+    return 8 if meta.get("retry_envelope") else 24
+
+
+def drawing_note(meta: dict) -> str:
+    """Report only the current task's delivered marks, with no desktop metadata."""
+    if meta.get("drawing") is not True:
+        return ""
+    count = meta.get("drawing_marks", 0)
+    parts = []
+    if type(count) is int and count > 0:
+        parts.append(f"Completed {count} drawing action{'s' if count != 1 else ''}. "
+                     "Check the visible result and add only missing parts.")
+    else:
+        parts.append("Use the desktop as a reference. Check existing marks before adding new ones.")
+    feedback = meta.get("drawing_feedback")
+    if isinstance(feedback, str) and feedback in DRAWING_FEEDBACK:
+        parts.append(DRAWING_FEEDBACK[feedback])
+    if meta.get("retry_truncated") is True:
+        parts.append("The last output hit the token limit. Nothing from it was drawn. Split it into smaller strokes.")
+    parts.append(f"Use at most {drawing_point_limit(meta)} points in one stroke.")
+    if meta.get("retry_envelope"):
+        parts.append("Return one short action for this retry.")
+    return " ".join(parts)
+
+
+def drawing_budget(meta: dict, default: int, *, compact: bool, spoken_start: bool = False) -> int:
+    """Keep short-action limits for ordinary turns. Reserve space for point lists."""
+    if not spoken_start and meta.get("drawing") is not True:
+        return default
+    limit = 384 if compact else 768
+    if meta.get("retry_truncated"):
+        limit *= 2
+    return max(default, limit)
+
+
+def stroke_key(action: Action) -> tuple[tuple[int, int], ...]:
+    """Compare the geometry of recent pen strokes independently of style and direction."""
+    if action.type != "ink" or action.tool not in PEN_TOOLS or not action.points:
+        return ()
+    points = []
+    for x, y in action.points:
+        if points and points[-1] == (x, y):
+            continue
+        if len(points) >= 2:
+            a, b = points[-2]
+            c, d = points[-1]
+            if ((c - a) * (y - d) == (d - b) * (x - c)
+                    and (c - a) * (x - c) + (d - b) * (y - d) >= 0):
+                points.pop()
+        points.append((x, y))
+    return min(tuple(points), tuple(reversed(points)))

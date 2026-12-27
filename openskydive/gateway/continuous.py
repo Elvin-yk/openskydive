@@ -32,7 +32,7 @@ class ContinuousInput:
     frame_floor: int = 0
     temporal: bool = False
     previous: FramePacket | None = None
-    pending: tuple[str, str, FramePacket] | None = None
+    pending: dict[tuple[str, str], FramePacket] | None = None
 
     @property
     def samples(self) -> int:
@@ -56,12 +56,18 @@ class ContinuousInput:
         return prev
 
     def receipt(self, data: dict[str, Any]) -> bool:
-        if (not self.active or data.get("revision") != self.revision or not self.pending
-                or (data.get("turn_id"), data.get("action_id")) != self.pending[:2]):
+        if not self.active or data.get("revision") != self.revision or not self.pending:
             return False
+        turn_id, action_id = data.get("turn_id"), data.get("action_id")
+        if not isinstance(turn_id, str) or not isinstance(action_id, str):
+            return False
+        frame = self.pending.pop((turn_id, action_id), None)
+        if frame is None:
+            return False
+        if not self.pending:
+            self.pending = None
         accepted = data.get("ok") is True and not (data.get("denied") or data.get("blocked"))
-        self.previous = self.pending[2] if accepted and self.temporal else None
-        self.pending = None
+        self.previous = frame if accepted and self.temporal else None
         return True
 
     def audio(self, data: dict[str, Any]) -> bool:

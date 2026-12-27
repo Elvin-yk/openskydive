@@ -4,12 +4,14 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import vm from "node:vm";
 import { DaemonClient } from "../src/shared/client.ts";
 import { isEverydayPolicy, policyMenu } from "../src/shared/policy.ts";
 
-const main = readFileSync(new URL("../electron/main.cjs", import.meta.url), "utf8");
+const desktopDir = fileURLToPath(new URL("../", import.meta.url));
+const main = readFileSync(join(desktopDir, "electron", "main.cjs"), "utf8");
 const require = createRequire(import.meta.url);
 const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
 const noop = () => {};
@@ -30,6 +32,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     isAlwaysOnTop = () => true;
     isDestroyed = () => false;
     isVisible = () => this.visible;
+    isMinimized = () => false;
     isFocused = () => this.focused;
     getNativeWindowHandle = () => Buffer.from([27, 0, 0, 0, 0, 0, 0, 0]);
     blur = () => { this.focused = false; this.emit("blur"); };
@@ -38,11 +41,14 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     showInactive = this.show;
     hide = () => { this.focused = this.visible = false; };
     setContentProtection = (value) => { this.protected = value; };
+    isContentProtected = () => this.protected;
     setBounds = (value) => { this.bounds = value; };
     loadURL = () => { this.emit("ready-to-show"); };
   }
   const menus = [];
+  const errors = [];
   const electron = {
+    dialog: { showErrorBox: (_title, message) => errors.push(message) },
     Menu: { buildFromTemplate: (template) => { menus.push(template); return { popup: noop }; } },
     app: { isPackaged: packaged, requestSingleInstanceLock: () => false, quit: noop },
     BrowserWindow: Window, ipcMain, nativeImage: { createFromBuffer: noop },
@@ -57,10 +63,10 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     setupIpc();
     createOverlayWindow(uiBaseUrl);
     createHudWindow(uiBaseUrl);
-    ({ buildTrayMenu, hudWin, overlayWin, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
+    ({ buildTrayMenu, hudWin, overlayWin, openWelcomeWindow, get welcomeWin() { return welcomeWin; }, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
        get settingsWin() { return settingsWin; } });
   `, {
-    process: { platform: "win32", pid: 77, resourcesPath: "App Files", env }, Buffer, __dirname: ".", setTimeout, clearTimeout,
+    process: { platform: "win32", pid: 77, resourcesPath: "App Files", env }, Buffer, __dirname: join(desktopDir, "electron"), setTimeout, clearTimeout,
     require: (name) => {
       if (name === "electron") return electron;
       if (name === "node:child_process") return {
@@ -91,7 +97,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     onSnapshot: noop, onStatusPatch: noop, onConfirmRequest: noop,
   });
   const event = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
-  return { windows, ipcMain, client, event, timeline, env, menus };
+  return { windows, ipcMain, client, event, timeline, env, menus, errors };
 }
 
 test("focus handoff restores a recorded target best-effort and never blocks desktop submits", async () => {
@@ -277,8 +283,8 @@ test("ordinary startup uses only local launch preferences and opens the regular 
   const config = ipcMain["skydive:config"]();
   assert.ok(config.shareHud && config.shareSettings);
   assert.equal(config.daemonHttp, "http://127.0.0.1:17891");
-  assert.equal(env.OPENSKYDIVE_HOME, require("node:path").resolve("..", "example"));
-  assert.equal(env.OPENSKYDIVE_PYTHON, require("node:path").resolve("..", "env", "python"));
+  assert.equal(env.OPENSKYDIVE_HOME, join(desktopDir, "example"));
+  assert.equal(env.OPENSKYDIVE_PYTHON, join(desktopDir, "env", "python"));
   assert.equal(env.OPENSKYDIVE_HOLO_4BIT, "1");
   for (const key of ["OPENSKYDIVE_VISION_ONLY", "OPENSKYDIVE_GATEWAY_URL", "OPENSKYDIVE_GATEWAY_TOKEN", "NODE_OPTIONS"]) {
     assert.equal(env[key], undefined);
@@ -305,7 +311,92 @@ test("missing local preferences, explicit protection and other launch modes stay
   }
 });
 
-test("sharing settings requires both switches and hides the draft on handoff", async () => {
+function sharingMenu({ windows, menus }) {
+  windows.buildTrayMenu();
+  const template = menus.pop();
+  return {
+    main: template.find(item => item.label === "Show the orb, annotations and Settings on remote desktop"),
+    setup: template.find(item => item.label === "Also show the setup guide"),
+    language: template.find(item => item.label === "Interface language"),
+  };
+}
+
+test("one tray switch updates the orb, marks and open Settings and preserves the draft", () => {
+  const session = desktop();
+  const { windows, ipcMain, env } = session;
+  const hud = [], settings = [];
+  const read = () => ipcMain["skydive:config"]();
+  const menu = () => sharingMenu(session);
+  ipcMain.emit("settings:open");
+  windows.openWelcomeWindow();
+  const draft = windows.settingsWin;
+  windows.hudWin.webContents.send = (...args) => hud.push(args);
+  draft.webContents.send = (...args) => settings.push(args);
+  ipcMain.emit("settings:unsaved", { sender: draft.webContents }, true);
+  assert.ok(menu().language.submenu.some(item => item.label === "English"));
+  assert.equal(menu().main.type, "checkbox");
+  assert.equal(menu().main.checked, false);
+  assert.equal(menu().setup, undefined);
+  for (const visible of [true, false, true]) {
+    menu().main.click();
+    assert.equal(menu().main.checked, visible);
+    assert.equal(read().shareHud, visible);
+    assert.equal(read().shareSettings, visible);
+    assert.deepEqual(hud.at(-1), ["skydive:sharing", visible]);
+    assert.deepEqual(settings.at(-1), ["skydive:sharing", visible]);
+    assert.equal(windows.settingsWin, draft);
+    assert.ok(draft.visible);
+    for (const win of [windows.hudWin, windows.overlayWin, draft]) {
+      assert.equal(win.protected, !visible);
+    }
+    assert.ok(windows.welcomeWin.protected);
+    if (visible) {
+      assert.equal(menu().setup.checked, false);
+      menu().setup.click();
+      assert.ok(!windows.welcomeWin.protected && !draft.protected);
+    }
+  }
+  assert.equal(env.OPENSKYDIVE_HUD_ALLOW_CAPTURE, undefined);
+  assert.equal(env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE, undefined);
+  ipcMain.emit("settings:close");
+  assert.deepEqual(settings.at(-1), ["settings:confirm-close"]);
+});
+
+test("Settings opened later follows the tray and still hides before task submission", async () => {
+  const session = desktop("1", "0", { env: { OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE: "1" } });
+  const { ipcMain, windows } = session;
+  assert.equal(sharingMenu(session).main.checked, false);
+  sharingMenu(session).main.click();
+  assert.equal(windows.settingsWin, null);
+  ipcMain.emit("settings:open");
+  const draft = windows.settingsWin;
+  assert.ok(draft.visible && !draft.protected);
+  assert.ok(await ipcMain["hud:yield-focus"]({ sender: windows.hudWin.webContents }));
+  assert.equal(draft.visible, false);
+  sharingMenu(session).main.click();
+  assert.ok(draft.protected && !draft.visible);
+  ipcMain.emit("settings:open");
+  assert.ok(draft.visible && draft.protected);
+});
+
+test("the tray reflects launch switches and rolls back an incomplete change", () => {
+  const session = desktop("1", "1", { env: { OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE: "1" } });
+  assert.ok(sharingMenu(session).main.checked);
+  session.windows.openWelcomeWindow();
+  assert.ok(session.windows.welcomeWin.protected);
+  sharingMenu(session).main.click();
+  session.windows.overlayWin.setContentProtection = () => {};
+  sharingMenu(session).main.click();
+  assert.equal(session.errors.length, 1);
+  assert.ok(!sharingMenu(session).main.checked);
+  assert.ok(session.windows.hudWin.protected && session.windows.overlayWin.protected);
+  assert.ok(session.windows.settingsWin.protected && session.windows.welcomeWin.protected);
+  for (const mode of ["demo", "virtual", "browser"]) {
+    assert.equal(sharingMenu(desktop(null, null, { env: { OPENSKYDIVE_MODE: mode } })).main, undefined);
+  }
+});
+
+test("startup retains the explicit launch flags and hides the settings draft on handoff", async () => {
   for (const [hud, settings] of [["0", "0"], ["0", "1"], ["1", "0"], ["1", "1"]]) {
     const { windows, ipcMain } = desktop(hud, settings);
     const shared = hud === "1" && settings === "1";

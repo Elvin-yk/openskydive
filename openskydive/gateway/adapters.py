@@ -33,6 +33,7 @@ from ..protocol import (
 from ..providers.base import (
     ActionEnvelopeError, PlanContext, Provider, ProviderError, ReadOnlyViolation, Usage, open_provider_stream,
 )
+from ..providers.desktop_stream import VisibleText, validate_pixel_reply
 from ..providers.factory import create_provider
 from ..providers.mock import MockProvider
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES, canonical_action_subset
@@ -438,6 +439,7 @@ class _StepAdapterSession(AdapterSession):
                 return out
 
             envelope_error = None
+            drawing_reply = VisibleText() if ctx.drawing else None
             try:
                 async with open_provider_stream(self.provider, ctx) as stream:
                     async for chunk in stream:
@@ -449,10 +451,16 @@ class _StepAdapterSession(AdapterSession):
                         text = str(chunk)
                         if len(preview) < 160:
                             preview += text[: 160 - len(preview)]
+                        if drawing_reply is not None:
+                            drawing_reply.append(text)
+                            continue
                         objects = scanner.feed(text)
                         if objects:
                             for ev in emit_from_objects(objects):
                                 yield ev
+                    if drawing_reply is not None and req.turn_id not in self._cancelled_turns:
+                        for ev in emit_from_objects([validate_pixel_reply(drawing_reply.result())]):
+                            yield ev
                 if req.turn_id in self._cancelled_turns:
                     raise asyncio.CancelledError()
             except asyncio.CancelledError:

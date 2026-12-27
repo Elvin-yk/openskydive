@@ -11,7 +11,7 @@ import aiohttp
 
 from .base import (
     THINKING_TOKEN_LIMIT, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text, build_system_prompt,
-    DIRECT_FRAME_MAX_WIDTH, prepare_screen_jpeg,
+    ActionEnvelopeError, DIRECT_FRAME_MAX_WIDTH, prepare_screen_jpeg,
 )
 from .desktop_stream import VisibleText, load_desktop_json, read_desktop_json
 from .openai_compat import _decode_json_object
@@ -30,7 +30,8 @@ def _generation_url(base_url: str, model: str, *, stream: bool) -> str:
 class _Reply:
     """One visible candidate. A later safety result invalidates every earlier part."""
 
-    def __init__(self, usage: Usage):
+    def __init__(self, usage: Usage, *, drawing: bool = False):
+        self.drawing = drawing
         self.usage = usage
         self.text = VisibleText()
         self.stopped = False
@@ -56,8 +57,11 @@ class _Reply:
         if type(index) is not int or index != 0:
             raise ProviderError("Unexpected Gemini candidate index.")
         ratings = choice.get("safetyRatings", [])
-        if (choice.get("finishReason") not in (None, "STOP") or not isinstance(ratings, list)
-                or any(not isinstance(r, dict) or r.get("blocked") for r in ratings)):
+        if not isinstance(ratings, list) or any(not isinstance(r, dict) or r.get("blocked") for r in ratings):
+            raise ProviderError("Gemini rejected or truncated the response.")
+        if self.drawing and choice.get("finishReason") == "MAX_TOKENS":
+            raise ActionEnvelopeError("truncated")
+        if choice.get("finishReason") not in (None, "STOP"):
             raise ProviderError("Gemini rejected or truncated the response.")
         self.stopped = choice.get("finishReason") == "STOP"
         content = choice.get("content", {})
@@ -129,7 +133,7 @@ class GeminiProvider(Provider):
             async with session.post(url, allow_redirects=False, headers={"x-goog-api-key": self.api_key},
                                     json=self._payload(ctx)) as resp:
                 await raise_for_status(resp, "Gemini")
-                reply = _Reply(self.last_usage)
+                reply = _Reply(self.last_usage, drawing=ctx.drawing)
                 streaming = resp.content_type != "application/json"
                 if streaming:
                     async for raw in iter_sse_data(resp, strict=True):

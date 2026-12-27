@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 import time
 import uuid
@@ -28,15 +27,22 @@ from typing import Any, Awaitable, Callable
 from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .backends.browser import PageChanged
+from .backends.overlay_engine import OverlayEngine
 from .backends.windows_display import DisplayUnavailable
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .client.documents import capture_block_reason, client_settings_visible
 from .client.continuous import ContinuousTurns
-from .client.scope import STEP_ABSTENTION, TaskScope, standalone_withdrawal
+from .client.scope import (
+    STEP_ABSTENTION, TaskScope, clear_annotations_requested, drawing_followup, drawing_withdrawal,
+    standalone_withdrawal,
+)
 from .client.turns import GatewayTurns, Turn, changed_tiles
 from .config import Settings
 from .control_hints import observation_metadata
 from .diagnostics import redact
+from .drawing import (
+    DRAWING_FEEDBACK, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, ellipse_rotation, stroke_key,
+)
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
 from .local_commands import LocalCommandRouter
@@ -89,6 +95,7 @@ class GuideMarker:
     shape: str | None
     points: tuple[int | None, ...]
     literal: str | None
+    item_id: str | None = None
 
     @classmethod
     def from_action(cls, action: Action, surface: tuple) -> GuideMarker:
@@ -118,6 +125,12 @@ class SessionInfo:
     planner: str = ""
     first_proposal: str = ""
     scope: TaskScope = field(default_factory=TaskScope)
+    drawing_overlay: OverlayEngine | None = field(default=None, repr=False)
+    drawing_surface: tuple | None = None
+    resume_surface: tuple | None = None
+    drawing_marks: int = 0
+    last_stroke: tuple[tuple[int, int], ...] = field(default=(), repr=False)
+    drawing_feedback: str = ""
     guide_markers: list[GuideMarker] = field(default_factory=list, repr=False)
     input_tokens: int = 0
     output_tokens: int = 0
@@ -279,6 +292,7 @@ class AgentEngine:
             "continuous": bool(self._continuous and not self._continuous.closing),
             "revision": s.revision if s else 0,
             "read_only": s.scope.read_only if s and self.active else self.settings.policy == "guide",
+            "drawing": bool(s and self.active and self.state != "idle" and s.scope.drawing),
             "gateway_url": self.settings.gateway_url if gateway_mode else "",
             "route": self._gateway.route if self._gateway else None,
             "gateway_capabilities": (
@@ -311,7 +325,8 @@ class AgentEngine:
         session = self.session
         if session is not None and type_ == "state":
             # A state update describes the current task even while an old turn drains.
-            data = {**data, "revision": session.revision}
+            data = {**data, "revision": session.revision,
+                    "drawing": session.scope.drawing and data.get("state") != "idle"}
         elif session is not None and type_ in {
             "observation", "model_proposal", "model_completion", "safety", "action", "confirm_request", "done",
         }:
@@ -363,7 +378,12 @@ class AgentEngine:
             raise ValueError("Task text is empty.")
         session = SessionInfo(id=uuid.uuid4().hex[:12], task=task, started_at=time.time(),
                               source=source, spoken=spoken)
-        session.scope = TaskScope(read_only=self.settings.policy == "guide").restrict(task)
+        session.scope = TaskScope(read_only=self.settings.policy == "guide" or clear_annotations_requested(task)).restrict(task)
+        previous = self.session
+        if (previous and previous.status == "done" and previous.scope.drawing
+                and previous.drawing_surface and drawing_followup(task)):
+            session.scope = TaskScope(read_only=True, drawing=True)
+            session.resume_surface = previous.drawing_surface
         self.session = session
         self.last_tier = None
         self._current_source = source
@@ -537,6 +557,8 @@ class AgentEngine:
         session.revision += 1
         session.planner = session.first_proposal = ""
         session.guide_markers.clear()
+        session.last_stroke = ()
+        session.drawing_feedback = ""
         self.last_tier = None
 
     async def _publish_revision(self, session: SessionInfo) -> None:
@@ -666,12 +688,26 @@ class AgentEngine:
             await self.close_media()
         return True
 
+    async def clear_annotations(self) -> None:
+        """Retire an active drawing before clearing so pending marks cannot reappear."""
+        session = self.session
+        if self.active and session and session.scope.drawing:
+            await self.stop("user", keep_listening=True)
+        if self.session is session:
+            self.runtime.clear_annotations()
+            await self._emit("annotation_clear", {})
+
     async def send_message(self, text: str, *, source: str = "text") -> bool:
         """Accept guidance, question replies, or text confirmation decisions; voice replies require ``waiting_user`` or active B steering and cannot authorize confirmations."""
         text = (text or "").strip()
         if not text or not self.active or self.session is None or self._cancel.is_set():
             return False
         route = resolve_connection(self.settings, gateway=self.using_gateway)
+        if clear_annotations_requested(text) and self.session.scope.drawing:
+            await self.clear_annotations()
+            return True
+        if drawing_withdrawal(text) and self.session.scope.drawing:
+            return await self.stop("voice_stop" if source == "voice" else "user", keep_listening=source == "voice")
         if source == "voice":
             continuous_steering = (
                 self._continuous is not None
@@ -720,6 +756,7 @@ class AgentEngine:
             self._cursor_baseline = self._safe_cursor_pos() or self._cursor_baseline
         session = self.session
         scope = session.scope.restrict(text)
+        switching_view = scope.drawing != session.scope.drawing
         # Invalidate the old plan before yielding to any event listener.
         self._advance_revision(session)
         if self._recorder is not None:
@@ -729,6 +766,11 @@ class AgentEngine:
         session.corrections.append(session.latest_guidance)
         session.correction_step = session.step
         self._interrupt_turn()
+        if switching_view:
+            session.pending_inspect_crop = session.last_pointer_xy = None
+            session.drawing_marks = 0
+            self._last_frame_rel = self._prev_frame_rel = None
+            await self._finish_drawing(session)
         if not await self._release_owned_inputs():
             return False
         await self._emit("user_message", {"text": text, "source": source})
@@ -781,6 +823,10 @@ class AgentEngine:
     def _suspend_capture(self) -> bool:
         return bool(self._capture_block())
 
+    def _suspend_background_frames(self) -> bool:
+        # The continuous pump also checks this after an in-flight desktop capture.
+        return bool(self.active and self.session and self.session.scope.drawing) or self._suspend_capture()
+
     def _can_share_controls(self) -> bool:
         """An injected gateway client must also match the saved destination."""
         if self.runtime.mode != "real" or not self.settings.controls_shared:
@@ -812,7 +858,7 @@ class AgentEngine:
                     asyncio.create_task(self._failed_media(live, reason))
 
             try:
-                await live.start(self.runtime, self._suspend_capture, failed, listening=listening)
+                await live.start(self.runtime, self._suspend_background_frames, failed, listening=listening)
                 if self._continuous is not live:
                     raise GatewayConnectionError("Media activation was cancelled")
                 return live
@@ -1015,8 +1061,15 @@ class AgentEngine:
     def _planner_metadata(self, *, initial: bool = False) -> dict[str, Any]:
         """Use one observation boundary for both direct and gateway planners."""
         restrictions = self.session.scope.metadata() if self.session else {}
-        if self.settings.vision_only:
-            return {"mode": self.runtime.mode, "vision_only": True, **restrictions}
+        # Target guidance can still use the simulator's existing hints outside
+        # vision-only mode. A free sketch never needs simulated application state.
+        virtual_guide = self.runtime.mode == "virtual" and self.session and self.session.scope.multi_location
+        if self.settings.vision_only or (restrictions.get("drawing") and (initial or not virtual_guide)):
+            # Only the current observation can select the drawing view. An initial
+            # session flag would survive a later request to point at a control.
+            if initial:
+                restrictions.pop("drawing", None)
+            return {"mode": self.runtime.mode, "vision_only": self.settings.vision_only, **restrictions}
         # Only a pinned observation may supply verified control hints. Do not
         # inherit a backend's raw element lists or its own retry directions.
         meta = observation_metadata(self.runtime.metadata())
@@ -1029,7 +1082,7 @@ class AgentEngine:
         return meta
 
     def _planner_history(self, events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        if not self.settings.vision_only:
+        if not self.settings.vision_only and not (self.session and self.session.scope.drawing):
             return list(events)
         # Receipts can reveal file names, window titles or even a simulator's
         # exact state. A delivered input is not proof of completing the task.
@@ -1195,8 +1248,16 @@ class AgentEngine:
                 return
             route = resolve_connection(self.settings, gateway=self.using_gateway)
             final_transcript = session.source == "voice" and not session.spoken and route.mode == "step"
-            if ((final_transcript or (session.source == "text" and route.mode == "step"))
-                    and standalone_withdrawal(session.task)):
+            if not session.spoken and not session.revision and clear_annotations_requested(session.task):
+                await self.clear_annotations()
+                session.status = await self._finish_task(session, {
+                    "step": 0, "session_id": session.id, "reason": "annotation_clear",
+                    "text": "Cleared the desktop annotations.",
+                })
+                return
+            if (drawing_withdrawal(session.task) or
+                    ((final_transcript or (session.source == "text" and route.mode == "step"))
+                     and standalone_withdrawal(session.task))):
                 await self.stop("voice_stop" if final_transcript else "user", keep_listening=final_transcript)
                 session.status = "stopped"
                 return
@@ -1235,6 +1296,7 @@ class AgentEngine:
             self._turn = None
             if not await self._release_owned_inputs() or self.stop_reason == "input_release_failed":
                 session.status = "error"
+            await self._finish_drawing(session)
             if isinstance(self._gateway_turns, ContinuousTurns):
                 link = self._gateway_turns
                 try:
@@ -1319,12 +1381,17 @@ class AgentEngine:
 
     async def _open_gateway(self, session: SessionInfo) -> GatewayTurns:
         assert self._gateway is not None
+        # Drawing guidance belongs to the observation. A correction can change
+        # the image source without replacing the gateway session.
+        instructions = self.settings.custom_instructions
+        if not session.scope.drawing:
+            instructions = session.scope.instructions(instructions)
         if resolve_connection(self.settings, gateway=True).continuous:
             live = self._continuous or await self.open_media(listening=False)
             self._gateway_turns = live
             created = await live.bind_goal(
                 session.planning_task, spoken=session.spoken,
-                instructions=session.scope.instructions(self.settings.custom_instructions),
+                instructions=instructions,
                 metadata=self._planner_metadata(initial=True),
             )
             await self._emit("gateway_session", created)
@@ -1333,7 +1400,7 @@ class AgentEngine:
         self._gateway_turns = link
         created = await link.open(
             session.planning_task,
-            instructions=session.scope.instructions(self.settings.custom_instructions),
+            instructions=instructions,
             transcript=session.source == "voice",
             has_audio=False,
             metadata=self._planner_metadata(initial=True),
@@ -1434,8 +1501,13 @@ class AgentEngine:
             if outcome in {"invalid_envelope", "premature_done", "read_only"}:
                 if self._cancel.is_set() or session.revision != revision:
                     continue
+                drawing_retry = (
+                    (session.scope.drawing or session.spoken) and outcome == "invalid_envelope"
+                    and turn.context.metadata.get("rejection") == "truncated"
+                )
                 if (format_retry is not None or turn.sent_input or session.step != step_before
-                        or session.step + 1 >= self.settings.max_steps or (link and link.mode != "step")):
+                        or session.step + 1 >= self.settings.max_steps
+                        or (link and link.mode != "step" and not drawing_retry)):
                     if outcome == "read_only":
                         # Refused as intended, so this is not a failure of the model connection.
                         self.stop_reason = "guide_only" if self.settings.policy == "guide" else "read_only_task"
@@ -1525,10 +1597,31 @@ class AgentEngine:
             return snapshot
         return snapshot
 
+    def _drawing_overlay(self, session: SessionInfo) -> OverlayEngine:
+        overlay = self.runtime.drawing_overlay()
+        if overlay is None:
+            raise ProviderError("Drawing mode requires an available overlay on the current desktop.")
+        if (self.runtime.size != (overlay.width, overlay.height)
+                or (session.drawing_overlay is not None and session.drawing_overlay is not overlay)):
+            raise self._observation_error()
+        if session.drawing_overlay is None:
+            surface = (self._foreground_id(), self._display_layout(), self.runtime.size)
+            overlay.begin_drawing(resume=surface == session.resume_surface)
+            session.resume_surface = None
+            session.drawing_surface = surface
+            session.drawing_overlay = overlay
+        return overlay
+
+    async def _finish_drawing(self, session: SessionInfo) -> None:
+        overlay, session.drawing_overlay = session.drawing_overlay, None
+        if overlay is not None:
+            overlay.finish_drawing(self.settings.annotate_ttl_ms)
+            await self._publish_overlay_snapshot(session.step)
+
     async def _observe_turn(self, session: SessionInfo) -> Turn | None:
         revision = session.revision
         live = isinstance(self._gateway_turns, ContinuousTurns)
-        if live and self._suspend_capture():
+        if (live or session.scope.drawing) and self._suspend_capture():
             return None
         layout = self._display_layout()
         size = self.runtime.size
@@ -1540,7 +1633,17 @@ class AgentEngine:
             self._cursor_baseline = self._safe_cursor_pos()
         start = time.perf_counter()
         frame = None
-        if session.step == 0 and self._warm_frame is not None:
+        if session.scope.drawing:
+            self._clear_warm_frame()
+            resume = session.resume_surface == (window_id, layout, size)
+            overlay = self._drawing_overlay(session)
+            if session.drawing_surface != (window_id, layout, size):
+                raise self._observation_error()
+            if resume:
+                await self._publish_overlay_snapshot(session.step)
+                if self._interrupted(session) or self._suspend_capture():
+                    return None
+        elif session.step == 0 and self._warm_frame is not None:
             warm, warm_at = self._warm_frame, self._warm_frame_at
             warm_win, warm_layout = self._warm_frame_window_id, self._warm_frame_layout
             self._warm_frame = None
@@ -1569,16 +1672,24 @@ class AgentEngine:
             size = frame.size
         if self.settings_in_front() or (live and self._suspend_capture()):
             return None
+        if revision != session.revision or self._cancel.is_set():
+            return None
+        if session.scope.drawing:
+            if self.runtime.drawing_overlay() is not overlay or frame.size != (overlay.width, overlay.height):
+                raise self._observation_error()
+            if not frame.info.get("_client_overlay_visible"):
+                frame = await asyncio.to_thread(overlay.drawing_frame, frame)
+            if self._suspend_capture() or revision != session.revision or self._cancel.is_set():
+                return None
         capture_ms = round((time.perf_counter() - start) * 1000, 2)
         if self._prev_frame is not None and session.history:
             last = session.history[-1]
             if last.get("ok") is True and last.get("kind") != "denied" and "screen_changed" not in last:
                 last_type = (last.get("action") or {}).get("type")
-                if last_type not in {"move", "annotate", "noop", "wait", "done", "ask"}:
+                if last_type not in {"move", "annotate", "ink", "noop", "wait", "done", "ask"}:
                     ignore_boxes = None
-                    if self.runtime.mode == "real" and os.environ.get("OPENSKYDIVE_HUD_ALLOW_CAPTURE") == "1":
-                        fw, fh = frame.size
-                        ignore_boxes = ((int(fw * 0.78), int(fh * 0.78), fw, fh),)
+                    if self.runtime.mode == "real":
+                        ignore_boxes = (*self._prev_frame.info.get("_client_masks", ()), *frame.info.get("_client_masks", ()))
                     tiles = changed_tiles(self._prev_frame, frame, ignore_boxes=ignore_boxes)
                     if tiles is not None:
                         changed = tiles > 0
@@ -1588,7 +1699,9 @@ class AgentEngine:
                         if not changed and self._repeat_streak(session) >= 2:
                             last["repeat_warning"] = True
         meta = self._planner_metadata()
-        if session.pending_inspect_crop is not None:
+        if session.scope.drawing:
+            meta.update(drawing_marks=session.drawing_marks, drawing_feedback=session.drawing_feedback)
+        elif session.pending_inspect_crop is not None:
             crop_box = session.pending_inspect_crop
             session.pending_inspect_crop = None
             x0, y0, x1, y1 = crop_box
@@ -1603,7 +1716,7 @@ class AgentEngine:
                     round((cx1 - 1) * 1000 / max(1, fw - 1)),
                     round((cy1 - 1) * 1000 / max(1, fh - 1)),
                 ]
-        if self.settings.show_last_pointer_marker and session.last_pointer_xy is not None:
+        if not session.scope.drawing and self.settings.show_last_pointer_marker and session.last_pointer_xy is not None:
             meta["show_last_pointer_marker"] = True
             meta["last_pointer_xy"] = session.last_pointer_xy
         ctx = PlanContext(
@@ -1618,9 +1731,11 @@ class AgentEngine:
             memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
             metadata=meta,
             action_speed=self._speed_name(),
-            prev_screen=self._prev_frame if self.settings.temporal_context else None,
+            prev_screen=self._prev_frame if self.settings.temporal_context and not session.scope.drawing else None,
         )
-        snapshot = await self._observe_controls(session, ctx, window_id, revision, local=False)
+        snapshot = None
+        if not session.scope.drawing:
+            snapshot = await self._observe_controls(session, ctx, window_id, revision, local=False)
         return Turn(ctx, revision, capture_ms, window, window_id=window_id, controls=snapshot,
                     display_layout=layout)
 
@@ -1683,6 +1798,7 @@ class AgentEngine:
             self.last_tier = None
         await self._emit("observation", {
             "planner": planner, "path_start": first,
+            "drawing": ctx.drawing,
             "step": ctx.step,
             "screen": list(ctx.screen_size),
             "mode": self.runtime.mode,
@@ -1754,6 +1870,12 @@ class AgentEngine:
         done_deadline: float | None = None
         last_event_at = time.monotonic()
         reconnect_attempts = 0
+        drawing_turn = session.scope.drawing
+        marks: dict[str, dict] = {}
+        ready: list[dict] = []
+
+        async def next_event() -> dict | None:
+            return ready.pop(0) if ready else await gateway.next_event()
 
         def withdraw() -> None:
             if self.session is session and not self._interrupted(session):
@@ -1792,7 +1914,7 @@ class AgentEngine:
             # Stop and guidance cancel just the pending read, never the
             # WebSocket reader or an action that's already being dispatched.
             speech_gen = self._speech_gen
-            read = asyncio.create_task(gateway.next_event(), name="openskydive-gateway-event")
+            read = asyncio.create_task(next_event(), name="openskydive-gateway-event")
             self._stream_task = read
             try:
                 # A mouse poll is not a read timeout. Cancelling the await on the
@@ -1885,7 +2007,7 @@ class AgentEngine:
                 continue
 
             if etype == "turn.started":
-                if pump_allowed is not None:
+                if pump_allowed is not None and not session.scope.drawing:
                     pump_allowed.set()
                 continue
 
@@ -1932,6 +2054,8 @@ class AgentEngine:
                     detail = err.get("message", "")
                     rejected = ActionEnvelopeError.from_message(detail) or ReadOnlyViolation.from_message(detail)
                     if rejected:
+                        if self._turn is not None:
+                            self._turn.context.metadata["rejection"] = rejected.reason
                         await self._emit("model_format", {"reason": rejected.reason, "step": first_step + 1})
                         return rejected.outcome
                     if err.get("retryable") is True:
@@ -1964,6 +2088,20 @@ class AgentEngine:
                 return "error"
 
             if etype == "turn.completed":
+                if marks:
+                    # Wait for the complete response, including truncation and usage
+                    # events. Replay through the same per-action dispatch checks.
+                    group = list(marks.values())
+                    n = len(group)
+                    limit = gateway.session_capabilities.get("max_actions", MAX_DRAWING_ACTIONS)
+                    if (ev_turn != turn_id or type(limit) is not int or n > limit or ev.get("action_count", n) != n
+                            or any(e.get("response_action_count", n) != n for e in group)
+                            or (n > 1 and not additive_marks([e["action"] for e in group]))):
+                        await self._emit("model_format", {"reason": "batch", "step": first_step + 1})
+                        return "invalid_envelope"
+                    ready.extend([*group, ev])
+                    marks.clear()
+                    continue
                 return outcome
 
             if etype == "action":
@@ -1975,9 +2113,21 @@ class AgentEngine:
                     await self._emit("error", {"message": "Gateway action has no matching turn or action ID."})
                     return "error"
                 if action_id and action_id in executed_action_ids:
-                    # Idempotency on reconnect/replay (openskydive.actions.v3 §2.3).
+                    # Idempotency on reconnect/replay (openskydive.actions.v3.1 §2.3).
                     continue
-                if (self.settings.vision_only or isinstance(self._gateway_turns, ContinuousTurns)) and session.step > first_step:
+                if drawing_turn and not ready:
+                    if action_id in marks and marks[action_id].get("action") == ev.get("action"):
+                        continue
+                    if (action_id in marks or len(marks) >= MAX_DRAWING_ACTIONS
+                            or ev.get("index", len(marks)) != len(marks)):
+                        await gateway.cancel_turn(turn_id, reason="invalid_action")
+                        return "invalid_envelope"
+                    # Preflight every coordinate before displaying any part of the group.
+                    action_v3_to_pixel(ev.get("action"), *self._turn.context.screen_size)
+                    marks[action_id] = ev
+                    continue
+                if (not drawing_turn and session.step > first_step and
+                        (self.settings.vision_only or session.scope.drawing or isinstance(self._gateway_turns, ContinuousTurns))):
                     # A second proposal must use an observation after the input.
                     await gateway.cancel_turn(turn_id, reason="fresh_observation")
                     return "continue"
@@ -2065,7 +2215,7 @@ class AgentEngine:
         history = getattr(session, "history", None) or []
         last_action = history[-1].get("action") if history else None
         kind = last_action.get("type") if isinstance(last_action, dict) else None
-        if kind in {"move", "annotate", "noop", "wait"}:
+        if kind in {"move", "annotate", "ink", "noop", "wait"}:
             return
         started = time.perf_counter()
         timeout_ms = max(0, int(self.settings.ui_settle_timeout_ms))
@@ -2147,7 +2297,7 @@ class AgentEngine:
 
     # -------------------------------------------------------------- model turn
     async def _consume_model_turn(self, session: SessionInfo, ctx: PlanContext, provider: Provider) -> str:
-        if not self.settings.stream_actions or not getattr(provider, "streaming", True):
+        if ctx.drawing or not self.settings.stream_actions or not getattr(provider, "streaming", True):
             chunks: list[str] = []
 
             async def collect() -> None:
@@ -2187,7 +2337,17 @@ class AgentEngine:
             if self._interrupted(session):
                 return "replan"
             raw = "".join(chunks)
-            objects, _ = scan_json_objects(raw, 0)
+            if ctx.drawing:
+                # A malformed tail invalidates the whole group, including the first mark.
+                from .providers.desktop_stream import load_desktop_json, unwrap_json_reply
+
+                raw = unwrap_json_reply(raw)
+                doc = load_desktop_json(raw)
+                if "actions" in doc and ("action" in doc or "type" in doc):
+                    raise ActionError("An overlay response must have one unambiguous envelope.")
+                objects = [raw]
+            else:
+                objects, _ = scan_json_objects(raw, 0)
             await self._apply_usage(session, provider.last_usage)
             provider.last_usage = Usage()
             if await self._budget_reached(session):
@@ -2326,6 +2486,14 @@ class AgentEngine:
                     )
                     for plan in plans
                 ]
+            if ctx.drawing and len(plans) > 1:
+                if not additive_marks([p.action.to_dict() for p in plans]):
+                    raise ActionError("Only complete overlay marks can share an observation.")
+                for p in plans:
+                    try:
+                        action_pixel_to_v3(p.action, *native_size)
+                    except ProtocolError as exc:
+                        raise ActionError("Invalid overlay group.") from exc
             return plans
         except ActionError as exc:
             if errors is not None:
@@ -2386,6 +2554,16 @@ class AgentEngine:
         return True
 
     # ------------------------------------------------------------- action loop
+    async def _publish_overlay_snapshot(self, step: int, snapshot: dict | None = None) -> None:
+        if snapshot is None:
+            snapshot = self.runtime.overlay_snapshot()
+        if isinstance(snapshot, dict):
+            await self._emit("overlay_snapshot", {
+                "step": step, "snapshot": snapshot,
+                "expires_at_epoch": snapshot.get("expires_at_epoch"),
+                "has_persistent": bool(snapshot.get("has_persistent")),
+            })
+
     async def _emit_auto_overlay(
         self,
         step_no: int,
@@ -2810,8 +2988,10 @@ class AgentEngine:
                 # input took effect. Never apply it to the resulting desktop.
                 await self._emit("reobserve", {"reason": "input_already_sent", "obs_seq": self._turn.obs_seq})
                 return "replan"
-        if self.settings.vision_only and ctx is not None and session.step >= ctx.step:
-            return "replan"
+        if (self.settings.vision_only or session.scope.drawing) and ctx is not None and session.step >= ctx.step:
+            if not (ctx.drawing and session.scope.drawing and (plan.response_action_count or 1) > 1
+                    and additive_marks([plan.action.to_dict()])):
+                return "replan"
         if self._recorder is not None:
             self._recorder.evidence.proposal(
                 step=session.step + 1, revision=session.revision,
@@ -2881,6 +3061,56 @@ class AgentEngine:
             except ProtocolError as exc:
                 return await refuse(exc.code, "The proposal cannot be represented in actions.v3.")
 
+        # Native audio has no trusted transcript. Unlabelled drawing primitives
+        # can narrow the goal. A point marker or an arrow still needs the desktop.
+        stroke = stroke_key(action)
+        drawing_shape = action.type == "annotate" and not action.text and (
+            action.shape in {"ellipse", "arc", "polyline", "line", "rect"}
+            or (action.shape == "circle" and bool(action.radius))
+        )
+        if (session.spoken and not session.scope.single_location and not session.scope.drawing
+                and (stroke or drawing_shape)):
+            session.scope = TaskScope(read_only=True, drawing=True)
+            self._prev_frame = None
+            if self._gateway_turns:
+                self._gateway_turns.stream_enabled.clear()
+        drawing_marker = None
+        if session.scope.drawing:
+            if (plan.action.type not in {"ink", "annotate", "ask", "done", "stop", "hangup", "release"}
+                    and not (session.scope.multi_location and preview_only and action.type == "annotate")):
+                return await refuse("task_scope", "Drawing tasks can only mark the current overlay.")
+            if action.type in {"ink", "annotate"}:
+                if action.canvas_id or (action.type == "ink" and not (stroke or action.tool == "text1")):
+                    return await refuse("task_scope", "Use a pen or shape on the active overlay.")
+                reason = ""
+                if self.settings.active_loop_guard and action.type == "annotate" and not preview_only:
+                    surface = (turn.window_id, turn.context.screen_size) if turn else (self.runtime.size,)
+                    surface += (action.radius, ellipse_rotation(action), action.start_degrees, action.end_degrees,
+                                tuple(map(tuple, action.points or [])))
+                    drawing_marker = GuideMarker.from_action(action, surface)
+                    previous = next((m for m in reversed(session.guide_markers) if m.matches(drawing_marker)), None)
+                    if previous and not (session.drawing_overlay and
+                                         session.drawing_overlay.drawing_occluded(previous.item_id)):
+                        reason = "repeated_shape"
+                if bracketed_style(action):
+                    reason = "bracketed_style"
+                elif self.settings.active_loop_guard and stroke and stroke == session.last_stroke:
+                    reason = "repeated_stroke"
+                if reason:
+                    detail = DRAWING_FEEDBACK[reason]
+                    if session.drawing_feedback:
+                        self.stop_reason = "loop_guard"
+                        await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
+                        return await refuse("loop_guard", detail)
+                    session.drawing_feedback = reason
+                    await self._report_gateway_result(
+                        gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                        ok=False, blocked=True, denied=True, detail=detail,
+                    )
+                    await self._emit("reobserve", {"step": step_no, "reason": reason})
+                    return "replan"
+            if action.type == "done" and not session.drawing_marks:
+                return await refuse("missing_drawing", "No drawing was delivered.")
         if action.type == "ink" and (session.scope.single_location or (ctx is not None and not ctx.allow_ink)):
             return await refuse("task_scope", "Freehand ink is unavailable for this turn.")
 
@@ -3117,7 +3347,7 @@ class AgentEngine:
             and plan.confidence < 55.0
             and action.type in {"click", "double_click", "right_click", "annotate"}
         )
-        if (grounder.anchor_enabled and not controls) or grounder.has_visual_grounder:
+        if not session.scope.drawing and ((grounder.anchor_enabled and not controls) or grounder.has_visual_grounder):
             try:
                 rt_meta = None if self.settings.vision_only or controls else self.runtime.metadata()
             except Exception:  # noqa: BLE001
@@ -3156,8 +3386,8 @@ class AgentEngine:
                 )
 
         # ---- Safety review ------------------------------------------------
-        marker: GuideMarker | None = None
-        if self.settings.active_loop_guard and action.type == "annotate":
+        marker = drawing_marker
+        if (not session.scope.drawing or preview_only) and self.settings.active_loop_guard and action.type == "annotate":
             surface = (turn.window_id, turn.window, turn.context.screen_size) if turn else (self.runtime.size,)
             marker = GuideMarker.from_action(action, surface)
             if any(previous.matches(marker) for previous in session.guide_markers):
@@ -3356,9 +3586,9 @@ class AgentEngine:
         if not self._same_display(layout):
             return await changed_display()
         live = isinstance(self._gateway_turns, ContinuousTurns)
-        if live and self._suspend_capture():
+        if (live or session.scope.drawing) and self._suspend_capture():
             return await refuse("protected_screen", "The active screen is protected.")
-        if (live and turn and turn.window_id is not None
+        if ((live or session.scope.drawing) and turn and turn.window_id is not None
                 and (action.type in GUIDE_BLOCKED_INPUTS or action.type in {"annotate", "ink"})
                 and turn.window_id != self._foreground_id()):
             retries = 0
@@ -3466,6 +3696,8 @@ class AgentEngine:
                     turn.sent_input = True
                     if _is_safe_nav_burst_action(action):
                         turn.nav_burst_sent += 1
+                if session.scope.drawing and action.type in {"ink", "annotate"}:
+                    self._drawing_overlay(session)
                 if action.type == "annotate" and turn is not None:
                     turn.annotate_burst_sent += 1
                 use_takeover_abort = (
@@ -3537,6 +3769,8 @@ class AgentEngine:
                 dispatch_open = False
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
         if marker is not None and result.ok and not result.cancelled and not self._interrupted(session):
+            if session.drawing_overlay is not None:
+                marker = replace(marker, item_id=session.drawing_overlay.last_drawing_id())
             session.guide_markers.append(marker)
         if self._recorder is not None and focus_blocked_detail is None and action.type in GUIDE_BLOCKED_INPUTS:
             self._recorder.evidence.receipt(step_no, canonical_action, ok=result.ok, cancelled=result.cancelled)
@@ -3611,6 +3845,11 @@ class AgentEngine:
             "annotate", "ink", "ink_move", "ink_down", "ink_up", "stroke", "hold",
             "append", "fill", "canvas", "canvas_list", "clear",
         }
+        if session.scope.drawing and result.ok and action.type in {"ink", "annotate"}:
+            session.drawing_marks += 1
+            if turn is None or turn.revision == session.revision:
+                session.last_stroke = stroke
+                session.drawing_feedback = ""
         overlay_snap: dict[str, Any] | None = None
         if result.ok and action.type in overlay_action_types:
             snapshot_fn = getattr(self.runtime, "overlay_snapshot", None)
@@ -3632,13 +3871,8 @@ class AgentEngine:
             await self._emit("overlay_action", {
                 "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
             })
-            if isinstance(overlay_snap, dict):
-                await self._emit("overlay_snapshot", {
-                    "step": step_no,
-                    "snapshot": overlay_snap,
-                    "expires_at_epoch": overlay_snap.get("expires_at_epoch"),
-                    "has_persistent": bool(overlay_snap.get("has_persistent")),
-                })
+            if isinstance(overlay_snap, dict) and not self._interrupted(session):
+                await self._publish_overlay_snapshot(step_no, overlay_snap)
         if is_mouse_takeover:
             return "takeover"
 
@@ -3666,16 +3900,17 @@ class AgentEngine:
             and not preview_only
             and not session.scope.single_location
             and not session.scope.location_question
+            and not session.scope.drawing
             and turn is not None
             and (plan.response_action_count or 1) > 1
             and turn.annotate_burst_sent < (plan.response_action_count or 1)
         )
-        if annotate_burst_pending and not result.ok:
+        if (annotate_burst_pending or session.scope.drawing) and not result.ok:
             await self._emit("error", {"code": "preview_failed", "message": "Could not display the preview."})
             return "error"
         if not annotate_burst_pending and (
             (preview_only and (self.settings.policy != "guide" or live))
-            or (session.spoken and session.scope.read_only and action.type == "annotate")
+            or (session.spoken and session.scope.read_only and not session.scope.drawing and action.type == "annotate")
             or ((session.scope.single_location or session.scope.location_question) and action.type == "annotate")
         ):
             # A requested single preview is a deliverable. Its accuracy has
@@ -3687,7 +3922,8 @@ class AgentEngine:
                 "step": step_no, "session_id": session.id, "reason": "preview_only",
                 "text": "Only the model's suggested mark is shown. The desktop was not touched. Check the position.",
             })
-        if self.settings.step_delay_ms > 0 and not (self.settings.ui_settle and self.runtime.mode == "real"):
+        if self.settings.step_delay_ms > 0 and (session.scope.drawing or not (
+                self.settings.ui_settle and self.runtime.mode == "real")):
             if await self.runtime.sleep_interruptible(self.settings.step_delay_ms, lambda: self._interrupted(session)):
                 return "replan"
         return "continue"

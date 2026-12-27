@@ -32,6 +32,7 @@ from .permissions import win_point_elevated, win_window_elevated
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay import ScreenOverlay
+from .overlay_engine import OverlayEngine
 from .permissions import linux_session, mac_access, mac_capture, mac_size
 from .windows_display import DisplayUnavailable, Layout, current_layout
 from .windows_text import NotepadRange, notepad_range, short_document_text
@@ -130,6 +131,8 @@ if IS_WIN:
     _user32.GetSystemMetrics.restype = ctypes.c_int
     _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     _user32.GetWindowRect.restype = wintypes.BOOL
+    _user32.GetWindowDisplayAffinity.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    _user32.GetWindowDisplayAffinity.restype = wintypes.BOOL
     _user32.VkKeyScanW.argtypes = [wintypes.WCHAR]
     _user32.VkKeyScanW.restype = ctypes.c_short
     _user32.MapVirtualKeyW.argtypes = [wintypes.UINT, wintypes.UINT]
@@ -548,7 +551,11 @@ class RealRuntime(Runtime):
                 raise DisplayUnavailable()
             self._bind_capture(layout)
             before = self._shared_hud_bounds()
+            overlay = self._visible_shell_window("OpenSkydive Overlay")
+            shared_overlay = overlay and self._capture_visible(overlay, unknown=False)
             image = self._capture_windows()
+            if shared_overlay:
+                image.info["_client_overlay_visible"] = True
             if image.size != layout.size or self.display_layout() != layout:
                 raise DisplayUnavailable()
             regions = tuple(dict.fromkeys(box for box in (before, self._shared_hud_bounds()) if box))
@@ -567,24 +574,38 @@ class RealRuntime(Runtime):
         self._size = image.size
         return image
 
-    def _shared_hud_bounds(self) -> tuple[int, int, int, int] | None:
-        """Find only the launching Electron HUD, in primary-monitor physical pixels."""
+    @staticmethod
+    def _capture_visible(hwnd: int, *, unknown: bool = True) -> bool:
+        # The tray can change affinity after startup. Mask an uncertain HUD,
+        # but only skip local drawing when the overlay is known to be shared.
+        affinity = wintypes.DWORD()
+        if not _user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity)):
+            return unknown
+        return affinity.value == 0  # WDA_NONE
+
+    def _visible_shell_window(self, title: str) -> int | None:
         owner = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
-        if (not IS_WIN or os.environ.get("OPENSKYDIVE_HUD_ALLOW_CAPTURE") != "1"
-                or not owner.isdecimal() or int(owner) <= 0):
+        if not IS_WIN or not owner.isdecimal() or int(owner) <= 0:
             return None
         hwnd = None
-        while hwnd := _user32.FindWindowExW(None, hwnd, None, "OpenSkydive HUD"):
-            if not _user32.IsWindowVisible(hwnd) or self._window_identity(hwnd)[1] != int(owner):
-                continue
-            rect = wintypes.RECT()
-            if not _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                continue
-            width, height = self.size
-            left, top = max(0, rect.left), max(0, rect.top)
-            right, bottom = min(width, rect.right), min(height, rect.bottom)
-            if left < right and top < bottom:
-                return left, top, right, bottom
+        while hwnd := _user32.FindWindowExW(None, hwnd, None, title):
+            if _user32.IsWindowVisible(hwnd) and self._window_identity(hwnd)[1] == int(owner):
+                return hwnd
+        return None
+
+    def _shared_hud_bounds(self) -> tuple[int, int, int, int] | None:
+        """Find only the launching Electron HUD, in primary-monitor physical pixels."""
+        hwnd = self._visible_shell_window("OpenSkydive HUD")
+        if not hwnd or not self._capture_visible(hwnd):
+            return None
+        rect = wintypes.RECT()
+        if not _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        width, height = self.size
+        left, top = max(0, rect.left), max(0, rect.top)
+        right, bottom = min(width, rect.right), min(height, rect.bottom)
+        if left < right and top < bottom:
+            return left, top, right, bottom
         return None
 
     def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
@@ -1421,7 +1442,7 @@ class RealRuntime(Runtime):
         # temporarily make it click-through so the click reaches the target app underneath.
         hud_bypass = self._hud_hwnd_at_point_win(x, y)
         if hud_bypass is not None:
-            if os.environ.get("OPENSKYDIVE_HUD_ALLOW_CAPTURE") == "1":
+            if self._capture_visible(hud_bypass[0]):
                 raise _TargetChangedError("The desktop controller moved over the target.")
             try:
                 _user32.SetWindowLongW(hud_bypass[0], GWL_EXSTYLE, hud_bypass[1] | WS_EX_TRANSPARENT)
@@ -2384,6 +2405,10 @@ class RealRuntime(Runtime):
     def clear_annotations(self) -> None:
         if self._overlay is not None:
             self._overlay.clear()
+
+    def drawing_overlay(self) -> OverlayEngine | None:
+        overlay = self._get_overlay()
+        return overlay.engine if overlay and overlay.available else None
 
     def overlay_snapshot(self) -> dict | None:
         overlay = getattr(self, "_overlay", None)

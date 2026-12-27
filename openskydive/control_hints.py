@@ -130,9 +130,12 @@ def observation_metadata(raw: Any, *, turn: bool = False, vision_only: bool = Fa
 
 def control_context(metadata: dict[str, Any], *, pixels: tuple[int, int] | None = None) -> str:
     """Render only the current turn's user data in the model's declared units."""
+    from .drawing import drawing_note
+
+    progress = drawing_note(metadata)
     if metadata.get("vision_only"):
-        return ""
-    parts = []
+        return progress
+    parts = [progress] if progress else []
     reason = metadata.get("control_feedback")
     if isinstance(reason, str) and reason in FEEDBACK:
         parts.append("No input was sent for the rejected proposal. " + FEEDBACK[reason])

@@ -6,10 +6,19 @@ import re
 from dataclasses import dataclass
 
 from ..actions import Action
+from ..drawing import drawing_instructions
 from ..safety import downgrade_for_guide
 
 # The stock A abstention carries no question a user can answer in scope.
 STEP_ABSTENTION = "Please clarify the next step or identify a visible target."
+
+_END_DRAWING = re.compile(
+    r"(?:请|你|先)*(?:(?:退出|离开|结束|关闭|切出)(?:画画|绘画|绘图|画图|涂鸦|标注|桌面标注)模式|"
+    r"(?:停止|结束|取消|别再|别|不再|不要再|不要|不用|不)(?:画画?|绘画|绘图|画图|涂鸦))(?:吧|了)?"
+    r"|(?:please )?(?:(?:exit|leave|close|end) (?:the )?(?:draw|drawing|sketch|annotation) mode|stop drawing)(?: please)?",
+    re.I,
+)
+
 
 _WITHDRAWAL = re.compile(
     r"(?:(?:please|just|now|no|wait) )*(?:(?:stop+|cancel+|halt|pause|freeze|abort|wait)"
@@ -25,14 +34,33 @@ _WITHDRAWAL = re.compile(
 )
 
 
-def standalone_withdrawal(text: str) -> bool:
-    """Recognize a complete withdrawal without extracting commands from a label or quoted value."""
+def _withdrawal_words(text: str) -> str:
     if not text or len(text) > 100:
-        return False
+        return ""
     words = re.sub(r"[\s，,。.！!？?、；;…\ufe50\ufe51\ufe52\ufe54\ufe56\ufe57]+", " ", text.replace("’", "'")).strip()
     if re.search(r"[\u4e00-\u9fff]", words):
         words = words.replace(" ", "")
-    return bool(_WITHDRAWAL.fullmatch(words))
+    return words
+
+
+def clear_annotations_requested(text: str) -> bool:
+    """Accept only an explicit request to clear the local overlay."""
+    return bool(re.fullmatch(
+        r"(?:请|帮我|先)*(?:清除|清空|清掉|擦掉)(?:屏幕上|桌面上|当前|所有|全部|的)*(?:标注|画迹|笔迹|涂鸦)"
+        r"|(?:please )?(?:clear|erase) (?:all |the |my )?(?:annotations|overlay marks|drawings)",
+        _withdrawal_words(text), re.I,
+    ))
+
+
+def drawing_withdrawal(text: str) -> bool:
+    """Match a complete instruction, preserving corrections such as 'don't draw the stem'."""
+    return bool(_END_DRAWING.fullmatch(_withdrawal_words(text)))
+
+
+def standalone_withdrawal(text: str) -> bool:
+    """Recognize a complete withdrawal without extracting commands from a label or quoted value."""
+    words = _withdrawal_words(text)
+    return bool(_WITHDRAWAL.fullmatch(words) or _END_DRAWING.fullmatch(words))
 
 
 # Paired quotes delimit a literal label or value. Apostrophes in words belong to the word.
@@ -79,13 +107,72 @@ _LOCATE = re.compile(
     rf"{_MARK}|指出|指给我看|指一下|圈出|圈一下|标出|标注|高亮|\b(point out|point to|annotate|highlight|circle|show me where)\b",
     re.I,
 )
-_MULTIPLE = re.compile(r"和|两个|多个|所有|各个|分别|然后|再|并且|都|、|\b(and|then|both|each|all|every|icons|buttons|items)\b", re.I)
+_MULTIPLE = re.compile(r"和|[两二三四五六七八九十2-9]个|多个|所有|各个|分别|然后|再|并且|都|、|\b(and|then|both|each|all|every|icons|buttons|items)\b", re.I)
+_GROUP_TARGETS = re.compile(
+    r"和|[两二三四五六七八九十2-9]个|多个|所有|各个|分别|都|、|\b(?:and|both|each|all|every|icons|buttons|items)\b", re.I,
+)
 _CANCEL_MARK = re.compile(
     r"(?:跳过|取消|不用|无需|别|不要|停止)(?:再)?(?:定位|标记|标一下|标注|高亮|圈出|标出)"
     r"|\b(?:skip|cancel|stop|no|don't|do not)\s+(?:(?:the|that|any)\s+)?"
     r"(?:annotations?|annotating|annotate|mark|marking|highlights?|highlighting)\b",
     re.I,
 )
+_DRAW_REQUEST = re.compile(
+    r"^(?:(?:呃|嗯|好|现在|请|你|能不能|能|可以|我想(?:让你)?|麻烦|给我|帮我|直接|用画笔|再|开始|"
+    r"(?:不够|太)[^，,。！？\s]{1,6}[，,]\s*(?=你?再画)|"
+    r"在?(?:这个|当前)?(?:屏幕|桌面|浮层|覆盖层)(?:上|中间|中央|中心|左侧|右侧|[左右][上下]角)?)[\s，,]*)*"
+    r"(?:画(?!图(?:软件|应用|程序|工具|板|中|里)|布|面|质)|绘画|绘图|绘制|描绘|涂鸦|(?:进入|切换到|开启)(?:画画|绘画|绘图|画图|涂鸦|标注|桌面标注)模式)"
+    r"|^(?:(?:please|just|can you|could you|on (?:the |my )?(?:screen|desktop|overlay))[, ]+)*"
+    r"(?:(?:enter|start|switch to) (?:the )?(?:draw|drawing|sketch|annotation) mode|"
+    r"(?:draw|sketch|doodle|paint)\b(?!\s+(?:attention|up|a conclusion|the line between|settings|preferences)\b))",
+    re.I,
+)
+_DRAW_IN_APP = re.compile(
+    r"画图(?:软件|工具|程序|应用)|在(?:这[张个份]|当前的?|打开的)?(?:画图|文件|文档|网页|图片|照片|软件|应用|白板|画布)|"
+    r"\b(?:in|using|with|on|inside)\s+(?:(?:an?|the|my|this|current)\s+)*"
+    r"(?:mspaint|ms paint|paint|photoshop|illustrator|word|excel|powerpoint|figma|document|file|photo|image|app|"
+    r"browser|editor|web ?page|whiteboard|canvas)\b",
+    re.I,
+)
+
+# Recognize explicit follow-ups without reopening an unrelated or expired overlay.
+_RESUME_DRAWING = re.compile(
+    r"^(?:(?:请|帮我|给我|麻烦|你|现在)[，, ]*)*(?:继续(?:画|绘制|涂鸦)|"
+    r"(?:给|在|把)?(?:刚才|刚刚|之前|上次|上一张).{0,24}?(?:添上|加上?|补画|再画|补上|续画)|"
+    r"(?:再|接着)(?:加|添|补画|画上))"
+    r"|^(?:please )?(?:continue (?:the |my )?(?:drawing|sketch)|"
+    r"add .{1,60} to (?:the |my |our |that )?(?:previous |last |earlier )?(?:drawing|sketch))\b",
+    re.I,
+)
+
+
+def drawing_followup(text: str) -> bool:
+    request = _LITERAL.sub("\ufffc", text.strip())
+    return bool(_RESUME_DRAWING.search(request) and not _DRAW_IN_APP.search(request))
+
+
+# Distinguish a mark on a control from a free sketch.
+_DRAW_MARK = re.compile(
+    r"(?:画|绘制).{0,36}?(?:指向(?![上下左右东南西北])|圈住|圈出|标出|标记|框住|框出|标注|高亮|圈起来|框起来)"
+    r"|(?:在|给|把|围绕).{0,48}?(?:按钮|图标|菜单|窗口|输入框|选项|文字|链接).{0,16}?(?:画|绘制)"
+    r"|\b(?:draw|sketch|paint)\b.{0,55}?\b(?:(?:circle|ring|box|rectangle|oval|outline) around|pointing (?:at|to)|to highlight|to mark)\b"
+    r"|\b(?:draw|sketch|paint)\b.{0,55}?\b(?:under|above|over|next to|on|to)\b.{0,35}?"
+    r"\b(?:button|icon|menu|window|field|link|label|control)\b",
+    re.I,
+)
+_DESKTOP_REQUEST = re.compile(
+    r"^(?:(?:请|现在|改为|改成|帮我|你)[，, ]*)*(?:打开|启动|点击|双击|输入|切换到|回到桌面|(?:看一下|看看|读一下)(?:屏幕|桌面))"
+    r"|^(?:(?:now|please|instead)[, ]+)*(?:open|launch|click|type|switch to|read (?:my |the )?screen|what(?:'s| is) on (?:the |my )?(?:screen|desktop))\b",
+    re.I,
+)
+
+
+def _drawing_request(request: str) -> bool:
+    return bool(_DRAW_REQUEST.search(request) and not (
+        _DRAW_IN_APP.search(request) or _TEXT_ONLY.search(request) or _DRAW_MARK.search(request)
+    ))
+
+
 _GUIDE_INSTRUCTION = (
     "Read-only task. Use an annotation, freehand overlay ink, or answer the user. "
     "Do not click, move the pointer, type, launch apps or change the desktop. "
@@ -99,7 +186,8 @@ def _instruction(text: str) -> tuple[str, int]:
     masked = _LITERAL.sub(lambda m: "\ufffc" * len(m[0]), text)
     start = 0
     for cue in _REPAIR.finditer(masked):
-        if _READ_ONLY.match(masked[cue.end():cue.end() + 256]):
+        replacement = masked[cue.end():cue.end() + 256]
+        if _READ_ONLY.match(replacement) or _drawing_request(replacement):
             start = cue.end()
     return masked, start
 
@@ -109,39 +197,58 @@ class TaskScope:
     read_only: bool = False
     single_location: bool = False
     location_question: bool = False
+    drawing: bool = False
+    multi_location: bool = False
 
     def restrict(self, user_text: str) -> TaskScope:
         instruction, start = _instruction(user_text)
         if self.read_only and _CANCEL_MARK.search(instruction):
             return TaskScope(read_only=True, single_location=False)
         request = instruction[start:].strip()
+        if self.drawing:
+            head, *rest = re.split(r"[,，。.!！；;]+", request, maxsplit=1)
+            if rest and drawing_withdrawal(head):
+                return TaskScope(read_only=True).restrict(rest[0])
+        if _drawing_request(request) or (self.drawing and drawing_followup(request)):
+            return TaskScope(read_only=True, drawing=True)
+        if _DRAW_MARK.search(request) and not _DRAW_IN_APP.search(request):
+            group = bool(_GROUP_TARGETS.search(request))
+            return TaskScope(read_only=True, drawing=group, multi_location=group)
         if _READ_ONLY.search(request):
             if _TEXT_ONLY.search(request):
                 return TaskScope(read_only=True, single_location=False)
             single = not _MULTIPLE.search(request)
+            if _GROUP_TARGETS.search(request) and _LOCATE.search(request) and not _CANCEL_MARK.search(request):
+                return TaskScope(read_only=True, drawing=True, multi_location=True)
             marker = single and bool(_LOCATE.search(request))
             question = single and not marker and bool(_LOCATION_QUESTION.search(request))
             return TaskScope(read_only=True, single_location=marker, location_question=question)
         if (self.single_location or self.location_question) and _MULTIPLE.search(instruction):
             return TaskScope(read_only=True)
-        if self.read_only:
-            return self
+        if self.drawing and (drawing_withdrawal(request) or _DESKTOP_REQUEST.search(request)
+                             or _DRAW_IN_APP.search(request) or _TEXT_ONLY.search(request)):
+            # Switching the view cannot upgrade permissions on a read-only task.
+            return TaskScope(read_only=True)
         return self
 
     def planning_text(self, text: str) -> str:
         """Keep withdrawn actions out of the plan without changing the user-facing task."""
         if self.read_only:
             instruction, start = _instruction(text)
-            if start and _LOCATE.search(instruction, start):
+            if start and (self.drawing or _LOCATE.search(instruction, start)):
                 return text[start:].strip()
         return text
 
     def metadata(self) -> dict[str, bool]:
+        if self.drawing:
+            return {"read_only": True, "drawing": True}
         if self.read_only:
             return {"read_only": True, "requires_annotation": self.single_location}
         return {}
 
     def instructions(self, custom: str) -> str:
+        if self.drawing:
+            return drawing_instructions(custom, compact=False)
         if not self.read_only:
             return custom
         if self.single_location:

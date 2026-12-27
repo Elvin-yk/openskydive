@@ -624,6 +624,163 @@ def test_continuous_capture_discards_frame_when_settings_take_focus():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("native", [False, True])
+def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native):
+    from openskydive.gateway.local_omni import _TruncatedAction
+
+    class DrawingProbe(ProbeRuntime):
+        compact = True
+
+        def __init__(self):
+            super().__init__()
+            self.budgets = []
+            self.instructions = []
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            self.budgets.append(kwargs["session_state"].drawing_tokens)
+            self.instructions.append(kwargs["instructions"])
+            if not native or len(self.goals) > 2:
+                assert not kwargs["prev_jpeg"]
+                assert "current desktop plus your visible marks" in kwargs["instructions"]
+            assert kwargs["on_line"] is None
+            if len(self.goals) == 1:
+                raise _TruncatedAction("action cut off")
+            if len(self.goals) == 2:
+                return "pen color=#ff0000 width=8 100,500 900,500", 10, 5, 0
+            if len(self.goals) == 3:
+                return "pen7 900,500 100,500", 10, 5, 0
+            return "done Finished", 10, 5, 0
+
+    async def run():
+        probe = DrawingProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "native" if native else "off", takeover_guard=False, max_steps=5, ui_settle=False,
+            temporal_context=True,
+        ) as (engine, ws, _):
+            runtime = engine.runtime
+            runtime.mode = "real"
+            desktop = (24, 220, 160)
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, desktop))
+            if native:
+                await state(ws, "listening")
+                await wait_until(lambda: probe.frames)
+                await state(ws, "speaking")
+                pcm = b"\x35\x00" * 8000
+                await ws.send_bytes(pcm)
+                await ws.send_json({"type": "audio_end", "revision": 0})
+                await wait_until(lambda: probe.goals and not engine.active)
+                assert probe.goals[0][:2] == ("", pcm)
+                assert "8 points" in probe.instructions[1]
+            else:
+                probe.hold.set()
+                task = asyncio.create_task(engine.run_task("在屏幕上画一朵花。"))
+                await wait_until(lambda: probe.decoding.is_set())
+                # Hold the first turn for longer than one background frame interval.
+                await asyncio.sleep(0.32)
+                probe.hold.clear()
+                result = await asyncio.wait_for(task, 6)
+                assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+                assert "8 points" in probe.observations[1]
+                # The local preview independently subscribes to desktop frames.
+                # Inspect every frame reaching the model, including background prefill.
+                assert probe.frames
+                for jpeg, _ in probe.frames:
+                    with Image.open(io.BytesIO(jpeg)) as image:
+                        assert image.getpixel((5, 5))[1] > 190
+            assert probe.budgets == [384, 768, 384, 384]
+            assert "already drawn" in probe.observations[-1]
+            assert "1 drawing action" in probe.observations[-1]
+            assert "bare name=value" in probe.instructions[-1]
+            runtime.execute.assert_awaited_once()
+            stroke = runtime.execute.await_args.args[0]
+            assert stroke.type == "ink" and stroke.points == [[128, 400], [1151, 400]]
+            for index, (_, _, frame) in enumerate(probe.goals):
+                with Image.open(io.BytesIO(frame)) as image:
+                    center = image.getpixel((image.width // 2, image.height // 2))
+                    assert (center[1] < 120) == (index >= 2)
+                    assert image.getpixel((5, 5))[0] < 50
+            assert runtime.capture.return_value.getpixel((640, 400)) == desktop
+            assert runtime.overlay_snapshot()["expires_at_epoch"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(mixed):
+    class GroupProbe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            if len(self.goals) == 1:
+                assert "one per line" in kwargs["instructions"]
+                tail = "click 900 500 Save" if mixed else "ellipse 200 200 400 400 fill=#ff0000"
+                return f"pen color=#00ff00 width=9 100,500 900,500\n{tail}", 10, 8, 0
+            return "done Finished", 10, 4, 0
+
+    async def run():
+        probe = GroupProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "off", takeover_guard=False, max_steps=4, ui_settle=False,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
+            result = await asyncio.wait_for(engine.run_task("Draw two colored marks"), 6)
+            if mixed:
+                runtime.execute.assert_not_awaited()
+                assert result["status"] != "done"
+                return
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert len(probe.goals) == 2
+            pen, oval = [call.args[0] for call in runtime.execute.await_args_list]
+            assert pen.points == [[128, 400], [1151, 400]]
+            assert oval.shape == "ellipse" and (oval.x, oval.y) == (256, 160)
+            with Image.open(io.BytesIO(probe.goals[1][2])) as shot:
+                assert shot.getpixel((5, 5))[2] > 220
+                assert shot.getpixel((shot.width // 2, shot.height // 2))[1] > 180
+                assert shot.getpixel((shot.width * 3 // 10, shot.height * 3 // 10))[0] > 180
+            assert runtime.capture.return_value.getpixel((640, 400)) == (0, 0, 255)
+
+    asyncio.run(run())
+
+
+def test_native_free_shape_switches_to_the_drawing_layer_after_the_first_proposal():
+    class ShapeProbe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            if len(self.goals) == 1:
+                return "ellipse 250 300 750 700 fill=#ff0000", 10, 5, 0
+            assert not kwargs["prev_jpeg"]
+            return "done Finished", 10, 5, 0
+
+    async def run():
+        probe = ShapeProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, max_steps=3, temporal_context=True, ui_settle=False,
+        ) as (engine, ws, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
+            await state(ws, "listening")
+            await wait_until(lambda: probe.frames)
+            await state(ws, "speaking")
+            await ws.send_bytes(b"\x35\x00" * 8000)
+            await ws.send_json({"type": "audio_end", "revision": 0})
+            await wait_until(lambda: probe.goals and not engine.active)
+            assert engine.session.status == "done" and len(probe.goals) == 2
+            runtime.execute.assert_awaited_once()
+            with Image.open(io.BytesIO(probe.goals[0][2])) as before:
+                assert before.getpixel((5, 5))[0] < 20
+            with Image.open(io.BytesIO(probe.goals[1][2])) as canvas:
+                assert canvas.getpixel((5, 5))[2] > 230
+                r, g, b = canvas.getpixel((canvas.width // 2, canvas.height // 2))
+                assert r > 210 and g < 40 and b < 40
+
+    asyncio.run(run())
+
+
 def test_daemon_native_audio_barge_in_and_disconnect():
     async def run():
         async with deployment() as (url, probe, gw), daemon(url) as (engine, ws, http):
@@ -1522,7 +1679,7 @@ def test_local_omni_live_forwards_stop_event_and_prioritizes_cancel(monkeypatch)
     runtime._stop_ids = set()
     on_model = None
     runtime._model = lambda **_kwargs: (on_model() if on_model else None) or SimpleNamespace(logits=_FakeTensor())
-    state = SimpleNamespace(live=_FakeLive())
+    state = local_omni._SessionKVState(live=_FakeLive())
 
     seen = []
     real_decode = runtime._decode_incremental

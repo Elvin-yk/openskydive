@@ -41,7 +41,7 @@ const model = {
 };
 
 const backendCaps = {
-  coordinate_space: "norm1000", action_schema: "openskydive.actions.v3",
+  coordinate_space: "norm1000", action_schema: "openskydive.actions.v3.1",
   actions: [...CANONICAL_ACTIONS_V3], max_actions: 3, confidence: true,
   mtp: false, mtp_layers: 0, modes: ["step", "realtime"], temporal_frames: 1,
   streaming_actions: false, max_frame_width: 1280, audio: false, incremental_audio: false,
