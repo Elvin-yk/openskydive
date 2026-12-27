@@ -3956,12 +3956,15 @@ class AgentEngine:
                 "step": step_no, "annotation": annotation, "expires_at": time.time() + ttl / 1000.0,
                 **({"snapshot_managed": True} if isinstance(overlay_snap, dict) else {}),
             })
-        if action.type in overlay_action_types and result.ok:
-            await self._emit("overlay_action", {
-                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
-            })
-            if isinstance(overlay_snap, dict) and not self._interrupted(session):
+        if action.type in overlay_action_types and result.ok and not self._interrupted(session):
+            # Publish the exact scene first. A receipt alone cannot reproduce
+            # the active canvas, smoothed paths or current expiration times.
+            if isinstance(overlay_snap, dict):
                 await self._publish_overlay_snapshot(step_no, overlay_snap)
+            if not self._interrupted(session):
+                await self._emit("overlay_action", {
+                    "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                })
         if is_mouse_takeover:
             return "takeover"
 

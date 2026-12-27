@@ -772,6 +772,7 @@ function desktop() {
     process: { platform: "win32", env: {} },
     Buffer,
     __dirname: ".",
+    Date,
     setTimeout,
     clearTimeout,
     require: (name) => (name === "electron" ? electron : require(name)),
@@ -852,6 +853,37 @@ test("Electron overlay keeps persistent snapshots visible until an empty snapsho
   client.handleMessage({ type: "event", event: { type: "annotation_clear", data: {} } });
   assert.equal(overlayWin.visible, false);
   assert.equal(overlayWin.received.at(-1).kind, "clear");
+});
+
+test("only the authoritative drawing reaches the renderer and brief hints cannot hide it", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1700000000000 });
+  const { event, windows: { overlayWin } } = desktop();
+  const mark = { id: "p", kind: "annotation", shape: "ellipse", x: 120, y: 90, to_x: 360, to_y: 480,
+                 rotation_degrees: 55 };
+  const snapshot = { screen: [1920, 1080], items: [mark] };
+  event("overlay_snapshot", { step: 1, snapshot });
+  event("overlay_action", { step: 1, action: { type: "annotate", ...mark } });
+  assert.deepEqual(overlayWin.received.map(item => item.kind), ["overlay_snapshot"]);
+  event("annotation", { annotation: { shape: "circle", x: 30, y: 50, ttl_ms: 1200 } });
+  t.mock.timers.tick(3000);
+  assert.ok(overlayWin.visible, "a held drawing stays visible when a transient marker expires");
+
+  mark.expires_at_epoch = Date.now() / 1000 + 4;
+  event("overlay_snapshot", { step: 2, snapshot });
+  event("auto_overlay", { item: { ttl_ms: 900 } });
+  t.mock.timers.tick(2000);
+  assert.ok(overlayWin.visible, "the drawing has two seconds remaining");
+  t.mock.timers.tick(2500);
+  assert.equal(overlayWin.visible, false);
+  event("overlay_action", { step: 2, action: { type: "annotate", ...mark } });
+  assert.equal(overlayWin.visible, false, "an action receipt cannot resurrect an expired scene");
+
+  event("annotation", { annotation: { shape: "circle", x: 30, y: 50, ttl_ms: 5000 } });
+  event("overlay_snapshot", { step: 3, snapshot: { screen: [1920, 1080], items: [] } });
+  t.mock.timers.tick(2600);
+  assert.ok(overlayWin.visible, "manual markers have an independent expiry");
+  event("annotation_clear", {});
+  assert.equal(overlayWin.visible, false);
 });
 
 test("Electron overlay handles snapshot-managed annotations and standalone overlay_action fallback", (t) => {

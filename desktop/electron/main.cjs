@@ -97,7 +97,9 @@ const KEY_PAGES = {
 };
 let overlayWin = null;
 let overlayHideTimer = null;
-let overlayHasSnapshot = false;
+// null until the renderer has an authoritative scene, Infinity while held.
+let overlaySceneUntil = null;
+let overlayHintUntil = 0;
 let tray = null;
 let daemonProc = null;
 let daemonToken = "";
@@ -507,11 +509,9 @@ function createOverlayWindow(baseUrl) {
   overlayWin.loadURL(`${baseUrl}/overlay.html`);
   overlayWin.on("closed", () => {
     overlayWin = null;
-    overlayHasSnapshot = false;
-    if (overlayHideTimer) {
-      clearTimeout(overlayHideTimer);
-      overlayHideTimer = null;
-    }
+    overlaySceneUntil = null;
+    overlayHintUntil = 0;
+    clearOverlayHideTimer();
   });
 }
 
@@ -539,10 +539,16 @@ function clearOverlayHideTimer() {
   }
 }
 
-function scheduleOverlayHide(delayMs) {
+function syncOverlayVisibility(now, fallbackUntil = 0) {
   clearOverlayHideTimer();
-  const delay = Number.isFinite(delayMs) ? Math.min(2_147_483_647, Math.max(1, Math.round(delayMs))) : 0;
-  if (delay <= 0) return;
+  const until = Math.max(overlaySceneUntil ?? 0, overlayHintUntil, fallbackUntil);
+  if (until <= now) {
+    hideOverlayWindow();
+    return;
+  }
+  showOverlayWindow();
+  if (until === Infinity) return;
+  const delay = Math.min(2_147_483_647, Math.ceil(until - now) + 250);
   overlayHideTimer = setTimeout(() => {
     overlayHideTimer = null;
     hideOverlayWindow();
@@ -1541,52 +1547,38 @@ function setupIpc() {
 
   ipcMain.on("overlay:push", (_event, payload) => {
     if (!overlayWin || overlayWin.isDestroyed()) return;
-    // Always deliver the event before showing the window so the renderer has
-    // the payload queued before its first visible frame.
-    overlayWin.webContents.send("overlay:event", payload);
     const kind = payload && payload.kind;
+    // The renderer has all current marks once it receives its first snapshot.
+    // A later action receipt must never flash a second visual or reopen an
+    // expired window. Manual annotations and pointer hints remain independent.
+    if (kind === "overlay_action" && overlaySceneUntil !== null) return;
+    overlayWin.webContents.send("overlay:event", payload);
+    const now = Date.now();
     if (kind === "auto_overlay" || kind === "annotation") {
-      showOverlayWindow();
-      const ttl = Math.max(
-        900,
-        Number(
-          (payload.item && payload.item.ttl_ms) ||
-            (payload.annotation && payload.annotation.ttl_ms) ||
-            (kind === "annotation" ? 4000 : 1400),
-        ),
-      );
-      scheduleOverlayHide(ttl + 250);
+      const ttl = Number(payload.item?.ttl_ms || payload.annotation?.ttl_ms);
+      const fallback = kind === "annotation" ? 4000 : 1400;
+      const duration = Number.isFinite(ttl) ? Math.max(900, ttl) : fallback;
+      overlayHintUntil = Math.max(overlayHintUntil, overlayEpochToMs(payload.expires_at) ?? now + duration);
     } else if (kind === "overlay_snapshot") {
-      overlayHasSnapshot = true;
-      const info = overlaySnapshotInfo(payload, Date.now());
-      if (info.hasItems) {
-        showOverlayWindow();
-        if (info.persistent || info.maxExpiresAtMs === null) {
-          clearOverlayHideTimer();
-        } else {
-          scheduleOverlayHide(Math.max(250, info.maxExpiresAtMs - Date.now() + 250));
-        }
-      } else {
-        clearOverlayHideTimer();
-        hideOverlayWindow();
-      }
+      const info = overlaySnapshotInfo(payload, now);
+      overlaySceneUntil = info.hasItems ? (info.persistent ? Infinity : info.maxExpiresAtMs) : 0;
     } else if (kind === "overlay_action") {
-      const action = payload && (payload.action || payload.norm_action);
-      const atype = action && action.type;
-      if (atype === "clear") {
-        clearOverlayHideTimer();
-        hideOverlayWindow();
-      } else if (["annotate", "ink", "ink_move", "ink_down", "ink_up", "append", "fill"].includes(atype)) {
-        showOverlayWindow();
-        if (!overlayHasSnapshot && !overlayHideTimer) {
-          const ttl = Math.max(900, Number(action.ttl_ms || 4000));
-          scheduleOverlayHide(ttl + 250);
-        }
+      const action = payload.action || payload.norm_action;
+      if (action?.type === "clear") {
+        overlayHintUntil = 0;
+      } else if (["annotate", "ink", "ink_move", "ink_down", "ink_up", "append", "fill"].includes(action?.type)) {
+        syncOverlayVisibility(now, now + Math.max(900, Number(action.ttl_ms) || 4000));
+        return;
+      } else {
+        return;
       }
     } else if (kind === "clear" || kind === "annotation_clear") {
-      clearOverlayHideTimer();
-      hideOverlayWindow();
+      if (overlaySceneUntil !== null) overlaySceneUntil = 0;
+      overlayHintUntil = 0;
+    } else {
+      return;
     }
+    syncOverlayVisibility(now);
   });
 }
 
