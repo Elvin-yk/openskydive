@@ -82,6 +82,7 @@ def encode_frame_message(
     capture_ts_ms: int | None = None,
     max_width: int = DEFAULT_MAX_WIDTH,
     quality: int = DEFAULT_JPEG_QUALITY,
+    preserve_color: bool = False,
     mime: str = "image/jpeg",
     prev_frame_seq: int | None = None,
     telemetry: dict[str, Any] | None = None,
@@ -110,7 +111,15 @@ def encode_frame_message(
     save_kwargs: dict[str, Any] = {}
     if fmt in {"JPEG", "WEBP"}:
         save_kwargs["quality"] = max(10, min(95, int(quality)))
-    rgb.save(buf, format=fmt, **save_kwargs)
+    if fmt == "JPEG" and preserve_color:
+        # Thin colored strokes can occupy just one pixel after scaling.
+        # Use the ordinary encoder if full chroma would exceed the frame budget.
+        rgb.save(buf, format=fmt, subsampling=0, **save_kwargs)
+        if buf.tell() > DEFAULT_MAX_FRAME_BYTES:
+            buf = BytesIO()
+            rgb.save(buf, format=fmt, **save_kwargs)
+    else:
+        rgb.save(buf, format=fmt, **save_kwargs)
     raw_bytes = buf.getvalue()
     encode_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 

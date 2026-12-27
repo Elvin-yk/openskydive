@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from PIL import Image
+from PIL import Image, JpegImagePlugin
 
 from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualRuntime
@@ -815,6 +815,7 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(c
                 assert any(e["type"] == "drawing_checked" for e in result["events"])
                 return
             with Image.open(io.BytesIO(probe.goals[1][2])) as shot:
+                assert JpegImagePlugin.get_sampling(shot) == 0
                 assert shot.getpixel((5, 5))[2] > 220
                 assert shot.getpixel((shot.width // 2, shot.height // 2))[1] > 180
                 assert shot.getpixel((shot.width * 3 // 10, shot.height * 3 // 10))[0] > 180

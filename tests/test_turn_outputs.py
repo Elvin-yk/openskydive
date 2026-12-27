@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from PIL import Image
+from PIL import Image, JpegImagePlugin
 
 from benchmarks.turn_smoke import on_icon, verdict
 from openskydive.agent import AgentEngine
@@ -67,6 +67,8 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                     assert min(frame.getpixel((10, 10))) < 245
                     if not gateway:
                         assert frame.size == (1920, 1080)
+                    if format == "compact":
+                        assert JpegImagePlugin.get_sampling(frame) == (2 if kind == "click" else 0)
             else:
                 x, y = 0, 0
             action = {"type": "click", "x": x, "y": y, "label": "Center"}

@@ -189,6 +189,7 @@ class GatewayTurns:
             seq, _, jpeg = await self.client.send_frame(
                 ctx.screen,
                 screen_size=ctx.screen_size,
+                preserve_color=ctx.drawing,
                 capture_ts_ms=max(now_ms(), self.last_action_ms + 1),
                 prev_frame_seq=(self.client.frame_seq or None) if include_prev and not self.plan.continuous else None,
                 telemetry={"capture_ms": turn.capture_ms, **(

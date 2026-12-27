@@ -869,7 +869,8 @@ class OpenAICompatProvider(Provider):
     def _images(self, ctx: PlanContext, *, tools: bool = False, include_prev: bool = True) -> list[dict[str, Any]]:
         width = MODEL_SCREEN_MAX_WIDTH if self.compact or self.training_prompt else DIRECT_FRAME_MAX_WIDTH
         enhanced = tools or self._schema_json or self._object_json
-        quality, subsampling = (82, 0) if enhanced else (72, 2 if self._direct_compact else 0)
+        quality = 82 if enhanced else 72
+        subsampling = 2 if self._direct_compact and not (enhanced or ctx.drawing) else 0
         if enhanced and ctx.mode == "real" and self._needs_recovery_boost(ctx):
             quality = 85
         blocks = []

@@ -519,6 +519,7 @@ class GatewayClient:
         capture_ts_ms: int | None = None,
         prev_frame_seq: int | None = None,
         telemetry: dict[str, Any] | None = None,
+        preserve_color: bool = False,
     ) -> tuple[int, int, bytes]:
         if not self.session_id:
             raise GatewayConnectionError("No active gateway session")
@@ -538,6 +539,7 @@ class GatewayClient:
             capture_ts_ms=ts_ms,
             max_width=max_w,
             quality=self.jpeg_quality,
+            preserve_color=preserve_color,
             prev_frame_seq=None,
             telemetry=telemetry,
         )
