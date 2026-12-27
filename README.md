@@ -16,6 +16,10 @@ The downloads include Python and need no terminal. They do not include a model. 
 
 ## Demo
 
+![OpenSkydive fills in a sales sheet in an isolated browser: the user asks for the Revenue and Total formulas, and the model edits the cells one by one](assets/demo-spreadsheet.gif)
+
+*OpenSkydive 0.1.2 completes a sales sheet in an isolated browser. DeepSeek Flash sees only screenshots. It writes four Revenue formulas and the total in 22 steps and 35 seconds. The preview is partly 3x speed. [Full 0:46 MP4 in real time](assets/demo-spreadsheet.mp4) · [Recording details](assets/README.md#spreadsheet-formulas)*
+
 ![OpenSkydive 2048 loop test: an isolated Chrome window plays 2048 while the gateway streams one key command per step](assets/demo-2048.gif)
 
 *Earlier isolated-browser 2048 loop test: the 3B policy sends 60 arrow-key steps in a narrowed setup. [Full MP4](assets/demo-2048.mp4)*
