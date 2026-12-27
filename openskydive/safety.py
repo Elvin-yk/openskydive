@@ -21,7 +21,7 @@ import re
 from dataclasses import dataclass
 
 from .actions import Action
-from .protocol.actions_v2 import KEY_ALIASES, MODIFIER_ALIASES, MODIFIER_SET
+from .protocol.actions_v3 import KEY_ALIASES, MODIFIER_ALIASES, MODIFIER_SET
 
 # Categories of risky operations ------------------------------------------------
 CATEGORY_PATTERNS: dict[str, re.Pattern[str]] = {

@@ -21,7 +21,7 @@ from openskydive.gateway.qwen_policy import action_words, choose_action
 from openskydive.gateway.qwen_stream import QwenStreamAdapter
 from openskydive.gateway.qwen_stream_model import PromptCache, VisualBlock
 from openskydive.gateway.stt import GatewaySTT
-from openskydive.protocol import FramePacket, validate_norm1000_action
+from openskydive.protocol import FramePacket, validate_v3_action
 from openskydive.store import Store
 
 
@@ -253,7 +253,7 @@ def test_policy_obeys_user_literal_and_navigation_limits():
         m.intent = intent
         req = turn(frame(1), history=history or [], user_messages=list(guidance))
         result = choose_action(m, block, state, cfg, req, guidance, previous, frozenset())
-        return validate_norm1000_action(result.action)
+        return validate_v3_action(result.action)
 
     assert decide("Type") == {"type": "type", "text": "hello"}
     assert decide("Type", guidance=("请键入“你好”",)) == {"type": "type", "text": "你好"}

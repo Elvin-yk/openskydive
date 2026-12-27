@@ -1,4 +1,4 @@
-"""Pixel JSON, normalized schema, and tools must converge at the same desktop point."""
+"""Pixel JSON, JSON Schema, and tools must converge at the same desktop point."""
 
 import asyncio
 import base64
@@ -22,7 +22,7 @@ from openskydive.gateway.stt import GatewaySTT
 from openskydive.gateway.sglang_realtime import _ANNOTATION_REGEX
 from openskydive.providers.base import PlanContext, ProviderError, build_system_prompt
 from openskydive.providers.codex import _output_schema
-from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_normalized, _desktop_tool, _normalized_schema
+from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_json_schema, _desktop_tool, _pixel_action_schema
 from openskydive.store import Store
 
 
@@ -36,21 +36,39 @@ class ScaledRuntime(VirtualRuntime):
 
 
 @pytest.mark.parametrize("gateway", [False, True])
-@pytest.mark.parametrize("format", ["pixel", "norm1000", "tools", "normalized", "tool_content"])
-def test_scaled_observation_converts_a_model_point_once(gateway, format):
+@pytest.mark.parametrize("format", ["pixel", "json_schema", "tools", "json_object", "tool_content", "compact"])
+@pytest.mark.parametrize("kind", ["click", "ink"])
+def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
     async def scenario():
         calls = []
 
         async def handle(request):
             payload = await request.json()
             calls.append(payload)
-            x, y = (640, 360) if format == "pixel" else (500, 500)
+            if len(calls) == 1:
+                # Read the actual observation rather than assuming a desktop size.
+                images = [
+                    part["image_url"]["url"]
+                    for msg in payload["messages"] if isinstance(msg["content"], list)
+                    for part in msg["content"] if part["type"] == "image_url"
+                ]
+                with Image.open(BytesIO(base64.b64decode(images[-1].split(",", 1)[1]))) as frame:
+                    x, y = frame.width // 2, frame.height // 2
+                    if not gateway:
+                        assert frame.size == (1920, 1080)
+            else:
+                x, y = 0, 0
             action = {"type": "click", "x": x, "y": y, "label": "Center"}
+            if kind == "ink":
+                action = {"type": "ink", "tool": "pen", "points": [[0, 0], [x, y]], "color": "blue"}
             if len(calls) != 1:
                 action = {"type": "done", "text": "end"}
             if format == "tools":
                 message = {"tool_calls": [{"type": "function", "id": f"call_{len(calls)}", "index": 0,
                                            "function": {"name": "desktop", "arguments": json.dumps({"steps": [action]})}}]}
+            elif format == "compact":
+                command = f"pen color=blue 0,0 {x},{y}" if kind == "ink" else f"click {x} {y} Center"
+                message = {"content": command if len(calls) == 1 else "done end"}
             else:
                 message = {"content": json.dumps({"action": action})}
             return web.json_response({"choices": [{"index": 0, "message": message}]})
@@ -62,7 +80,7 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format):
                 provider="openai", base_url=str(http.make_url("/v1")), model="synthetic", api_key="local",
                 monitor="off", vision_only=True, gateway_profile="step", step_delay_ms=0,
                 openai_tool_calling=format in {"tools", "tool_content"},
-                openai_json_format=format if format in {"norm1000", "normalized"} else "pixel",
+                openai_json_format=format if format in {"json_schema", "json_object", "compact"} else "pixel",
             )
             registry = AdapterRegistry()
             registry.register(StepProviderAdapter(
@@ -78,22 +96,30 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format):
                 runtime.execute = AsyncMock(return_value=ActionResult())
                 engine = AgentEngine(settings, runtime, store)
                 try:
-                    result = await asyncio.wait_for(engine.run_task("Click the center"), 8)
+                    task = "Draw a freehand stroke on the overlay" if kind == "ink" else "Click the center"
+                    result = await asyncio.wait_for(engine.run_task(task), 8)
                     assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
                     runtime.execute.assert_awaited_once()
                     action = runtime.execute.await_args.args[0]
-                    assert abs(action.x - 1920) <= 5 and abs(action.y - 1080) <= 5
+                    assert action.type == kind
+                    if kind == "ink":
+                        assert action.tool == "pen" and action.color == "blue"
+                        assert action.points[0] == [0, 0]
+                        x, y = action.points[1]
+                    else:
+                        x, y = action.x, action.y
+                    assert abs(x - 1920) <= 5 and abs(y - 1080) <= 5
                     assert len(calls) == 2
                     assert ("tools" in calls[0]) == (format in {"tools", "tool_content"})
-                    assert ("response_format" in calls[0]) == (format in {"norm1000", "normalized"})
-                    if format == "normalized":
+                    assert ("response_format" in calls[0]) == (format in {"json_schema", "json_object"})
+                    if format == "json_object":
                         assert calls[0]["response_format"] == {"type": "json_object"}
-                        assert "[0, 1000]" in calls[0]["messages"][0]["content"]
-                        assert "screen pixel coordinates" not in calls[0]["messages"][0]["content"]
+                        assert "integer pixels" in calls[0]["messages"][0]["content"]
                     if format == "tool_content":
-                        assert any(msg["role"] == "assistant" and "Center" in msg["content"]
+                        expected = "pen" if kind == "ink" else "Center"
+                        assert any(msg["role"] == "assistant" and expected in msg["content"]
                                    for msg in calls[1]["messages"])
-                    if format == "norm1000":
+                    if format == "json_schema":
                         assert calls[0]["response_format"]["type"] == "json_schema"
                         assert "open_app" not in json.dumps(calls[0]["response_format"])
                 finally:
@@ -104,32 +130,47 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("format", ["norm1000", "normalized", "tools"])
-def test_step_gateway_preserves_every_normalized_bin_on_small_frames(format):
+@pytest.mark.parametrize("format", ["json_schema", "json_object", "tools", "compact"])
+@pytest.mark.parametrize("profile_width", [None, 400, 401])
+def test_step_gateway_converts_small_frame_pixels_to_inclusive_wire_coordinates(format, profile_width):
     from openskydive.gateway.adapters import SessionConfig, TurnRequest
     from openskydive.protocol import encode_frame_message, validate_frame_message
+    from openskydive.protocol.client_v2 import build_profile
     from openskydive.providers.base import Provider
-    from openskydive.providers.openai_compat import _decode_inclusive, _tool_actions
+    from openskydive.providers.openai_compat import _decode_direct_compact, _decode_json_object, _tool_actions
 
-    action = {"type": "click", "x": 999, "y": 1000, "label": "Target"}
+    action = {"type": "click", "x": 398, "y": 299, "label": "Target"}
 
-    class NormalizedProvider(Provider):
+    class PixelProvider(Provider):
         async def stream_raw(self, ctx):
             if format == "tools":
                 yield json.dumps({"action": _tool_actions([action], ctx)[0]})
+            elif format == "compact":
+                yield _decode_direct_compact("click 398 299 Target", ctx)
             else:
-                decode = _decode_normalized if format == "norm1000" else _decode_inclusive
+                decode = _decode_json_schema if format == "json_schema" else _decode_json_object
                 yield decode(json.dumps({"action": action}), ctx)
 
     async def scenario():
-        adapter = StepProviderAdapter(route="local", provider_factory=NormalizedProvider)
-        session = await adapter.open(SessionConfig(session_id="small", mode="step", task="Pick target"))
+        adapter = StepProviderAdapter(route="local", provider_factory=PixelProvider)
+        metadata = {}
+        if profile_width:
+            metadata["model_profile"] = build_profile(
+                format="compact" if format == "compact" else "json",
+                coord_space="pixel", frame={"width": profile_width, "height": 300},
+            )
+        session = await adapter.open(SessionConfig(session_id="small", mode="step", task="Pick target", metadata=metadata))
         try:
             frame, _ = encode_frame_message(Image.new("RGB", (400, 300)), session_id="small", frame_seq=1,
                                             screen_size=(400, 300))
             req = TurnRequest(session_id="small", turn_id="t1", obs_seq=1, step=1,
                               frame=validate_frame_message(frame, expected_session_id="small"))
-            assert [e.data["action"] async for e in session.infer(req) if e.kind == "action"] == [action]
+            events = [e async for e in session.infer(req)]
+            sent = [e.data["action"] for e in events if e.kind == "action"]
+            if profile_width == 401:
+                assert not sent and any(e.kind == "error" for e in events)
+            else:
+                assert sent == [{**action, "x": 997, "y": 1000}]
         finally:
             await session.close()
 
@@ -137,22 +178,22 @@ def test_step_gateway_preserves_every_normalized_bin_on_small_frames(format):
 
 
 def test_inclusive_coordinates_are_mapped_to_native_edges_without_intermediate_rounding():
-    from openskydive.providers.openai_compat import _decode_inclusive
+    from openskydive.providers.openai_compat import _decode_json_object
 
     ctx = PlanContext("Drag", 1, Image.new("RGB", (1280, 720)), (3840, 2160), action_frame_size=(1280, 720))
-    proposal = {"type": "drag", "x": 0, "y": 1000, "to_x": 1000, "to_y": 239}
-    result = _decode_inclusive(json.dumps({"action": proposal}), ctx)
+    proposal = {"type": "drag", "x": 0, "y": 719, "to_x": 1279, "to_y": 172}
+    result = _decode_json_object(json.dumps({"action": proposal}), ctx)
     assert json.loads(result)["action"] == {"type": "drag", "x": 0, "y": 2159, "to_x": 3839, "to_y": 516}
     assert ctx.response_frame_size == (3840, 2160)
-    for wrong in (-1, 1001, 0.2, "500", True):
+    for wrong in (-1, 1280, 0.2, "500", True):
         with pytest.raises(ProviderError):
-            _decode_inclusive(json.dumps({"action": {**proposal, "x": wrong}}), ctx)
+            _decode_json_object(json.dumps({"action": {**proposal, "x": wrong}}), ctx)
     for other in (result + result, '{"actions":[]}', '{"action":{"type":"drag","end_x":25}}',
                   '{"action":{"type":"done"},"action":{"type":"key","keys":"left"}}',
                   '{"action":{"type":"key","keys":"left","keys":"right"}}',
                   '{"action":{"type":"click","x":2,"y":3,"mouse_button":"right"}}'):
         with pytest.raises(ProviderError):
-            _decode_inclusive(other, ctx)
+            _decode_json_object(other, ctx)
 
 
 def test_normalized_history_does_not_mix_native_and_model_coordinates():
@@ -160,7 +201,7 @@ def test_normalized_history_does_not_mix_native_and_model_coordinates():
         "action": {"type": "click", "label": "Center", "x": 1920, "y": 1080},
         "describe": "click (1920, 1080) — Center", "detail": "click at (1920, 1080).", "ok": True,
     }])
-    client = OpenAICompatProvider(model="fake", base_url="http://localhost/v1", json_format="normalized")
+    client = OpenAICompatProvider(model="fake", base_url="http://localhost/v1", json_format="json_object")
     history = client._payload(ctx)["messages"][-1]["content"][0]["text"]
     assert "Center" in history and "1920" not in history and "1080" not in history
 
@@ -172,12 +213,12 @@ def test_thinking_flag_is_specific_to_official_flash_actions():
         ("api.deepseek.com", "another", None),
         ("api.deepseek.com.example.org", "deepseek-flash", None),
     ]:
-        client = OpenAICompatProvider(model=model, base_url=f"https://{host}/v1", json_format="normalized")
+        client = OpenAICompatProvider(model=model, base_url=f"https://{host}/v1", json_format="json_object")
         assert client._tool_payload([]).get("thinking") == client._payload(ctx).get("thinking") == expected
 
 
 @pytest.mark.parametrize("bad", [
-    '{"action":{"type":"click","x":1001,"y":0,"label":"A"}}',
+    '{"action":{"type":"click","x":1280,"y":0,"label":"A"}}',
     '{"action":{"type":"click","x":-1,"y":250,"label":"A"}}',
     '{"action":{"type":"click","x":true,"y":50,"label":"A"}}',
     '{"action":{"type":"open_app","text":"test"}}',
@@ -189,7 +230,7 @@ def test_thinking_flag_is_specific_to_official_flash_actions():
 def test_structured_json_requires_one_complete_permitted_action(bad):
     ctx = PlanContext("Select the icon", 1, Image.new("RGB", (1280, 800)), (1280, 800), metadata={"vision_only": True})
     with pytest.raises(ProviderError):
-        _decode_normalized(bad, ctx)
+        _decode_json_schema(bad, ctx)
 
 
 @pytest.mark.parametrize("kind", ["click", "double_click", "right_click"])
@@ -197,28 +238,28 @@ def test_structured_pointer_actions_can_omit_an_unknown_label(kind):
     ctx = PlanContext("Open the result", 1, Image.new("RGB", (800, 600)), (800, 600))
     action = {"type": kind, "x": 480, "y": 220}
     for value in (action, {**action, "label": "Visible title"}):
-        decoded = json.loads(_decode_normalized(json.dumps({"action": value}), ctx))["action"]
+        decoded = json.loads(_decode_json_schema(json.dumps({"action": value}), ctx))["action"]
         assert decoded["type"] == kind and decoded.get("label") == value.get("label")
         options = _output_schema(ctx)["properties"]["steps"]["items"]["anyOf"]
         assert any(kind in v["properties"]["type"]["enum"] and set(v["required"]) == set(value) for v in options)
     ctx.metadata["entry_stage"] = "taskbar"
     with pytest.raises(ProviderError):
-        _decode_normalized(json.dumps({"action": action}), ctx)
+        _decode_json_schema(json.dumps({"action": action}), ctx)
     options = _output_schema(ctx)["properties"]["steps"]["items"]["anyOf"]
     assert all("label" in v["required"] for v in options if "click" in v["properties"]["type"]["enum"])
 
 
 def test_structured_json_read_only_schema_and_edges():
     ctx = PlanContext("Locate", 1, Image.new("RGB", (1280, 800)), (1280, 800), metadata={"read_only": True})
-    options = _normalized_schema(ctx)["properties"]["action"]["anyOf"]
-    assert {t for v in options for t in v["properties"]["type"]["enum"]} == {"annotate", "ask", "done"}
+    options = _pixel_action_schema(ctx)["properties"]["action"]["anyOf"]
+    assert {t for v in options for t in v["properties"]["type"]["enum"]} == {"annotate", "ink", "ask", "done"}
     for option in options:
         for field, spec in option["properties"].items():
             if field in {"x", "y", "to_x", "to_y"}:
-                assert (spec["minimum"], spec["maximum"]) == (0, 1000)
-    annotation = {"type": "annotate", "shape": "circle", "text": "edge", "x": 0, "y": 1000}
-    decoded = json.loads(_decode_normalized(json.dumps({"action": annotation}), ctx))
-    assert ctx.coordinate_source == "schema_0_1000"
+                assert (spec["minimum"], spec["maximum"]) == (0, 1279 if field.endswith("x") else 799)
+    annotation = {"type": "annotate", "shape": "circle", "text": "edge", "x": 0, "y": 799}
+    decoded = json.loads(_decode_json_schema(json.dumps({"action": annotation}), ctx))
+    assert ctx.coordinate_source == "schema_pixel"
     assert decoded["action"]["x"] == 0 and decoded["action"]["y"] == 799
 
 
@@ -226,16 +267,16 @@ def test_structured_json_read_only_schema_and_edges():
 def test_editor_stage_constrains_the_model_without_granting_permission(stage, kind):
     ctx = PlanContext("Click the editor and type hello", 1, Image.new("RGB", (640, 480)), (640, 480),
                       metadata={"entry_stage": stage})
-    prompt = build_system_prompt(ctx, normalized=True)
+    prompt = build_system_prompt(ctx, single_action=True)
     assert ctx.entry_instruction in prompt and f'"type":"{kind}"' in prompt and '"type":"ask"' in prompt
     assert '"type":"key"' not in prompt and '"type":"done"' not in prompt
-    variants = _normalized_schema(ctx)["properties"]["action"]["anyOf"]
+    variants = _pixel_action_schema(ctx)["properties"]["action"]["anyOf"]
     assert {k for v in variants for k in v["properties"]["type"]["enum"]} == {kind, "ask"}
     tool = _desktop_tool(vision_only=False, response_types=ctx.response_types)["function"]
     assert "read-only" not in tool["description"]
     assert set(tool["parameters"]["properties"]["steps"]["items"]["properties"]["type"]["enum"]) == {kind, "ask"}
     with pytest.raises(ProviderError):
-        _decode_normalized('{"action":{"type":"key","keys":"ctrl+n"}}', ctx)
+        _decode_json_schema('{"action":{"type":"key","keys":"ctrl+n"}}', ctx)
     ctx.metadata["read_only"] = True
     assert kind not in ctx.response_types
 
@@ -246,7 +287,7 @@ def test_editor_tools_refresh_the_step_and_reject_a_stale_click():
 
         async def handle(request):
             payloads.append(await request.json())
-            click = {"type": "click", "x": 210, "y": 963, "label": "Sublime Text"}
+            click = {"type": "click", "x": 134, "y": 462, "label": "Sublime Text"}
             call = {"type": "function", "id": "call", "index": 0,
                     "function": {"name": "desktop", "arguments": json.dumps({"steps": [click]})}}
             return web.json_response({"choices": [{"index": 0, "message": {"tool_calls": [call]}}]})
@@ -268,7 +309,7 @@ def test_editor_tools_refresh_the_step_and_reject_a_stale_click():
                 assert launch in payloads[0]["messages"][0]["content"]
                 assert launch not in payloads[1]["messages"][0]["content"]
                 assert ctx.entry_instruction in payloads[1]["messages"][0]["content"]
-                structured = OpenAICompatProvider(model="fake", base_url=str(http.make_url("/v1")), json_format="norm1000")
+                structured = OpenAICompatProvider(model="fake", base_url=str(http.make_url("/v1")), json_format="json_schema")
                 assert "stop with done" not in str(structured._payload(ctx)["messages"])
             finally:
                 await client.aclose()
@@ -279,22 +320,22 @@ def test_editor_tools_refresh_the_step_and_reject_a_stale_click():
 def test_normalized_review_prompt_and_schema_exclude_more_input():
     ctx = PlanContext("Check the result", 2, Image.new("RGB", (640, 480)), (640, 480),
                       metadata={"read_only": True, "review_only": True, "text_submitted": True})
-    prompt = build_system_prompt(ctx, normalized=True)
+    prompt = build_system_prompt(ctx, single_action=True)
     assert '"type":"done"' in prompt and '"type":"ask"' in prompt and "ask for verification" in prompt
     assert "click" not in prompt and "annotate" not in prompt
-    options = _normalized_schema(ctx)["properties"]["action"]["anyOf"]
+    options = _pixel_action_schema(ctx)["properties"]["action"]["anyOf"]
     assert {k for v in options for k in v["properties"]["type"]["enum"]} == {"ask", "done"}
     ctx.metadata["text_submitted"] = False
-    assert "entered text" not in build_system_prompt(ctx, normalized=True)
+    assert "entered text" not in build_system_prompt(ctx, single_action=True)
 
 
 def test_single_location_output_constraints_require_a_marker_or_question():
     ctx = PlanContext("Point out the icon", 1, Image.new("RGB", (640, 480)), (640, 480),
                       metadata={"read_only": True, "requires_annotation": True})
-    options = _normalized_schema(ctx)["properties"]["action"]["anyOf"]
+    options = _pixel_action_schema(ctx)["properties"]["action"]["anyOf"]
     assert {k for v in options for k in v["properties"]["type"]["enum"]} == {"annotate", "ask"}
     with pytest.raises(ProviderError):
-        _decode_normalized('{"action":{"type":"done","text":"done"}}', ctx)
+        _decode_json_schema('{"action":{"type":"done","text":"done"}}', ctx)
     tool = _desktop_tool(vision_only=False, response_types=ctx.response_types)
     steps = tool["function"]["parameters"]["properties"]["steps"]
     assert set(steps["items"]["properties"]["type"]["enum"]) == {"annotate", "ask"}
@@ -316,7 +357,7 @@ def test_structured_output_refusal_never_falls_back_to_pixel_json():
         app = web.Application()
         app.router.add_post("/v1/chat/completions", refuse)
         async with TestServer(app) as http:
-            p = OpenAICompatProvider(model="fake", base_url=str(http.make_url("/v1")), json_format="norm1000")
+            p = OpenAICompatProvider(model="fake", base_url=str(http.make_url("/v1")), json_format="json_schema")
             ctx = PlanContext("Locate", 1, Image.new("RGB", (640, 480)), (640, 480))
             with pytest.raises(ProviderError):
                 _ = [chunk async for chunk in p.stream_raw(ctx)]

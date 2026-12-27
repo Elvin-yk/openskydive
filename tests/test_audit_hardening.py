@@ -27,7 +27,7 @@ from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
 from openskydive.gateway.server import GATEWAY_APP_KEY
 from openskydive.local_commands import LocalCommandRouter
-from openskydive.protocol.actions_v2 import canonicalize_key_chord
+from openskydive.protocol.actions_v3 import canonicalize_key_chord
 from openskydive.protocol.gateway_v1 import build_hello
 from openskydive.protocol.client_v2 import (
     ProtocolError,
@@ -35,7 +35,7 @@ from openskydive.protocol.client_v2 import (
     extract_json_object,
 )
 from openskydive.providers.base import PlanContext, Provider, ProviderError, Usage
-from openskydive.providers.openai_compat import _decode_inclusive
+from openskydive.providers.openai_compat import _decode_json_object
 from openskydive.providers.realtime import OpenAIRealtimeSession
 from openskydive.safety import SafetyPolicy
 from openskydive.server import create_app
@@ -350,10 +350,10 @@ def test_protocols_providers_and_codecs_hardening():
     img = Image.new("RGB", (1280, 800), (0, 0, 0))
     ctx_vo = PlanContext(task="t", step=1, screen=img, screen_size=(1280, 800), metadata={"vision_only": True})
     with pytest.raises(Exception):
-        _decode_inclusive(json.dumps({"action": {"type": "open_app", "text": "notepad"}}), ctx_vo)
-    ctx_norm = PlanContext(task="t", step=1, screen=img, screen_size=(1280, 800))
+        _decode_json_object(json.dumps({"action": {"type": "open_app", "text": "notepad"}}), ctx_vo)
+    ctx_pixels = PlanContext(task="t", step=1, screen=img, screen_size=(1280, 800))
     with pytest.raises(Exception):
-        _decode_inclusive(json.dumps({"action": {"type": "click", "x": 1001, "y": 10}}), ctx_norm)
+        _decode_json_object(json.dumps({"action": {"type": "click", "x": 1280, "y": 10}}), ctx_pixels)
 
     for bad_num in ("nan", "inf", "-inf", "1e400"):
         with pytest.raises(ActionError):
@@ -506,7 +506,9 @@ def test_gateway_client_ignores_stale_error_on_create_session():
                 "request_id": captured["req_id"],
                 "session_id": "s_new",
                 "event_seq": 1,
-                "capabilities": {},
+                "action_schema": "openskydive.actions.v3",
+                "coordinate_space": "norm1000",
+                "capabilities": {"action_schema": "openskydive.actions.v3", "coordinate_space": "norm1000"},
                 "route": "mock",
             })
 

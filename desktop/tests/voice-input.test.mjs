@@ -292,13 +292,13 @@ test("local shortcuts, planner selection, returned proposals and client refusals
 
 test("Windows native clicks require an assisted A draft and an explicit opt-in", () => {
   const initial = { ...saved, windows_uia: { status: "idle", count: 0 } };
-  const draft = { ...connectionDraft(initial), visionOnly: false, anchor: true, output: "normalized" };
+  const draft = { ...connectionDraft(initial), visionOnly: false, anchor: true, output: "json_object" };
   assert.equal(settingsPatch(draft, initial).windows_uia_actions, false);
   const enabled = { ...draft, nativeControls: true };
   const patch = settingsPatch(enabled, initial);
   assert.equal(patch.windows_uia_actions, true);
   assert.equal(patch.openai_tool_calling, false);
-  assert.equal(connectionDraft({ ...initial, ...patch }).output, "normalized");
+  assert.equal(connectionDraft({ ...initial, ...patch }).output, "json_object");
   for (const edits of [{ visionOnly: true }, { anchor: false }, { policy: "guide" }, { profile: "continuous", voice: "native" }]) {
     assert.equal(settingsPatch({ ...enabled, ...edits }, initial).windows_uia_actions, false);
   }
@@ -1149,7 +1149,7 @@ test("model list checks reflect the current protocol and never claim an inferenc
   const check = (model, output = "tools", provider = "openai") => catalogNotice({ model, output, provider }, catalog);
   assert.match(check("first").text, /image input/);
   assert.equal(check("second").ok, false);
-  assert.match(check("second", "norm1000", "deepseek").text, /structured output/);
+  assert.match(check("second", "json_schema", "deepseek").text, /structured output/);
   assert.match(check("second", "pixel").text, /hasn't been tried yet/);
   assert.match(check("models/third", "tools", "gemini").text, /generateContent/);
   assert.match(check("unknown", "tools", "anthropic").text, /doesn't say whether it accepts images/);

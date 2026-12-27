@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from openskydive.compact import SYSTEM_PROMPT_COMPACT  # noqa: E402
+from openskydive.compact_v2 import SYSTEM_PROMPT_COMPACT  # noqa: E402
 
 
 def _synthetic_image_data_url() -> str:

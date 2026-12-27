@@ -1,27 +1,18 @@
-"""OpenSkydive wire protocol definitions (vision.v1, actions.v2, gateway.v1)."""
+"""OpenSkydive wire protocol definitions (vision.v1, actions.v3, gateway.v1)."""
 
-from .actions_v2 import (
+from .actions_v3 import (
     ACTIONS_SCHEMA_VERSION,
     CANONICAL_ACTION_SET,
     CANONICAL_ACTION_TYPES,
     COORDINATE_SPACE,
     SAFE_NON_MUTATING_ACTIONS,
     TERMINAL_ACTION_TYPES,
-    action_norm1000_to_pixel,
-    action_pixel_to_norm1000,
+    action_pixel_to_v3,
+    action_v3_to_pixel,
     canonicalize_key_chord,
     norm1000_to_pixel,
     pixel_to_norm1000,
     validate_canonical_key_chord,
-    validate_norm1000_action,
-)
-from .actions_v3 import (
-    ACTIONS_SCHEMA_VERSION as ACTIONS_V3_SCHEMA_VERSION,
-    CANONICAL_ACTION_TYPES as CANONICAL_V3_ACTION_TYPES,
-    SAFE_NON_MUTATING_ACTIONS as SAFE_NON_MUTATING_V3_ACTIONS,
-    TERMINAL_ACTION_TYPES as TERMINAL_V3_ACTION_TYPES,
-    action_pixel_to_v3,
-    action_v3_to_pixel,
     validate_v3_action,
 )
 from .errors import (
@@ -77,7 +68,6 @@ from .vision_v1 import (
 
 __all__ = [
     "ACTIONS_SCHEMA_VERSION",
-    "ACTIONS_V3_SCHEMA_VERSION",
     "ALL_ERROR_CODES",
     "ALLOWED_MIMES",
     "AUDIO_CHANNELS",
@@ -88,7 +78,6 @@ __all__ = [
     "CANCELLED",
     "CANONICAL_ACTION_SET",
     "CANONICAL_ACTION_TYPES",
-    "CANONICAL_V3_ACTION_TYPES",
     "COORDINATE_SPACE",
     "DEFAULT_HEARTBEAT_MS",
     "DEFAULT_JPEG_QUALITY",
@@ -109,18 +98,14 @@ __all__ = [
     "QUOTA_EXCEEDED",
     "RATE_LIMITED",
     "SAFE_NON_MUTATING_ACTIONS",
-    "SAFE_NON_MUTATING_V3_ACTIONS",
     "SESSION_EXPIRED",
     "STALE_OBSERVATION",
     "TERMINAL_ACTION_TYPES",
-    "TERMINAL_V3_ACTION_TYPES",
     "TURN_IN_PROGRESS",
     "UNSUPPORTED_ACTION",
     "UNSUPPORTED_CAPABILITY",
     "UNSUPPORTED_MEDIA_TYPE",
     "VISION_SCHEMA_VERSION",
-    "action_norm1000_to_pixel",
-    "action_pixel_to_norm1000",
     "action_pixel_to_v3",
     "action_v3_to_pixel",
     "audio_end_message",
@@ -138,6 +123,5 @@ __all__ = [
     "pixel_to_norm1000",
     "validate_canonical_key_chord",
     "validate_frame_message",
-    "validate_norm1000_action",
     "validate_v3_action",
 ]

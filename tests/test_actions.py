@@ -23,9 +23,9 @@ def test_parse_plan_direct_action_and_aliases():
     assert (plan.action.x, plan.action.y) == (12, 34)
 
 
-def test_parse_plan_clamps_coordinates():
-    plan = parse_plan('{"action":{"type":"click","x":5000,"y":-20}}', 1280, 800)
-    assert (plan.action.x, plan.action.y) == (1279, 0)
+def test_parse_plan_rejects_coordinates_outside_the_image():
+    with pytest.raises(ActionError, match="outside"):
+        parse_plan('{"action":{"type":"click","x":5000,"y":-20}}', 1280, 800)
 
 
 def test_parse_plan_validates_required_fields():

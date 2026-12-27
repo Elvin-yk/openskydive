@@ -40,7 +40,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from openskydive.actions import Action  # noqa: E402
 from openskydive.backends.virtual import VirtualRuntime  # noqa: E402
-from openskydive.protocol.actions_v2 import pixel_to_norm1000  # noqa: E402
+from openskydive.protocol.actions_v3 import pixel_to_norm1000  # noqa: E402
 from openskydive.protocol.actions_v3 import action_v3_to_pixel, validate_v3_action  # noqa: E402
 
 PAINT_TITLE = "OpenSkydive Paint"

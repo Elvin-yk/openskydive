@@ -18,7 +18,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from openskydive.protocol.actions_v2 import pixel_to_norm1000
+from openskydive.protocol.actions_v3 import pixel_to_norm1000
 
 
 class AudioProjector(nn.Module):

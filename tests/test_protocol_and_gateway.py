@@ -1,4 +1,4 @@
-"""Comprehensive tests for openskydive.vision.v1, actions.v2, gateway.v1, GatewayClient, and TrajectoryRecorder."""
+"""Comprehensive tests for openskydive.vision.v1, actions.v3, gateway.v1, GatewayClient, and TrajectoryRecorder."""
 
 from __future__ import annotations
 
@@ -36,21 +36,21 @@ from openskydive.protocol import (
     UNSUPPORTED_ACTION,
     UNSUPPORTED_MEDIA_TYPE,
     ProtocolError,
-    action_norm1000_to_pixel,
-    action_pixel_to_norm1000,
+    action_v3_to_pixel,
+    action_pixel_to_v3,
     canonicalize_key_chord,
     encode_frame_message,
     norm1000_to_pixel,
     pixel_to_norm1000,
     validate_canonical_key_chord,
     validate_frame_message,
-    validate_norm1000_action,
+    validate_v3_action,
 )
 from openskydive.providers.mock import MockProvider
 from openskydive.store import Store
 
 
-# ------------------------------------------------------------------ actions.v2
+# ------------------------------------------------------------------ actions.v3
 def test_norm1000_coordinate_math_and_strict_validation():
     assert pixel_to_norm1000(640, 1280) == 500
     assert pixel_to_norm1000(400, 800) == 501
@@ -70,37 +70,37 @@ def test_norm1000_coordinate_math_and_strict_validation():
         with pytest.raises(ProtocolError):
             norm1000_to_pixel(bad, 1)
 
-    valid = validate_norm1000_action({"type": "click", "x": 500, "y": 155, "label": "Notes"})
+    valid = validate_v3_action({"type": "click", "x": 500, "y": 155, "label": "Notes"})
     assert valid == {"type": "click", "x": 500, "y": 155, "label": "Notes"}
-    assert validate_norm1000_action({"type": "click", "x": 1000, "y": 1000}) == {"type": "click", "x": 1000, "y": 1000}
+    assert validate_v3_action({"type": "click", "x": 1000, "y": 1000}) == {"type": "click", "x": 1000, "y": 1000}
 
     # Out-of-range coordinate must NOT be clamped.
     with pytest.raises(ProtocolError) as exc:
-        validate_norm1000_action({"type": "click", "x": 1001, "y": 500})
+        validate_v3_action({"type": "click", "x": 1001, "y": 500})
     assert exc.value.code == INVALID_ACTION
 
     # Float / bool / string coordinates rejected.
     for bad_x in (500.0, "500", True):
         with pytest.raises(ProtocolError) as exc:
-            validate_norm1000_action({"type": "click", "x": bad_x, "y": 500})
+            validate_v3_action({"type": "click", "x": bad_x, "y": 500})
         assert exc.value.code == INVALID_ACTION
 
     # Unknown action type rejected with unsupported_action.
     with pytest.raises(ProtocolError) as exc:
-        validate_norm1000_action({"type": "left_click", "x": 100, "y": 100})
+        validate_v3_action({"type": "left_click", "x": 100, "y": 100})
     assert exc.value.code == UNSUPPORTED_ACTION
 
-    scroll = validate_norm1000_action(
+    scroll = validate_v3_action(
         {"type": "scroll", "amount": 4, "axis": "horizontal", "fingers": 3, "x": 500, "y": 600}
     )
     assert scroll == {"type": "scroll", "amount": 4, "axis": "horizontal", "fingers": 3, "x": 500, "y": 600}
     for bad in ({"type": "scroll", "amount": 4, "axis": "diagonal"}, {"type": "scroll", "amount": 4, "fingers": 6},
                 {"type": "scroll", "amount": 4, "fingers": True}):
         with pytest.raises(ProtocolError):
-            validate_norm1000_action(bad)
+            validate_v3_action(bad)
 
     # Drag optional multi-point path supported and strictly checked.
-    drag = validate_norm1000_action(
+    drag = validate_v3_action(
         {"type": "drag", "x": 100, "y": 100, "to_x": 800, "to_y": 500, "path": [[100, 100], [450, 300], [800, 500]]}
     )
     assert len(drag["path"]) == 3
@@ -112,27 +112,27 @@ def test_norm1000_coordinate_math_and_strict_validation():
     {"type": "drag", "x": 0, "y": 1000, "to_x": 1000, "to_y": 0, "path": [[0, 1000], [1000, 0]]},
 ])
 def test_wire_grid_endpoints_and_rejection(action):
-    assert validate_norm1000_action(action) == action
+    assert validate_v3_action(action) == action
     for field in ("x", "y", "to_x", "to_y", "path"):
         if field in action:
             bad = [[0, 0], [1001, 0]] if field == "path" else 1001
             with pytest.raises(ProtocolError) as exc:
-                validate_norm1000_action({**action, field: bad})
+                validate_v3_action({**action, field: bad})
             assert exc.value.code == INVALID_ACTION
 
 
 def test_normalized_scroll_keeps_gesture_and_response_confidence_on_small_frames():
     from openskydive.actions import parse_plans
-    from openskydive.compact import parse_compact_plans
+    from openskydive.compact_v2 import parse_compact_plans_v2
     from openskydive.gateway.adapters import model_action_to_wire
 
     scroll = {"type": "scroll", "axis": "horizontal", "fingers": 3, "amount": 4, "x": 999, "y": 1000}
     raw = json.dumps({"actions": [scroll, {"type": "done", "text": "OK"}], "confidence": 91})
     for parse, text in (
         (parse_plans, raw),
-        (parse_compact_plans, "scroll 4 axis=horizontal fingers=3 999 1000\ndone OK conf=91"),
+        (parse_compact_plans_v2, "scroll 4 axis=horizontal fingers=3 999 1000\ndone OK conf=91"),
     ):
-        first, last = parse(text, 400, 300, strict_coordinates=True)
+        first, last = parse(text, None, None)
         assert first.confidence == 91 and last.confidence is None
         assert model_action_to_wire(first.action, 400, 300, normalized=True) == scroll
 
@@ -148,9 +148,9 @@ def test_canonical_key_chords_and_pixel_roundtrip():
         validate_canonical_key_chord("cmd+c")  # alias not allowed on wire
 
     px = Action(type="click", x=640, y=400, label="Center")
-    norm = action_pixel_to_norm1000(px, 1280, 800)
+    norm = action_pixel_to_v3(px, 1280, 800)
     assert norm["x"] == 500 and norm["y"] == 501
-    back = action_norm1000_to_pixel(norm, 1920, 1080)
+    back = action_v3_to_pixel(norm, 1920, 1080)
     assert abs((back.x or 0) - 960) <= 2
     assert abs((back.y or 0) - 540) <= 2
 
@@ -711,7 +711,7 @@ def test_review_fixes_protocol_strictness_and_drag_path():
     assert exc.value.code == INVALID_ACTION
 
     # drag.path is preserved and denormalized to pixel space.
-    act = action_norm1000_to_pixel(
+    act = action_v3_to_pixel(
         {"type": "drag", "x": 0, "y": 0, "to_x": 1000, "to_y": 1000, "path": [[0, 0], [500, 500], [1000, 1000]]},
         1280,
         800,
@@ -720,15 +720,15 @@ def test_review_fixes_protocol_strictness_and_drag_path():
     assert act.path[0] == [0, 0]
     assert act.path[-1] == [1279, 799]
 
-    # DeepSeek coercion must NOT clamp out-of-range coordinates or accept bools / zero scroll.
-    from openskydive.gateway.deepseek_realtime import _coerce_norm1000_dict
+    from openskydive.gateway.deepseek_realtime import _extract_norm_plans
 
-    with pytest.raises(ProtocolError):
-        _coerce_norm1000_dict({"type": "click", "x": 1500, "y": 500})
-    with pytest.raises(ProtocolError):
-        _coerce_norm1000_dict({"type": "click", "x": True, "y": 500})
-    with pytest.raises(ProtocolError):
-        _coerce_norm1000_dict({"type": "scroll", "amount": 0})
+    for bad in (
+        {"type": "click", "x": 1500, "y": 500},
+        {"type": "click", "x": True, "y": 500},
+        {"type": "scroll", "amount": 0},
+    ):
+        with pytest.raises(ProtocolError):
+            _extract_norm_plans(json.dumps({"action": bad}), (1280, 720))
 
 
 def test_review_fixes_no_mock_fallback_and_post_action_no_fallback():

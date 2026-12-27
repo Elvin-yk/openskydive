@@ -29,7 +29,7 @@ from ..config import Settings, load_settings
 from ..control_hints import observation_metadata
 from ..protocol.actions_v3 import CANONICAL_ACTION_SET, canonical_action_subset
 from ..protocol import (
-    ACTIONS_V3_SCHEMA_VERSION,
+    ACTIONS_SCHEMA_VERSION,
     AUDIO_CHANNELS,
     AUDIO_CODEC_PCM16,
     AUDIO_SAMPLE_RATE,
@@ -68,7 +68,8 @@ from .adapters import (
     TurnRequest,
     build_default_registry,
 )
-from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION
+from ..protocol.client_v2 import validate_client_capabilities, validate_model_profile
+from ..protocol.gateway_v1 import CONTINUOUS_EXTENSION, require_action_capabilities
 from ..providers.transcription import AudioUploadError, read_audio_upload
 from .continuous import ContinuousInput
 from .streaming_asr import MAX_AUDIO_FILE_BYTES
@@ -670,14 +671,7 @@ class GatewayServer:
         version = data.get("v", GATEWAY_PROTOCOL_VERSION)
         if isinstance(version, bool) or version != GATEWAY_PROTOCOL_VERSION:
             raise ProtocolError(BAD_MESSAGE, f"Unsupported gateway protocol version {version!r}")
-        caps = data.get("capabilities")
-        if isinstance(caps, dict):
-            cspace = caps.get("coordinate_space")
-            if cspace is not None and cspace != COORDINATE_SPACE:
-                raise ProtocolError(
-                    UNSUPPORTED_CAPABILITY,
-                    f"Unsupported coordinate_space {cspace!r} (expected '{COORDINATE_SPACE}')",
-                )
+        require_action_capabilities(data.get("capabilities"))
 
         await self._prune_expired_sessions()
         resume = data.get("resume")
@@ -717,6 +711,7 @@ class GatewayServer:
         client_actions: set[str] | None = None,
     ) -> dict[str, Any]:
         caps = adapter.capabilities()
+        require_action_capabilities({"action_schema": caps.action_schema, "coordinate_space": caps.coordinate_space})
         actions = canonical_action_subset(getattr(caps, "actions", None))
         if client_actions is not None:
             actions = tuple(name for name in actions if name in client_actions)
@@ -735,7 +730,7 @@ class GatewayServer:
             "max_fps": caps.max_fps,
             "max_frame_width": caps.max_frame_width,
             "coordinate_space": caps.coordinate_space,
-            "action_schema": ACTIONS_V3_SCHEMA_VERSION,
+            "action_schema": ACTIONS_SCHEMA_VERSION,
             "actions": list(actions),
             "max_actions": int(getattr(caps, "max_actions", 3)),
             "confidence": bool(getattr(caps, "confidence", False)),
@@ -792,6 +787,21 @@ class GatewayServer:
         profile = str(data.get("profile") or "auto")
         requirements = data.get("requirements") if isinstance(data.get("requirements"), dict) else {}
         metadata = observation_metadata(data.get("metadata"))
+        # Even adapters with a fixed output format must reject incompatible
+        # declarations before opening a session or accepting media.
+        try:
+            if "action_schema" in requirements or "coordinate_space" in requirements:
+                require_action_capabilities({
+                    "action_schema": requirements.get("action_schema", ACTIONS_SCHEMA_VERSION),
+                    "coordinate_space": requirements.get("coordinate_space", COORDINATE_SPACE),
+                })
+            if "model_profile" in metadata:
+                validate_model_profile(metadata["model_profile"])
+            if "client_capabilities" in metadata:
+                validate_client_capabilities(metadata["client_capabilities"])
+        except ProtocolError as exc:
+            exc.request_id = request_id
+            raise
         if client_platform and "client_platform" not in metadata:
             metadata["client_platform"] = client_platform
         live = profile == "continuous"
@@ -876,7 +886,7 @@ class GatewayServer:
             "request_id": request_id,
             "mode": mode,
             "coordinate_space": COORDINATE_SPACE,
-            "action_schema": ACTIONS_V3_SCHEMA_VERSION,
+            "action_schema": ACTIONS_SCHEMA_VERSION,
             "capabilities": negotiated_caps,
             "route": primary.route,
         }
@@ -1378,7 +1388,7 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
                 "version": __version__,
                 "protocol": GATEWAY_SUBPROTOCOL,
                 "modes": gateway.registry.supported_modes() if gateway.registry.adapters else [],
-                "action_schema": ACTIONS_V3_SCHEMA_VERSION,
+                "action_schema": ACTIONS_SCHEMA_VERSION,
                 "actions": gateway.registry.supported_actions(),
                 "active_sessions": gateway.active_sessions,
                 "active_audio_requests": active_audio_requests,

@@ -76,7 +76,7 @@ In B, enabling the HUD microphone also starts sending screen updates to the poli
 
 Review the data destinations and execution policy before saving. Choose keyboard-only input to keep the microphone off. The [configuration matrix](docs/ROUTES.md) explains speech recognition, inference, action formats, and permissions.
 
-Direct API and gateway routes share one desktop controller (`actions.v3` / `openskydive.model_output.v2`, a superset of `actions.v2`) for read-only annotations, corrections, confirmation, UIPI/focus checks, and user takeover. A `done` event reports termination. General outcome verification, automatic planning, and cross-platform control readback are on the [roadmap](docs/ROADMAP.md).
+Direct API and gateway routes share one desktop controller (`actions.v3` / `openskydive.model_output.v2`, with no action schema downgrade) for read-only annotations, corrections, confirmation, UIPI/focus checks, and user takeover. A `done` event reports termination. General outcome verification, automatic planning, and cross-platform control readback are on the [roadmap](docs/ROADMAP.md).
 
 ## Models and training
 

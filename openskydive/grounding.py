@@ -30,7 +30,7 @@ import aiohttp
 from PIL import Image
 
 from .actions import Action
-from .protocol.actions_v2 import NORM_MAX, norm1000_to_pixel
+from .protocol.actions_v3 import NORM_MAX, norm1000_to_pixel
 from .ui_elements import GENERIC_LABELS as _GENERIC_LABELS, taskbar_target
 
 logger = logging.getLogger("openskydive.grounding")

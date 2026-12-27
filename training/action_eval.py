@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from openskydive.actions import Action, ActionError, ParsedPlan, parse_plans, rescale_action_to_screen
-from openskydive.compact import parse_compact_commands
+from openskydive.compact_v2 import parse_compact_commands_v2
 from training.check_dataset import geometry_error
 
 ACTION_KEYS = {
@@ -39,7 +39,7 @@ def norm(action: dict[str, Any]) -> dict[str, Any]:
 def parse_predictions(raw: str, frame: tuple[int, int], *, compact: bool) -> list[ParsedPlan]:
     """Validate the original model coordinates before scaling or runtime clipping."""
     if compact:
-        plans = [ParsedPlan(action=a) for a in parse_compact_commands(raw, None, None)]
+        plans = [ParsedPlan(action=a) for a in parse_compact_commands_v2(raw, None, None)]
     else:
         plans = parse_plans(raw)
     if not plans:

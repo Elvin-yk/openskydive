@@ -8,7 +8,7 @@ Requires a vision endpoint behind the ``openskydive.gateway.v1`` interface.
 * Sends current and optional previous desktop frames via OpenAI-compatible
   ``image_url`` blocks on every attempt. An HTTP 400/422 can trigger one
   retry with different response options at the same endpoint.
-* Strictly enforces ``openskydive.actions.v2`` ``norm1000`` bounds (rejecting
+* Strictly enforces ``openskydive.actions.v3`` ``norm1000`` bounds (rejecting
   out-of-range, non-finite, or boolean coordinates rather than silently clamping).
 """
 
@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import codecs
 import json
-import math
 import time
 from collections import deque
 from typing import Any, AsyncIterator
@@ -25,7 +24,6 @@ from typing import Any, AsyncIterator
 import aiohttp
 from PIL import Image
 
-from ..actions import TYPE_ALIASES, _extract_json_object
 from ..control_hints import control_context
 from ..json_stream import JsonObjectStream
 from ..protocol import (
@@ -37,10 +35,10 @@ from ..protocol import (
     UNSUPPORTED_CAPABILITY,
     FramePacket,
     ProtocolError,
-    canonicalize_key_chord,
-    pixel_to_norm1000,
-    validate_v3_action,
 )
+from ..protocol.client_v2 import build_profile, parse_response_v2
+from ..providers.action_schema import V3_GUIDE
+from ..providers.base import DIRECT_FRAME_MAX_WIDTH, history_feedback
 from .adapters import (
     AdapterCapabilities,
     AdapterEvent,
@@ -51,26 +49,26 @@ from .adapters import (
 )
 
 
-DEEPSEEK_NORM1000_SYSTEM_PROMPT = """\
+DEEPSEEK_PIXEL_SYSTEM_PROMPT = """\
 You are OpenSkydive, a real-time computer-use assistant connected to a live desktop stream.
 You MUST reply with a single valid json object and nothing else.
 Use a short "thought" string, a "message" string and one "action" object.
 For a deterministic two-step batch, replace "action" with an "actions" array of two objects.
 Choose each target from the current observation and the user's instruction.
 
-All coordinates MUST use norm1000 integers in [0, 1000] (0,0 = top-left, 1000,1000 = bottom-right, 500,500 = screen center).
-Allowed canonical action types (openskydive.actions.v2):
+Use integer screenshot pixels for every position, point and path. Origin is top left.
+Allowed canonical action types (openskydive.actions.v3):
 - {"type":"open_app","text":"<AppName or URL>"}
-- {"type":"click","x":0..1000,"y":0..1000,"label":"<target description>"}
-- {"type":"double_click","x":0..1000,"y":0..1000,"label":"<target>"}
-- {"type":"right_click","x":0..1000,"y":0..1000,"label":"<target>"}
-- {"type":"move","x":0..1000,"y":0..1000}
-- {"type":"drag","x":0..1000,"y":0..1000,"to_x":0..1000,"to_y":0..1000,"label":"<target>"}
-- {"type":"scroll","amount":int(-50..50 non-zero),"axis":"vertical|horizontal","fingers":1..5,"x":0..1000,"y":0..1000}
+- {"type":"click","x":int,"y":int,"label":"<target description>"}
+- {"type":"double_click","x":int,"y":int,"label":"<target>"}
+- {"type":"right_click","x":int,"y":int,"label":"<target>"}
+- {"type":"move","x":int,"y":int}
+- {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int,"label":"<target>"}
+- {"type":"scroll","amount":int(-50..50 non-zero),"axis":"vertical|horizontal","fingers":1..5,"x":int,"y":int}
 - {"type":"type","text":"..."}
 - {"type":"key","keys":"ctrl+s"}   (lowercase canonical mods in order: ctrl, alt, shift, meta)
 - {"type":"wait","duration_ms":0..30000}
-- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":0..1000,"y":0..1000,"to_x":0..1000,"to_y":0..1000,"text":"...","ttl_ms":3000}
+- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"...","ttl_ms":3000}
 - {"type":"ask","text":"question for the user"}
 - {"type":"done","text":"short completion summary"}
 - {"type":"noop","text":"brief observation"}
@@ -80,7 +78,7 @@ Rules:
 - Keep "message" crisp and conversational (1 short sentence).
 - Always include a clear "label" on click/drag so the client safety layer can inspect sensitive actions.
 - If the user interrupts with new instructions, immediately adapt to the latest instruction.
-- If the task is complete (or confirmed by desktop state/history), emit {"type":"done","text":"..."}."""
+- If the task is complete (or confirmed by desktop state/history), emit {"type":"done","text":"..."}.""" + "\n" + V3_GUIDE
 
 
 def _thumbnail_bytes(packet: FramePacket) -> bytes:
@@ -214,90 +212,15 @@ async def _iter_json_events(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple
         yield _parse_candidate(joined), joined
 
 
-def _strict_int_no_clamp(val: Any, field_name: str) -> int:
-    """Parse an integer or finite numeric string without clamping or accepting booleans."""
-    if isinstance(val, bool):
-        raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' cannot be boolean")
-    if isinstance(val, int):
-        return val
-    if isinstance(val, float):
-        if not math.isfinite(val):
-            raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be finite")
-        return int(round(val))
-    if isinstance(val, str):
-        s = val.strip()
-        try:
-            f = float(s)
-        except ValueError as exc:
-            raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be numeric, got {val!r}") from exc
-        if not math.isfinite(f):
-            raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be finite")
-        return int(round(f))
-    raise ProtocolError(INVALID_ACTION, f"Field '{field_name}' must be an integer, got {type(val).__name__}")
-
-
-def _coerce_norm1000_dict(raw: dict[str, Any]) -> dict[str, Any]:
-    """Normalize aliases and leave all coordinates to the strict wire validator."""
-    cleaned = {str(k).strip().lower(): v for k, v in raw.items()}
-    raw_type = str(cleaned.get("type") or cleaned.get("action_type") or "").strip().lower().replace(" ", "_")
-    raw_type = TYPE_ALIASES.get(raw_type, raw_type)
-    cleaned["type"] = raw_type
-
-    # Tolerate coordinate pair fields like coordinate/point/pos: [x, y].
-    for pair_key in ("coordinate", "coordinates", "point", "pos"):
-        pair = cleaned.get(pair_key)
-        if isinstance(pair, (list, tuple)) and len(pair) == 2:
-            cleaned.setdefault("x", pair[0])
-            cleaned.setdefault("y", pair[1])
-
-    if raw_type in {"key", "key_down", "key_up"} and cleaned.get("keys"):
-        keys = cleaned["keys"]
-        if isinstance(keys, (list, tuple)):
-            keys = "+".join(str(k) for k in keys)
-        cleaned["keys"] = canonicalize_key_chord(str(keys))
-
-    if raw_type == "scroll" and cleaned.get("amount") is not None:
-        cleaned["amount"] = _strict_int_no_clamp(cleaned["amount"], "amount")
-        if cleaned.get("axis") is not None:
-            cleaned["axis"] = str(cleaned["axis"]).strip().lower()
-        if cleaned.get("fingers") is not None:
-            cleaned["fingers"] = _strict_int_no_clamp(cleaned["fingers"], "fingers")
-
-    if raw_type == "wait" and cleaned.get("duration_ms") is not None:
-        cleaned["duration_ms"] = _strict_int_no_clamp(cleaned["duration_ms"], "duration_ms")
-
-    if raw_type == "annotate" and cleaned.get("ttl_ms") is not None:
-        cleaned["ttl_ms"] = _strict_int_no_clamp(cleaned["ttl_ms"], "ttl_ms")
-
-    return validate_v3_action(cleaned)
-
-
-def _extract_norm_plans(obj_text: str) -> list[tuple[str, str, dict[str, Any]]]:
-    """Parse one model JSON object into a list of (thought, message, norm1000_action)."""
-    data = _extract_json_object(obj_text)
-    thought = str(data.get("thought") or "").strip()
-    message = str(data.get("message") or "").strip()
-    out: list[tuple[str, str, dict[str, Any]]] = []
-
-    raw_actions = data.get("actions")
-    if isinstance(raw_actions, list) and raw_actions:
-        for idx, item in enumerate(raw_actions):
-            if not isinstance(item, dict):
-                continue
-            norm = _coerce_norm1000_dict(item)
-            out.append((thought if idx == 0 else "", message if idx == 0 else "", norm))
-        return out
-
-    raw_action = data.get("action")
-    if isinstance(raw_action, dict):
-        norm = _coerce_norm1000_dict(raw_action)
-        out.append((thought, message, norm))
-        return out
-
-    if "type" in data:
-        norm = _coerce_norm1000_dict(data)
-        out.append((thought, message, norm))
-    return out
+def _extract_norm_plans(obj_text: str, frame_size: tuple[int, int]) -> list[tuple[str, str, dict[str, Any]]]:
+    """Validate the entire screenshot-pixel response before emitting v3 actions."""
+    frame = {"width": frame_size[0], "height": frame_size[1]}
+    profile = build_profile(format="json", coord_space="pixel", frame=frame, confidence=True)
+    result = parse_response_v2(obj_text, profile)
+    return [
+        (result.thought if i == 0 else "", result.message if i == 0 else "", action)
+        for i, action in enumerate(result.actions)
+    ]
 
 
 class _DeepSeekRealtimeSession(AdapterSession):
@@ -370,7 +293,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
         lines = [
             f"Task: {self.cfg.task}",
             f"Step: {req.step} | Mode: {self.cfg.mode} ({mode} desktop)",
-            f"Screen: {frame.screen_width}x{frame.screen_height} (encoded {frame.width}x{frame.height})",
+            f"Screenshot: {frame.width}x{frame.height} pixels. X in 0..{frame.width - 1}, Y in 0..{frame.height - 1}.",
             (
                 f"Live stream telemetry: obs_seq={req.obs_seq}, total_frames={self._frames_received}, "
                 f"stream_fps={self._measured_fps()}, frame_pixel_delta={self._last_delta_pct}%"
@@ -380,21 +303,21 @@ class _DeepSeekRealtimeSession(AdapterSession):
             lines.append(f"Active window: {meta['active_window']}")
         if meta.get("active_app"):
             lines.append(f"Active app: {meta['active_app']}")
-        if observation := control_context(req.metadata):
+        if observation := control_context(req.metadata, pixels=(frame.width, frame.height)):
             lines.append(observation)
 
         targets = meta.get("targets")
         if isinstance(targets, dict) and targets:
-            norm_targets: dict[str, list[int]] = {}
+            pixel_targets: dict[str, list[int]] = {}
             for name, rect in targets.items():
                 if isinstance(rect, (list, tuple)) and len(rect) == 4:
-                    norm_targets[str(name)] = [
-                        pixel_to_norm1000((rect[0] + rect[2]) / 2, frame.screen_width),
-                        pixel_to_norm1000((rect[1] + rect[3]) / 2, frame.screen_height),
+                    pixel_targets[str(name)] = [
+                        round((rect[0] + rect[2]) / 2 * (frame.width - 1) / max(1, frame.screen_width - 1)),
+                        round((rect[1] + rect[3]) / 2 * (frame.height - 1) / max(1, frame.screen_height - 1)),
                     ]
-            if norm_targets:
-                lines.append("Interactive desktop targets (name -> [norm_x, norm_y]):")
-                lines.append(json.dumps(norm_targets, ensure_ascii=False))
+            if pixel_targets:
+                lines.append("Interactive desktop targets (name -> [pixel_x, pixel_y]):")
+                lines.append(json.dumps(pixel_targets, ensure_ascii=False))
 
         vstate = meta.get("virtual_state")
         if isinstance(vstate, dict) and vstate:
@@ -406,8 +329,11 @@ class _DeepSeekRealtimeSession(AdapterSession):
             for item in req.history[-12:]:
                 st = item.get("step", "?")
                 ok = "ok" if item.get("ok") else "FAILED/DENIED"
-                desc = item.get("describe") or item.get("action", {}).get("type", "?")
-                lines.append(f"- #{st} {desc} -> {ok}: {item.get('detail', '')}")
+                desc, detail = history_feedback(
+                    item, normalized=False, screen_size=(frame.screen_width, frame.screen_height),
+                    frame_size=(frame.width, frame.height),
+                )
+                lines.append(f"- #{st} {desc} -> {ok}: {detail}")
 
         if req.user_messages:
             lines.append("URGENT live user interruption / guidance (highest priority):")
@@ -419,7 +345,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
             for mem in req.memories[-10:]:
                 lines.append(f"- {mem}")
 
-        lines.append("Return the next norm1000 JSON action object now.")
+        lines.append("Return the next screenshot-pixel JSON action object now.")
         return "\n".join(lines)
 
     def _build_vision_content(self, req: TurnRequest, user_text: str) -> list[dict[str, Any]]:
@@ -454,7 +380,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
             )
             return
 
-        system_prompt = DEEPSEEK_NORM1000_SYSTEM_PROMPT
+        system_prompt = DEEPSEEK_PIXEL_SYSTEM_PROMPT
         if self.cfg.instructions.strip():
             system_prompt += f"\n\nCustom instructions:\n{self.cfg.instructions.strip()}"
 
@@ -502,7 +428,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
                 if terminated:
                     break
                 try:
-                    plans = _extract_norm_plans(obj_text)
+                    plans = _extract_norm_plans(obj_text, (req.frame.width, req.frame.height))
                 except Exception:  # noqa: BLE001
                     continue
                 for thought, message, norm_action in plans:
@@ -619,7 +545,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
             yield AdapterEvent("usage", usage_payload)
 
         if action_count == 0:
-            detail = "DeepSeek did not return a valid norm1000 JSON action."
+            detail = "DeepSeek did not return a valid screenshot-pixel JSON action."
             yield AdapterEvent("error", {"code": MODEL_UNAVAILABLE, "message": detail, "retryable": False})
             return
 
@@ -666,7 +592,7 @@ class DeepSeekRealtimeSimAdapter(InferenceAdapter):
             audio=False,
             coordinate_space=COORDINATE_SPACE,
             max_fps=max_fps,
-            max_frame_width=1280,
+            max_frame_width=DIRECT_FRAME_MAX_WIDTH,
             modes=("step", "realtime"),
         )
 

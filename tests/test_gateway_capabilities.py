@@ -10,7 +10,7 @@ import pytest
 from aiohttp.test_utils import TestServer
 
 from openskydive.actions import Action
-from openskydive.client.gateway_client import GatewayClient
+from openskydive.client.gateway_client import GatewayClient, GatewayConnectionError
 from openskydive.gateway import create_gateway_app
 from openskydive.gateway.adapters import (
     AdapterCapabilities,
@@ -21,7 +21,7 @@ from openskydive.gateway.adapters import (
     StepProviderAdapter,
     model_action_to_wire,
 )
-from openskydive.gateway.deepseek_realtime import _coerce_norm1000_dict
+from openskydive.gateway.deepseek_realtime import _extract_norm_plans
 from openskydive.gateway.holo_visual import HoloVllmAdapter
 from openskydive.gateway.qwen_stream import QwenStreamAdapter
 from openskydive.gateway.sglang_realtime import SGLangRealtimeAdapter
@@ -29,7 +29,6 @@ from openskydive.gateway.tlive_omni import TLiveOmniAdapter
 from openskydive.protocol import GATEWAY_SUBPROTOCOL, ProtocolError
 from openskydive.protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from openskydive.protocol.gateway_v1 import build_hello, build_welcome
-from openskydive.protocol.actions_v2 import CANONICAL_ACTION_TYPES as V1_ACTION_TYPES
 from openskydive.providers.mock import MockProvider
 
 
@@ -55,8 +54,8 @@ def test_adapter_capabilities_advertise_only_implemented_action_types():
     assert "ink" not in qwen_actions and "scroll" not in qwen_actions
 
     sglang = SGLangRealtimeAdapter(format="compact")
-    assert sglang.capabilities().actions == V1_ACTION_TYPES
-    assert "ink" not in sglang.capabilities().actions
+    assert sglang.capabilities().actions == CANONICAL_ACTION_TYPES
+    assert "ink" in sglang.capabilities().actions
 
     tlive = TLiveOmniAdapter(model_id="dummy-local-model", checkpoint_dir=None, load_in_4bit=False)
     assert tlive.capabilities().actions == CANONICAL_ACTION_TYPES
@@ -82,13 +81,16 @@ def test_model_action_to_wire_canonicalizes_key_down_up_aliases():
     assert model_action_to_wire(Action(type="key_up"), 1280, 800, normalized=True) == {"type": "key_up"}
 
 
-def test_deepseek_coercion_canonicalizes_key_down_up_aliases():
-    assert _coerce_norm1000_dict({"type": "key_down", "keys": "win"}) == {
-        "type": "key_down", "keys": "meta",
-    }
-    assert _coerce_norm1000_dict({"type": "key_up", "keys": "return"}) == {
-        "type": "key_up", "keys": "enter",
-    }
+def test_deepseek_uses_v3_for_full_batches_and_rejects_old_envelopes():
+    raw = {"actions": [{"type": "key_down", "keys": "win"}, {"type": "key_up", "keys": "return"}]}
+    assert _extract_norm_plans(json.dumps(raw), (1280, 720)) == [
+        ("", "", {"type": "key_down", "keys": "meta"}),
+        ("", "", {"type": "key_up", "keys": "enter"}),
+    ]
+    with pytest.raises(ProtocolError):
+        _extract_norm_plans(json.dumps({**raw, "schema": "openskydive.model_output.v1"}), (1280, 720))
+    with pytest.raises(ProtocolError):
+        _extract_norm_plans(json.dumps({"actions": [raw["actions"][0], None]}), (1280, 720))
 
 
 class _LimitedAdapter(StepProviderAdapter):
@@ -96,6 +98,80 @@ class _LimitedAdapter(StepProviderAdapter):
         caps = super().capabilities()
         caps.actions = ("click", "done")
         return caps
+
+
+@pytest.mark.parametrize("field, value", [
+    ("action_schema", "openskydive.actions.v2"),
+    ("action_schema", None),
+    ("coordinate_space", "pixel"),
+    ("coordinate_space", None),
+])
+def test_gateway_rejects_incompatible_hello_before_session(field, value):
+    async def scenario():
+        registry = AdapterRegistry()
+        registry.register(_LimitedAdapter(route="limited", provider_factory=MockProvider))
+        async with TestServer(create_gateway_app(registry=registry)) as server:
+            async with aiohttp.ClientSession() as http:
+                async with http.ws_connect(server.make_url("/gateway/v1/ws"), protocols=(GATEWAY_SUBPROTOCOL,)) as ws:
+                    hello = build_hello()
+                    if value is None:
+                        del hello["capabilities"][field]
+                    else:
+                        hello["capabilities"][field] = value
+                    await ws.send_json(hello)
+                    message = await ws.receive_json(timeout=5)
+                    assert message["type"] == "error"
+                    assert message["error"]["code"] == "unsupported_capability"
+
+    asyncio.run(scenario())
+
+
+def test_client_rejects_downgraded_welcome(monkeypatch):
+    from openskydive.gateway import server as gateway_server
+
+    def old_welcome(connection_id, **kwargs):
+        result = build_welcome(connection_id, **kwargs)
+        result["capabilities"]["action_schema"] = "openskydive.actions.v2"
+        return result
+
+    monkeypatch.setattr(gateway_server, "build_welcome", old_welcome)
+
+    async def scenario():
+        registry = AdapterRegistry()
+        registry.register(_LimitedAdapter(route="limited", provider_factory=MockProvider))
+        async with TestServer(create_gateway_app(registry=registry)) as server:
+            client = GatewayClient(str(server.make_url("/gateway/v1/ws")).replace("http://", "ws://"))
+            try:
+                with pytest.raises(GatewayConnectionError) as failure:
+                    await client.connect()
+                assert failure.value.code == "unsupported_capability"
+                assert not client.session_id
+            finally:
+                await client.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("field, protocol", [
+    ("model_profile", "openskydive.model_output.v1"),
+    ("client_capabilities", "openskydive.client_compat.v1"),
+])
+def test_gateway_rejects_old_profiles_on_fixed_routes(field, protocol):
+    async def scenario():
+        registry = AdapterRegistry()
+        registry.register(_LimitedAdapter(route="limited", provider_factory=MockProvider))
+        async with TestServer(create_gateway_app(registry=registry)) as server:
+            client = GatewayClient(str(server.make_url("/gateway/v1/ws")).replace("http://", "ws://"))
+            try:
+                await client.connect()
+                with pytest.raises(ProtocolError) as failure:
+                    await client.create_session(task="Draw", metadata={field: {"protocol": protocol}})
+                assert failure.value.code == "unsupported_profile"
+                assert not client.session_id
+            finally:
+                await client.close()
+
+    asyncio.run(scenario())
 
 
 def test_gateway_negotiation_intersects_adapter_and_client_actions():

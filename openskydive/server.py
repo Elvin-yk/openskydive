@@ -504,8 +504,8 @@ def create_app(
                 patch[key] = ""
         candidate = replace(settings)
         candidate.update(patch)
-        if candidate.openai_json_format not in {"pixel", "norm1000", "normalized", "compact"}:
-            raise ValueError("Choose pixel JSON, normalized JSON, compact fast-action, or norm1000 JSON Schema.")
+        if candidate.openai_json_format not in {"pixel", "json_schema", "json_object", "compact"}:
+            raise ValueError("Choose plain JSON, JSON Object, Compact, or JSON Schema.")
         if "gateway_frame_width" in patch:
             width = patch["gateway_frame_width"]
             if type(width) is not int or width not in {0, 1280, 1920}:

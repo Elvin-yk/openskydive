@@ -148,18 +148,19 @@ const LOCAL_OPENAI_DEFAULT = "http://127.0.0.1:8000/v1";
 
 export function ApiAdvancedFields({ draft: d, update }: Editor) {
   if (!["openai", "deepseek"].includes(d.provider)) return null;
-  const standard = ["compact", "tools", "normalized"].includes(d.output);
+  const standard = ["compact", "tools", "json_object", "json_schema", "pixel"].includes(d.output);
   return (
     <label className="field">
       {t("Action output")}
       <select value={d.output} onChange={e => update({ output: e.target.value })}>
-        <option value="compact">{t("Compact fast-action · Screenshot pixels")}</option>
-        <option value="tools">{t("Prefer tool calls · Normalized 0–1000")}</option>
-        <option value="normalized">{t("JSON · Normalized 0–1000")}</option>
+        <option value="compact">{t("Compact fast-action")}</option>
+        <option value="tools">{t("Prefer tool calls")}</option>
+        <option value="json_object">{t("JSON Object")}</option>
+        <option value="json_schema">{t("JSON Schema")}</option>
+        <option value="pixel">{t("Plain JSON")}</option>
         {!standard && <option value={d.output}>{d.output}</option>}
       </select>
-      {d.output === "compact" && <small>{t("One compact command per turn at 1920×1080 pixels. Lowest latency and best accuracy for DeepSeek Flash.")}</small>}
-      {d.output === "normalized" && <small>{t("One action per turn. Needs a vision model that supports JSON Object. Works with DeepSeek Flash.")}</small>}
+      <small>{t("All formats use actions.v3 and screenshot pixels, up to 1920 pixels wide. The image keeps its aspect ratio.")}</small>
     </label>
   );
 }

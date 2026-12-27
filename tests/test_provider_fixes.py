@@ -234,7 +234,7 @@ def test_gemini_json_array_response_and_error_shape_and_url_quoting():
             [
                 {"candidates": [{"content": {"parts": [{"text": '{"action": {"type": "click", '}]}}]},
                 {
-                    "candidates": [{"content": {"parts": [{"text": '"x": 500, "y": 250}}'}]}}],
+                    "candidates": [{"content": {"parts": [{"text": '"x": 32, "y": 12}}'}]}}],
                     "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 2, "totalTokenCount": 5},
                 },
             ]

@@ -15,69 +15,11 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .json_stream import JsonObjectStream
-
-ACTION_TYPES = {
-    "open_app",
-    "click",
-    "double_click",
-    "right_click",
-    "middle_click",
-    "move",
-    "drag",
-    "mouse_down",
-    "mouse_up",
-    "release",
-    "scroll",
-    "type",
-    "key",
-    "key_down",
-    "key_up",
-    "wait",
-    "annotate",
-    "ink",
-    "ink_move",
-    "ink_down",
-    "ink_up",
-    "stroke",
-    "hold",
-    "append",
-    "fill",
-    "canvas",
-    "canvas_list",
-    "clear",
-    "inspect",
-    "review",
-    "confirm",
-    "confirm_cancel",
-    "stop",
-    "hangup",
-    "task_activate",
-    "task_dismiss",
-    "task_finish",
-    "ask",
-    "done",
-    "noop",
-}
-
-POINTER_ACTIONS = {"click", "double_click", "right_click", "middle_click", "move", "drag"}
-ANNOTATION_SHAPES = {
-    "circle",
-    "arrow",
-    "rect",
-    "highlight",
-    "text",
-    "line",
-    "arc",
-    "polyline",
-    "label",
-    "platter",
-}
-INK_TOOLS = {"pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "eraser", "selection", "bg", "text1"}
-LOW_LEVEL_INK_TOOLS = {"pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "eraser", "selection", "bg"}
-INK_SELECTION_OPS = {"select", "copy", "cut", "paste"}
-INK_BG_OPS = {"on", "off", "move", "down", "up", "lift"}
-CANVAS_OPS = {"create", "select", "clear", "close"}
-MOUSE_BUTTONS = {"left", "right", "middle"}
+from .protocol.actions_v3 import (
+    ACTION_FIELDS, ACTIONS_SCHEMA_VERSION, ANNOTATION_SHAPES, CANONICAL_ACTION_SET as ACTION_TYPES,
+    CANVAS_OPS, INK_BG_OPS, INK_SELECTION_OPS, INK_TOOLS, LOW_LEVEL_INK_TOOLS,
+    MAX_POINTS, MOUSE_BUTTONS, PEN_TOOLS,
+)
 
 TYPE_ALIASES = {
     "open": "open_app",
@@ -284,40 +226,31 @@ def rescale_action_to_screen(action: Action, from_size: tuple[int, int], to_size
     sx = float(tw) / float(fw)
     sy = float(th) / float(fh)
 
-    def _scale(value: int | None, extent: int, factor: float) -> int | None:
+    def scale(value: int | None, source: int, target: int) -> int | None:
         if value is None:
             return None
-        return max(0, min(extent - 1, round(value * factor)))
+        # Keep the original pixel scale inside the frame and pin both edges.
+        if source > 1 and value == source - 1:
+            return target - 1
+        return max(0, min(target - 1, round(value * target / source)))
 
-    scaled = replace(
+    def scale_points(points):
+        if points is None:
+            return None
+        return [[scale(x, fw, tw), scale(y, fh, th)] for x, y in points]
+
+    return replace(
         action,
-        x=_scale(action.x, tw, sx),
-        y=_scale(action.y, th, sy),
-        to_x=_scale(action.to_x, tw, sx),
-        to_y=_scale(action.to_y, th, sy),
-        dx=int(round(action.dx * sx)) if action.dx is not None else None,
-        dy=int(round(action.dy * sy)) if action.dy is not None else None,
+        x=scale(action.x, fw, tw),
+        y=scale(action.y, fh, th),
+        to_x=scale(action.to_x, fw, tw),
+        to_y=scale(action.to_y, fh, th),
+        dx=round(action.dx * sx) if action.type != "scroll" and action.dx is not None else action.dx,
+        dy=round(action.dy * sy) if action.type != "scroll" and action.dy is not None else action.dy,
         radius=round(action.radius * ((sx + sy) / 2.0), 2) if action.radius is not None else None,
+        path=scale_points(action.path),
+        points=scale_points(action.points),
     )
-    if action.path:
-        scaled.path = [
-            [
-                max(0, min(tw - 1, int(round(float(pt[0]) * sx)))),
-                max(0, min(th - 1, int(round(float(pt[1]) * sy)))),
-            ]
-            for pt in action.path
-            if isinstance(pt, (list, tuple)) and len(pt) >= 2
-        ]
-    if action.points:
-        scaled.points = [
-            [
-                max(0, min(tw - 1, int(round(float(pt[0]) * sx)))),
-                max(0, min(th - 1, int(round(float(pt[1]) * sy)))),
-            ]
-            for pt in action.points
-            if isinstance(pt, (list, tuple)) and len(pt) >= 2
-        ]
-    return scaled
 
 
 @dataclass
@@ -463,8 +396,11 @@ def normalize_action(
                 return str(v)
         return None
 
-    def coordinate(value: Any, name: str) -> int:
-        if strict_coordinates and type(value) is not int:
+    if raw_type == "ink" and data.keys() - ACTION_FIELDS["ink"]:
+        raise ActionError("unexpected fields for ink")
+
+    def coordinate(value: Any, name: str, *, point: bool = False) -> int:
+        if (strict_coordinates or point or raw_type.startswith("ink")) and type(value) is not int:
             raise ActionError(f"coordinate '{name}' must be an integer")
         return _coerce_int(value, name)
 
@@ -509,7 +445,10 @@ def normalize_action(
         for i, pt in enumerate(value):
             if not isinstance(pt, (list, tuple)) or len(pt) != 2:
                 raise ActionError(f"{field}[{i}] must be [x, y]")
-            out.append([coordinate(pt[0], f"{field}[{i}].x"), coordinate(pt[1], f"{field}[{i}].y")])
+            out.append([
+                coordinate(pt[0], f"{field}[{i}].x", point=True),
+                coordinate(pt[1], f"{field}[{i}].y", point=True),
+            ])
         return out
 
     def parse_button() -> str | None:
@@ -533,17 +472,8 @@ def normalize_action(
     action = Action(type=raw_type)
     action.label = opt_str("label", "target", "element", "description")
 
-    if raw_type in POINTER_ACTIONS or raw_type in {
-        "scroll", "annotate", "confirm", "review", "mouse_down", "ink",
-        "ink_move", "ink_down", "ink_up", "hold",
-    }:
-        if raw_type != "scroll" or ("x" in data and "y" in data):
-            x = opt_int("x")
-            y = opt_int("y")
-            if x is not None:
-                action.x = x
-            if y is not None:
-                action.y = y
+    if "x" in ACTION_FIELDS[raw_type]:
+        action.x, action.y = opt_int("x"), opt_int("y")
 
     if raw_type in {"click", "double_click", "right_click", "middle_click"}:
         if action.x is None or action.y is None:
@@ -720,22 +650,20 @@ def normalize_action(
         if tool not in INK_TOOLS:
             raise ActionError(f"unknown ink tool '{tool}'")
         action.tool = tool
-        action.op = opt_str("op", "operation")
+        action.op = opt_str("op")
         action.text = opt_str("text")
         action.color = opt_str("color")
-        action.fill = opt_str("fill")
-        action.stroke = opt_str("stroke")
         action.width = opt_num("width")
         action.size = opt_num("size")
         action.speed = opt_speed_int()
         action.drawing_id = opt_str("id", "drawing_id")
         action.canvas_id = opt_str("canvas_id")
         if data.get("points") is not None:
-            action.points = parse_points(data["points"], "ink.points", 1, 512)
-        if tool in {"pen", "pen2", "pen3", "pen4", "pen5", "pen6", "pen7", "eraser"} and not action.points:
+            action.points = parse_points(data["points"], "ink.points", 1, MAX_POINTS)
+        if (tool in PEN_TOOLS or tool == "eraser") and not action.points:
             raise ActionError(f"ink tool '{tool}' requires points")
         if tool == "selection" and action.op not in INK_SELECTION_OPS:
-            raise ActionError("ink selection requires op copy, cut, or paste")
+            raise ActionError("ink selection requires op select, copy, cut, or paste")
         if tool == "bg" and action.op not in INK_BG_OPS:
             raise ActionError("ink bg requires op on, off, move, down, or up")
         if tool == "text1":
@@ -828,6 +756,9 @@ def normalize_action(
         action.drawing_id = opt_str("id", "canvas_id")
         action.title = opt_str("title")
 
+    if raw_type == "inspect":
+        action.to_x, action.to_y = opt_int("to_x"), opt_int("to_y")
+
     if raw_type == "review":
         if (action.x is None) != (action.y is None):
             raise ActionError("review requires x and y together or neither")
@@ -854,29 +785,32 @@ def normalize_action(
     if raw_type == "noop":
         action.text = opt_str("text", "reason")
 
-    # Only legacy pixel responses can be clamped. Preserve normalized values for wire validation.
+    # Normalized actions are validated against the v3 grid by the adapter.
     if width and height and not strict_coordinates:
-        def clamp_x(v: int | None) -> int | None:
-            return None if v is None else max(0, min(width - 1, v))
-
-        def clamp_y(v: int | None) -> int | None:
-            return None if v is None else max(0, min(height - 1, v))
-
-        action.x = clamp_x(action.x)
-        action.y = clamp_y(action.y)
-        action.to_x = clamp_x(action.to_x)
-        action.to_y = clamp_y(action.to_y)
-        if action.path:
-            action.path = [[clamp_x(x), clamp_y(y)] for x, y in action.path]
-        if action.points:
-            action.points = [[clamp_x(x), clamp_y(y)] for x, y in action.points]
+        for x, y in ((action.x, action.y), (action.to_x, action.to_y)):
+            if (x is not None and not 0 <= x < width) or (y is not None and not 0 <= y < height):
+                raise ActionError("position outside the supplied image")
+        for points in (action.points, action.path):
+            if points and any(not (0 <= x < width and 0 <= y < height) for x, y in points):
+                raise ActionError("point outside the supplied image")
 
     return action
 
 
+def _model_reply(text: str) -> dict[str, Any]:
+    from .protocol.client_v2 import MODEL_OUTPUT_PROTOCOL
+
+    data = _extract_json_object(text)
+    if "action_schema" in data and data["action_schema"] != ACTIONS_SCHEMA_VERSION:
+        raise ActionError("unsupported action schema")
+    if "schema" in data and data["schema"] != MODEL_OUTPUT_PROTOCOL:
+        raise ActionError("unsupported model output schema")
+    return data
+
+
 def parse_plan(text: str, width: int | None = None, height: int | None = None) -> ParsedPlan:
     """Parse a full model reply into a :class:`ParsedPlan`."""
-    return _plan_from_data(_extract_json_object(text), width, height)
+    return _plan_from_data(_model_reply(text), width, height)
 
 
 def _confidence_value(value: Any) -> float:
@@ -925,7 +859,7 @@ def parse_plans(
     scalar in 0..100 for the whole inference/response) is validated and attached to
     the first returned plan; per-action ``confidences`` arrays are rejected.
     """
-    data = _extract_json_object(text)
+    data = _model_reply(text)
     if "confidences" in data and data["confidences"] is not None:
         raise ActionError("per-action 'confidences' is not supported; use one response-level 'confidence'")
     if data.get("actions") is not None:

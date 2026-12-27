@@ -114,6 +114,24 @@ def test_v3_samples_cover_all_40_actions():
     assert len(CANONICAL_ACTION_TYPES) == 40
 
 
+def test_direct_json_and_desktop_tools_share_the_canonical_vocabulary():
+    from openskydive.providers.base import PlanContext
+    from openskydive.providers.desktop_stream import decode_desktop
+    from openskydive.providers.openai_compat import _decode_json_schema, _desktop_tool, _pixel_action_schema
+
+    ctx = PlanContext("Test", 1, Image.new("RGB", (1001, 1001)), (1001, 1001), accept_norm1000=True)
+    options = _pixel_action_schema(ctx)["properties"]["action"]["anyOf"]
+    assert {t for opt in options for t in opt["properties"]["type"]["enum"]} == set(CANONICAL_ACTION_TYPES)
+    steps = _desktop_tool(vision_only=False)["function"]["parameters"]["properties"]["steps"]
+    assert set(steps["items"]["properties"]["type"]["enum"]) == set(CANONICAL_ACTION_TYPES)
+    for sample in _v3_samples():
+        expected = validate_v3_action(sample)
+        result = _decode_json_schema(json.dumps({"action": sample}), ctx)
+        assert json.loads(result)["action"] == expected
+        call = decode_desktop(json.dumps({"steps": [sample]}), vision_only=False, frame_size=ctx.pixel_frame)
+        assert call["steps"] == [expected]
+
+
 def test_virtual_runtime_executes_every_canonical_action():
     async def run():
         rt = VirtualRuntime()
@@ -157,7 +175,7 @@ def test_virtual_runtime_executes_every_canonical_action():
 
 
 def test_virtual_runtime_paint_flow_draws_line_circle_and_fill():
-    from openskydive.protocol.actions_v2 import pixel_to_norm1000
+    from openskydive.protocol.actions_v3 import pixel_to_norm1000
 
     def nx(v):
         return pixel_to_norm1000(v, 1280)

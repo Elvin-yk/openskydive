@@ -230,9 +230,9 @@ class Settings:
     takeover_guard: bool = True
     focus_guard: bool = True  # block typing/keys into OpenSkydive's own console window
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
-    openai_tool_calling: bool = True  # use native OpenAI function calling + norm1000 multi-turn context
+    openai_tool_calling: bool = True  # native OpenAI function calling with screenshot pixels
     codex_fast: bool = False  # Explicit opt-in to priority service.
-    openai_json_format: str = "pixel"  # pixel, normalized, compact, or norm1000 schema
+    openai_json_format: str = "pixel"  # pixel (plain JSON), json_object, json_schema or compact
     voice_lang: str = ""
     voice_input: str = "auto"  # Resolved independently from the policy by resolve_connection.
     stt_base_url: str = ""  # Dedicated file transcription or OpenSkydive streaming ASR URL.
@@ -580,6 +580,11 @@ def load_settings(path: Path | None = None) -> Settings:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
+            # Migrate stored encoding choices once. All direct formats now use image pixels.
+            if raw.get("openai_json_format") == "normalized":
+                raw["openai_json_format"] = "json_object"
+            elif raw.get("openai_json_format") == "norm1000":
+                raw["openai_json_format"] = "json_schema"
             share = raw.pop("share_controls", False)
             settings.update(raw)
             if share is True and raw.get("control_consent") == settings._control_destination:

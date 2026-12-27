@@ -49,7 +49,7 @@ from .protocol import (
     now_ms,
 )
 from .providers.base import (
-    USAGE_DRAIN_TIMEOUT_S, NormalizedEnvelopeError, PlanContext, Provider, ProviderError, ReadOnlyViolation, Usage,
+    USAGE_DRAIN_TIMEOUT_S, ActionEnvelopeError, PlanContext, Provider, ProviderError, ReadOnlyViolation, Usage,
     open_provider_stream,
 )
 from .providers.codex_server import CodexAppServer
@@ -1695,7 +1695,7 @@ class AgentEngine:
         provider = self._provider
         try:
             outcome = await self._consume_model_turn(session, ctx, provider)
-        except (NormalizedEnvelopeError, ReadOnlyViolation) as exc:
+        except (ActionEnvelopeError, ReadOnlyViolation) as exc:
             ctx.metadata["rejection"] = exc.reason
             await self._emit("model_format", {"reason": exc.reason, "step": ctx.step})
             outcome = exc.outcome
@@ -1909,7 +1909,7 @@ class AgentEngine:
                 err = ev.get("error") or {}
                 if err.get("code") == INVALID_ACTION and session.step == first_step:
                     detail = err.get("message", "")
-                    rejected = NormalizedEnvelopeError.from_message(detail) or ReadOnlyViolation.from_message(detail)
+                    rejected = ActionEnvelopeError.from_message(detail) or ReadOnlyViolation.from_message(detail)
                     if rejected:
                         await self._emit("model_format", {"reason": rejected.reason, "step": first_step + 1})
                         return rejected.outcome
@@ -1954,7 +1954,7 @@ class AgentEngine:
                     await self._emit("error", {"message": "Gateway action has no matching turn or action ID."})
                     return "error"
                 if action_id and action_id in executed_action_ids:
-                    # Idempotency on reconnect/replay (openskydive.actions.v2 §2.3).
+                    # Idempotency on reconnect/replay (openskydive.actions.v3 §2.3).
                     continue
                 if (self.settings.vision_only or isinstance(self._gateway_turns, ContinuousTurns)) and session.step > first_step:
                     # A second proposal must use an observation after the input.
@@ -2860,6 +2860,9 @@ class AgentEngine:
             except ProtocolError as exc:
                 return await refuse(exc.code, "The proposal cannot be represented in actions.v3.")
 
+        if action.type == "ink" and (session.scope.single_location or (ctx is not None and not ctx.allow_ink)):
+            return await refuse("task_scope", "Freehand ink is unavailable for this turn.")
+
         if action.type == "done" and session.scope.single_location:
             # A delivered preview already terminates the turn. A bare 'done'
             # here necessarily means we never received the requested marker.
@@ -3324,7 +3327,7 @@ class AgentEngine:
         if live and self._suspend_capture():
             return await refuse("protected_screen", "The active screen is protected.")
         if (live and turn and turn.window_id is not None
-                and (action.type in GUIDE_BLOCKED_INPUTS or action.type == "annotate")
+                and (action.type in GUIDE_BLOCKED_INPUTS or action.type in {"annotate", "ink"})
                 and turn.window_id != self._foreground_id()):
             retries = 0
             for entry in reversed(session.history):

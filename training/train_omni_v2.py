@@ -60,8 +60,8 @@ except Exception as exc:  # pragma: no cover - depends on environment
     nn = None  # type: ignore[assignment]
     F = None  # type: ignore[assignment]
 
-from openskydive.action_codec import coordinate_tokens  # noqa: E402
 from openskydive.action_codec_v2 import (  # noqa: E402
+    coordinate_tokens,
     COORD_BINS,
     decode_action_v2,
     decode_chunk_v2,

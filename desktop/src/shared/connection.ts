@@ -56,7 +56,7 @@ export const API_SERVICES: ApiService[] = [
   { id: "openrouter", name: "OpenRouter", provider: "openai", url: "https://openrouter.ai/api/v1",
     models: ["anthropic/claude-sonnet-5.6", "openai/gpt-6.1-terra", "google/gemini-3.8-flash"], key: /^sk-or-/,
     // Tool calls would have to return each model's own reasoning records on the next step.
-    output: "normalized" },
+    output: "json_object" },
   { id: "deepseek", name: "DeepSeek", provider: "deepseek", url: "https://api.deepseek.com/v1",
     models: ["deepseek-flash"], output: "compact" },
   { id: "qwen", name: t("Qwen · Alibaba Cloud"), provider: "openai", url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -277,7 +277,7 @@ export function catalogNotice(draft: ConnectionDraft, catalog: ProviderTestResul
   if (flags?.generation === false) issue = t("generateContent isn't listed, so it's unclear whether the model can produce actions.");
   else if (flags?.vision === false) issue = t("The selected model doesn't list image input. Choose a vision model.");
   else if (api && draft.output === "tools" && flags?.tools === false) issue = t("The selected model doesn't list tool calls.");
-  else if (api && ["normalized", "norm1000"].includes(draft.output) && flags?.response_format === false)
+  else if (api && ["json_object", "json_schema"].includes(draft.output) && flags?.response_format === false)
     issue = t("The selected model doesn't list structured output.");
   return {
     ok: !issue,

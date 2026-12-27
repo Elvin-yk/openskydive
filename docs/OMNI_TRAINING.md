@@ -65,7 +65,7 @@ Design implications for OpenSkydive:
     — supported both by the training data/scripts and by the runtime
     (`actions.parse_plans` + `AgentEngine` execute each action sequentially with
     per-action safety checks);
-  - **VLA action-token codec** (`openskydive/action_codec.py`): every action can
+  - **VLA action-token codec** (`openskydive/action_codec_v2.py`): every action can
     be encoded as special tokens (`<|act_click|>`, `<|act_type|>`, …) with
     coordinates quantized into 0–1000 bins (`<|x_076|>`) plus chunk framing
     (`<|chunk_bos|> … <|act_sep|> … <|chunk_eos|>`). Round-trip tested; provides
@@ -85,7 +85,7 @@ Design implications for OpenSkydive:
   A smoke step on the RTX 5060 Ti 16 GB peaked at 12.9 GB VRAM with 40.4M
   trainable params.
 - **Low-latency L2 variant**: `--compact` trains the compact command DSL
-  (`openskydive/compact.py`; ~3× fewer target tokens than JSON) for a ≤500 ms
+  (`openskydive/compact_v2.py`; ~3× fewer target tokens than JSON) for a ≤500 ms
   end-to-end target; `--swa-window N --swa-global-every G` configures hybrid
   sliding-window attention layers MiMo-style (layer 0 + every G+1-th layer
   global, rest sliding). See [LATENCY_AND_TIERS.md](LATENCY_AND_TIERS.md) for
@@ -461,7 +461,7 @@ the richer v2 supervision. Colab L4 bundle scripts remain in
 
 | Layer | Current (v0.1) | Next |
 | --- | --- | --- |
-| **Action representation** | JSON action tokens, pixel coordinates, optional 2-action chunks; `action_codec.py` implements special action tokens + 0–1000 coordinate bins + chunk framing | Wire action tokens into the training targets and a dedicated action head / weighted action-token loss; optional flow-matching/diffusion head for continuous cursor trajectories |
+| **Action representation** | JSON action tokens, pixel coordinates, optional 2-action chunks; `action_codec_v2.py` implements special action tokens + 0–1000 coordinate bins + chunk framing | Wire action tokens into the training targets and a dedicated action head / weighted action-token loss; optional flow-matching/diffusion head for continuous cursor trajectories |
 | **Observation** | Model-free tile-diff/keyframe/UI-ready monitor (`streaming.py`) wired into the 1–30 fps server frame loop with a 0.5–1B fast-check hook; single frame or two-frame temporal context; audio WAV instructions | Train the 0.5–1B fast UI-check model on streamed frames; feed keyframe sequences + audio chunks through a duplex realtime adapter (Gemini Live / OpenAI Realtime / local omni server), visual-token compression, region-of-interest crops for high-res screens |
 | **Policy learning** | Supervised LoRA SFT on deterministic expert + teacher distillation hooks | Rejection-sampling/RL from the virtual desktop verifier, DAgger-style recovery data, preference data for ask/refuse, co-training with open GUI/robot datasets |
 | **Runtime** | Streaming token parse + immediate execution, per-action safety, Stop/Esc×2/takeover, budget stop | Speculative action chunks with per-action safety gates, server-side realtime session, WebRTC H.264/Opus transport, native Windows UIA/AX grounding |

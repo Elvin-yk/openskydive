@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import __version__
 from .actions_v3 import ACTIONS_SCHEMA_VERSION, COORDINATE_SPACE, canonical_action_subset
+from .errors import UNSUPPORTED_CAPABILITY, ProtocolError
 from .vision_v1 import (
     AUDIO_CHANNELS,
     AUDIO_CODEC_PCM16,
@@ -24,6 +25,14 @@ DEFAULT_HEARTBEAT_MS = 15000
 DEFAULT_RESUME_WINDOW_S = 60.0
 CONTINUOUS_EXTENSION = "continuous.v1"
 MAX_SPEECH_SAMPLES = 15 * AUDIO_SAMPLE_RATE
+
+
+def require_action_capabilities(caps: Any) -> None:
+    """Both peers must explicitly agree on the wire schema before any media."""
+    if not isinstance(caps, dict) or caps.get("action_schema") != ACTIONS_SCHEMA_VERSION:
+        raise ProtocolError(UNSUPPORTED_CAPABILITY, f"Expected action_schema {ACTIONS_SCHEMA_VERSION}")
+    if caps.get("coordinate_space") != COORDINATE_SPACE:
+        raise ProtocolError(UNSUPPORTED_CAPABILITY, f"Expected coordinate_space {COORDINATE_SPACE}")
 
 
 def now_ms() -> int:

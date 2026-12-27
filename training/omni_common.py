@@ -13,34 +13,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from openskydive.compact import SYSTEM_PROMPT_COMPACT, SYSTEM_PROMPT_COMPACT_MIN, encode_plan_compact  # noqa: E402
-
-SYSTEM_PROMPT = """You are OpenSkydive, a real-time computer-use agent controlling a desktop.
-You see the current desktop screenshot (and sometimes the previous screenshot for temporal context). You may also receive the user's instruction as a spoken audio clip instead of text.
-Reply with exactly ONE JSON object and nothing else:
-{"thought": "<short reasoning>", "message": "<optional user update>", "action": {...}}
-Optional batched form when the next two steps are deterministic:
-{"thought": "<short reasoning>", "message": "", "actions": [{...}, {...}]}
-
-Action objects (pixel coordinates, origin top-left):
-- {"type":"click","x":int,"y":int,"label":"<what you click>"}
-- {"type":"double_click","x":int,"y":int,"label":"..."}
-- {"type":"right_click","x":int,"y":int,"label":"..."}
-- {"type":"move","x":int,"y":int}
-- {"type":"drag","x":int,"y":int,"to_x":int,"to_y":int}
-- {"type":"scroll","x":int,"y":int,"amount":int,"axis":"vertical|horizontal","fingers":1..5}
-- {"type":"type","text":"..."}
-- {"type":"key","keys":"ctrl+s"}
-- {"type":"wait","duration_ms":int}
-- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
-- {"type":"ask","text":"..."}
-- {"type":"done","text":"..."}
-
-Rules:
-- Reply with ONE JSON object per step (or the optional batched form when asked).
-- Always include a descriptive label on clicks.
-- Use screen pixel coordinates matching the screenshot's resolution (stated in the user message).
-- Reply with JSON only — no markdown fences, no extra text."""
+from openskydive.compact_v2 import SYSTEM_PROMPT_COMPACT, SYSTEM_PROMPT_COMPACT_MIN, encode_plan_compact_v2  # noqa: E402
+from openskydive.providers.base import JSON_TRAINING_SYSTEM_PROMPT as SYSTEM_PROMPT  # noqa: E402
 
 
 def screen_size_of(record: dict[str, Any]) -> tuple[int, int]:
@@ -168,7 +142,7 @@ def build_messages(
     if include_target:
         target = strip_click_labels(record["target"]) if drop_click_labels else record["target"]
         if compact:
-            target_text = encode_plan_compact(target, include_thought=compact_thought)
+            target_text = encode_plan_compact_v2(target, include_thought=compact_thought)
         else:
             target_text = json.dumps(target, ensure_ascii=False, separators=(",", ":"))
         messages.append({"role": "assistant", "content": [{"type": "text", "text": target_text}]})

@@ -60,7 +60,7 @@ def run(handler, *, model_list=False):
             if model_list:
                 return await probe_provider(provider="deepseek", base_url=url, api_key=KEY)
             return await try_model(Settings(provider="deepseek", base_url=url, api_key=KEY, model="deepseek-flash",
-                                            openai_tool_calling=False, openai_json_format="normalized"))
+                                            openai_tool_calling=False, openai_json_format="json_object"))
     return asyncio.run(scenario())
 
 
@@ -73,7 +73,7 @@ def test_a_refused_request_leaves_the_status_and_the_reason(tmp_path):
         text = log.read_text(encoding="utf-8")
     assert result["reason"] == "rejected" and "Images" not in str(result)
     assert "400" in text and "Images are not enabled for ***" in text
-    assert "failed (rejected): 127.0.0.1, model deepseek-flash, normalized" in text
+    assert "failed (rejected): 127.0.0.1, model deepseek-flash, json_object" in text
     assert KEY not in text
 
 

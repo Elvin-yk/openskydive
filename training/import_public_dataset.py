@@ -49,7 +49,7 @@ for _path in (REPO_ROOT, TRAINING_DIR):
         sys.path.insert(0, str(_path))
 
 from openskydive.actions import Action, ActionError, TYPE_ALIASES, normalize_action  # noqa: E402
-from openskydive.protocol.actions_v2 import NORM_MAX, norm1000_to_pixel  # noqa: E402
+from openskydive.protocol.actions_v3 import NORM_MAX, norm1000_to_pixel  # noqa: E402
 from check_dataset import check_dataset  # noqa: E402
 
 DEFAULT_TASK_FIELDS = "task,instruction,query,prompt"

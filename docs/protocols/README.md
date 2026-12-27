@@ -1,8 +1,11 @@
 # OpenSkydive action protocols
 
-This directory holds the normative action protocols for OpenSkydive and compatible
-computer-use agents. The current protocol is **v2**; v1 remains frozen for existing
-v1 models, clients, and 2,025-token checkpoints.
+OpenSkydive accepts one action schema, **`openskydive.actions.v3`**. The
+WebSocket transport (`openskydive.gateway.v1`) and the two v2 profiles below
+have independent version numbers. Require both peers to declare this schema
+and `norm1000` on connection and resume. A route may narrow the set of
+actions. There is no schema downgrade. [Upgrade or roll back both peers
+together](../decisions/2026-12-27-use-one-action-schema.md).
 
 1. **[Model Output Protocol v2](model-output-v2.md)** (`openskydive.model_output.v2`)
    defines the 40-type semantic action schema (`openskydive.actions.v3`), allowed
@@ -13,9 +16,9 @@ v1 models, clients, and 2,025-token checkpoints.
    `0..1000`), and enforces fail-closed boundaries.
 3. Frozen v1 references: **[Model Output Protocol v1](model-output-v1.md)** and
    **[Client Compatibility Protocol v1](client-compat-v1.md)** (14 action types,
-   `openskydive.actions.v2`, 2,025 special tokens). New implementations MUST target v2.
+   `openskydive.actions.v2`, 2,025 special tokens). These files document archived data only.
 
-## Current canonical summary (v2)
+## Current canonical summary (actions.v3)
 
 - Canonical wire action: `openskydive.actions.v3` (strict superset of `actions.v2`).
 - Canonical coordinate space: **`norm1000`, integers `0..1000` inclusive** (1001 bins per axis).
@@ -79,19 +82,16 @@ v1 models, clients, and 2,025-token checkpoints.
 - Reference implementation in OpenSkydive:
   - `openskydive/protocol/actions_v3.py` — v2 canonical action validation/conversion
     (`validate_v3_action`, `action_pixel_to_v3`, `action_v3_to_pixel`)
-  - `openskydive/protocol/actions_v2.py` — frozen v1 canonical validation/conversion
   - `openskydive/action_codec_v2.py` — v2 action-token encoding (2,002 coordinate tokens
     + 40 action tokens + 10 structural tokens including `<|conf|>` and `<|item_sep|>` =
     **2,052 special tokens**; fixed per-type field order; single-action and
     `<|chunk_bos|>...<|chunk_eos|>` chunk framing)
-  - `openskydive/action_codec.py` — frozen v1 codec (2,025 tokens)
   - `openskydive/compact_v2.py` — v2 compact line DSL parser/encoder
-  - `openskydive/compact.py` — frozen v1 compact parser/encoder (legacy pixel profile)
-  - `openskydive/actions.py` — shared legacy/parser `Action` model, extended with all v3
-    fields (backward compatible with v1)
+  - `openskydive/actions.py` — pixel-space `Action` model for v3 proposals and execution
+  - `openskydive/providers/action_schema.py` — shared provider generation constraints for v3
 - Repository: <https://github.com/wr-web/openskydive>
 
-## OpenSkydive implementation alignment status (2026-12-22)
+## OpenSkydive implementation alignment status (2026-12-27)
 
 - **Protocol v2 is defined, reference-validated, and implemented in the client
   runtime.** `actions_v3.py`, `action_codec_v2.py`, `compact_v2.py`,
@@ -142,9 +142,7 @@ v1 models, clients, and 2,025-token checkpoints.
   [OMNI_V2_TRAINING_PLAN.md](../OMNI_V2_TRAINING_PLAN.md).
 - **Training data hygiene:** clean VideoCUA/v6 and MOPD splits plus OSWorld-G
   clean train pool were rebuilt with verified zero eval overlap (audits in the
-  work tree); `training/omni_common.py` still describes the legacy pixel JSON
-  target profile and must be regenerated to canonical v3 (including 3-action
-  chunks and response-level confidence) in the next dataset build.
+  work tree). The step training harness uses the same pixel JSON prompt as the local adapter. Continuous checkpoints require norm1000 targets. Regenerate older targets from source before training.
 
 ## Change control
 

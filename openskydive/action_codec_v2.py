@@ -1,11 +1,7 @@
 """Action-token codec for ``openskydive.model_output.v2`` (``actions.v3``).
 
-The v1 codec (``action_codec.py``) keeps its fixed 2,025-token inventory. This
-v2 module is additive: it keeps the same 2,002 norm1000 coordinate tokens and
-chunk framing, extends the action tokens to all 40 canonical v3 action types (including the seven
-low-level stateful ink actions),
-and adds one structural token (``<|item_sep|>``) for variable-length point
-lists. Total v2 special tokens: 2,002 + 40 + 10 = 2,052.
+The vocabulary has 2,002 coordinate tokens, 40 action tokens and 10 structural
+tokens, for a total of 2,052.
 
 Each action uses a fixed canonical field order (``FIELD_ORDER``). Absent
 optional fields use ``<|none|>`` (or ``<|empty|>`` for text-like fields).
@@ -18,19 +14,10 @@ from __future__ import annotations
 import math
 from typing import Any, Iterable
 
-from .action_codec import (
-    COORD_BINS,
-    bin_x,
-    bin_y,
-    confidence_tokens,
-    coordinate_tokens,
-    coord_token,
-    parse_confidence_tokens,
-    parse_coord_token,
-    unbinary,
-)
 from .actions import Action, ActionError, normalize_action
-from .protocol.actions_v3 import CANONICAL_ACTION_TYPES
+from .protocol.actions_v3 import CANONICAL_ACTION_TYPES, NORM_MAX, norm1000_to_pixel, pixel_to_norm1000
+
+COORD_BINS = NORM_MAX + 1
 
 ACTION_TOKENS_V2: dict[str, str] = {atype: f"<|act_{atype}|>" for atype in CANONICAL_ACTION_TYPES}
 REVERSE_ACTION_TOKENS_V2 = {token: atype for atype, token in ACTION_TOKENS_V2.items()}
@@ -111,6 +98,82 @@ _REQUIRED_TEXT_FIELDS: dict[str, set[str]] = {
     "key_down": {"keys"},
     "ask": {"text"},
 }
+
+
+def bin_x(x: int, width: int, bins: int = COORD_BINS) -> int:
+    if bins == COORD_BINS:
+        return pixel_to_norm1000(x, width)
+    if width <= 1:
+        return 0
+    x = max(0, min(width - 1, int(x)))
+    return int(round(x * (bins - 1) / float(width - 1)))
+
+
+def bin_y(y: int, height: int, bins: int = COORD_BINS) -> int:
+    return bin_x(y, height, bins)
+
+
+def unbinary(coord: int, extent: int, bins: int = COORD_BINS) -> int:
+    if bins == COORD_BINS:
+        return norm1000_to_pixel(coord, extent)
+    if extent <= 1 or bins <= 1:
+        return 0
+    coord = max(0, min(bins - 1, int(coord)))
+    return int(round(coord * (extent - 1) / float(bins - 1)))
+
+
+def coord_token(prefix: str, coord: int, bins: int = COORD_BINS) -> str:
+    if prefix not in {"x", "y"} or type(coord) is not int or not 0 <= coord < bins:
+        raise ActionError(f"invalid coordinate token {prefix}={coord!r}")
+    return f"<|{prefix}_{coord:03d}|>"
+
+
+def parse_coord_token(tok: str) -> tuple[str, int] | None:
+    if not (tok.startswith("<|") and tok.endswith("|>")):
+        return None
+    body = tok[2:-2]
+    if "_" not in body:
+        return None
+    prefix, _, num = body.rpartition("_")
+    if prefix not in {"x", "y"} or len(num) not in (3, 4) or not num.isascii() or not num.isdigit():
+        return None
+    value = int(num)
+    if value >= COORD_BINS or num != f"{value:03d}":
+        return None
+    return prefix, value
+
+
+def coordinate_tokens() -> list[str]:
+    """Return the fixed 2,002 coordinate tokens for the 0..1000 norm1000 grid."""
+    return [coord_token(prefix, value) for prefix in ("x", "y") for value in range(COORD_BINS)]
+
+
+def confidence_tokens(value: float) -> list[str]:
+    """Serialize the single optional per-response 0..100 confidence scalar with <|conf|>."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ActionError("confidence must be a number in [0, 100]")
+    val = float(value)
+    if not math.isfinite(val) or not 0.0 <= val <= 100.0:
+        raise ActionError("confidence must be in [0, 100]")
+    text = f"{val:.1f}".rstrip("0").rstrip(".") or "0"
+    return ["<|conf|>", text]
+
+
+def parse_confidence_tokens(tokens: Iterable[str]) -> float | None:
+    """Parse ``<|conf|>`` + numeric token(s) + optional ``<|text_end|>``; None if absent."""
+    toks = [str(t) for t in tokens]
+    if not toks or toks[0] != "<|conf|>":
+        return None
+    body = toks[1:]
+    if body and body[-1] == "<|text_end|>":
+        body = body[:-1]
+    try:
+        val = float("".join(body))
+    except ValueError as exc:
+        raise ActionError(f"invalid confidence payload {body!r}") from exc
+    if not math.isfinite(val) or not 0.0 <= val <= 100.0:
+        raise ActionError("confidence must be in [0, 100]")
+    return val
 
 
 def special_tokens_v2() -> list[str]:

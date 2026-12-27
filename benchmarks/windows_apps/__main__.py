@@ -133,7 +133,7 @@ def connection(args, speech: bool) -> Settings:
         provider="openai", base_url=args.direct or "", model=args.model or "", api_key="local",
         gateway_url=args.gateway or "", gateway_profile="step",
         gateway_token=os.getenv("OPENSKYDIVE_GATEWAY_TOKEN", "") if args.gateway else "",
-        openai_tool_calling=False, openai_json_format="norm1000",
+        openai_tool_calling=False, openai_json_format="json_schema",
         voice_input=args.asr_mode if speech else "off", stt_base_url=args.asr if speech else "",
         voice_lang=args.asr_language if speech else "",
         voice_auto_send=not args.hud, stt_api_key=os.getenv("OPENSKYDIVE_ASR_TOKEN", "") if speech and args.hud else "",

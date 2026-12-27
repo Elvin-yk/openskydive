@@ -25,7 +25,7 @@ from typing import Any, Callable
 import numpy as np
 from PIL import Image
 
-from openskydive.protocol.actions_v2 import canonicalize_key_chord
+from openskydive.protocol.actions_v3 import canonicalize_key_chord
 from openskydive.protocol.actions_v3 import pixel_delta_to_norm1000, validate_v3_action
 
 from .config import PipelineConfig, PipelineError

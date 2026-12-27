@@ -43,7 +43,8 @@ import aiohttp
 from PIL import Image
 
 from ..actions import Action
-from ..compact_v2 import encode_action_compact_v2
+from ..compact_v2 import COMPACT_COMMAND_GUIDE, encode_action_compact_v2
+from ..providers.action_schema import INK_GUIDE
 from ..protocol import (
     COORDINATE_SPACE,
     INVALID_ACTION,
@@ -62,7 +63,7 @@ from ..protocol.client_v2 import (
     negotiate_profile,
     parse_response_v2,
 )
-from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES, canonical_action_subset
+from ..protocol.actions_v3 import ACTIONS_SCHEMA_VERSION, CANONICAL_ACTION_TYPES, canonical_action_subset
 from .adapters import (
     AdapterCapabilities,
     AdapterEvent,
@@ -248,39 +249,6 @@ def prepare_qwen4_image(
 
 
 # --------------------------------------------------------------------------- prompts
-_COMPACT_COMMAND_GUIDE = """\
-open_app TEXT
-click X Y [button=left|right|middle] [count=1..3] [label...]
-double_click X Y [label...]
-right_click X Y [label...]
-middle_click X Y [label...]
-move X Y [speed=N] | move +DX +DY [speed=N]
-drag X Y TO_X TO_Y [button=...] [speed=N]
-mouse_down [X Y] [button=...] | mouse_up [button=...] | release
-scroll AMOUNT [X Y] [axis=vertical|horizontal] [fingers=1..5]
-scroll px DY [DX] [x=N] [y=N]
-type TEXT | type mode=keystrokes [interval_ms=N] TEXT
-key KEYS [hold_ms=N] | key_down KEYS | key_up [KEYS]
-wait MS | sleep MS | wait_until TIMESTAMP
-annotate SHAPE X Y TO_X TO_Y [options] [TEXT]
-box X1 Y1 X2 Y2 [options] [TEXT] | line X1 Y1 X2 Y2 [options]
-circle CX CY R [options] [TEXT] | arc CX CY R START END [options]
-polyline X1,Y1 X2,Y2 ... [options] | label X Y [options] TEXT
-platter X1 Y1 X2 Y2 [options]
-pen[2..7] [options] X,Y ... | eraser [options] X,Y ...
-ink_move X Y [speed=N] | ink_down X Y [options] | ink_up [X Y] [speed=N]
-stroke [options] | hold DURATION_MS [X Y] [speed=N]
-append X,Y ... [speed=N] | fill [options]
-selection select|copy|cut|paste ...
-bg on [COLOR] | bg off | bg move [speed=N] X Y | bg down [options] | bg up
-text1 [options] X,Y:TEXT
-canvas create|select|clear|close ... | canvas_list | clear | inspect
-review [X Y] [duration_ms=N] | confirm X Y DURATION_MS [label...] | confirm_cancel
-stop | hangup | task_activate ID | task_dismiss ID | task_finish ID [TEXT]
-ask TEXT
-done [TEXT]
-noop [TEXT]"""
-
 _JSON_ACTION_GUIDE = """\
 Use canonical openskydive.actions.v3 action objects with "type" and its fields:
 open_app, click, double_click, right_click, middle_click, move, drag, mouse_down,
@@ -318,7 +286,7 @@ def build_qwen4_system_prompt(
             f"Reply with 1 to {max_actions} compact_v2 command lines in execution order (usually one line).",
             "Coordinates are canonical norm1000 integers in [0, 1000] on each axis: (0,0) top-left, (500,500) center, (1000,1000) bottom-right.",
             "Commands (one per line):",
-            _COMPACT_COMMAND_GUIDE,
+            COMPACT_COMMAND_GUIDE,
             "You may start with one short optional line `think: ...` or `thought: ...` before the command lines.",
             "Do not return JSON or markdown fences.",
         ]
@@ -330,6 +298,7 @@ def build_qwen4_system_prompt(
             f"Use either {{\"thought\":\"...\",\"message\":\"...\",\"action\":{{...}}}} or an ordered chunk {{\"thought\":\"...\",\"message\":\"...\",\"actions\":[{{...}}, ...]}} with 1 to {max_actions} actions.",
             "Coordinates are canonical norm1000 integers in [0, 1000] on each axis: (0,0) top-left, (1000,1000) bottom-right.",
             _JSON_ACTION_GUIDE,
+            INK_GUIDE,
         ]
     else:
         lines = [
@@ -607,7 +576,7 @@ class Qwen4Adapter(InferenceAdapter):
             modes=("step", "realtime"),
             live_vision=True,
             incremental_audio=False,
-            action_schema="openskydive.actions.v3",
+            action_schema=ACTIONS_SCHEMA_VERSION,
             max_actions=self.max_actions,
             confidence=self.confidence,
             mtp=False,

@@ -6,12 +6,12 @@ import json
 from io import StringIO
 from typing import Any
 
-from ..protocol import ProtocolError, canonicalize_key_chord, validate_norm1000_action
+from ..protocol import ProtocolError, validate_v3_action
+from ..protocol.actions_v3 import ACTION_FIELDS
+from ..protocol.client_v2 import build_profile, canonicalize_action_v2, canonicalize_model_action_keys
 from .base import ProviderError
 
 MAX_ARGUMENT_CHARS = 128 * 1024
-_COORDS = ("x", "y", "to_x", "to_y")
-_FIELDS = {*_COORDS, "type", "text", "keys", "amount", "axis", "fingers", "duration_ms", "shape", "label"}
 
 
 def _unique_object(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -39,49 +39,57 @@ class UnexpectedDesktopFields(ProviderError):
     """A single action included fields belonging to other action kinds."""
 
 
-def validate_desktop_step(step: Any, *, vision_only: bool) -> dict[str, Any]:
-    """Return an inclusive-coordinate step with a canonical key chord."""
-    if isinstance(step, dict):
-        step = {k: v for k, v in step.items() if v is not None}
-    if (not isinstance(step, dict) or step.keys() - _FIELDS or not isinstance(step.get("type"), str)
-            or step["type"] == "noop"):
+def validate_desktop_step(
+    step: Any, *, vision_only: bool, frame_size: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """Validate against v3 and preserve exact source pixels for history and local dispatch."""
+    if not isinstance(step, dict) or not isinstance(step.get("type"), str):
         raise ProviderError("Invalid desktop step.")
-    if vision_only and step.get("type") == "open_app":
+    kind = step["type"]
+    if kind not in ACTION_FIELDS:
+        raise ProviderError("Invalid desktop step.")
+    if vision_only and kind == "open_app":
         raise ProviderError("Screen-only mode does not permit launching apps directly.")
-    check = dict(step)
+    check = {k: v for k, v in step.items() if v is not None}
+    if check.keys() - ACTION_FIELDS[kind]:
+        raise UnexpectedDesktopFields("Unexpected fields for this desktop action.")
+    if kind == "scroll":
+        # Some tool models report wheel motion in pixels in the notch field.
+        amount = check.get("amount")
+        if type(amount) is int and 50 < abs(amount) <= 5000:
+            check["amount"] = (1 if amount > 0 else -1) * max(3, min(50, round(abs(amount) / 40)))
     try:
-        if step.get("type") == "key":
-            if not isinstance(step.get("keys"), str):
-                raise ProviderError("Missing desktop key chord.")
-            check["keys"] = canonicalize_key_chord(step["keys"])
-        if step.get("type") == "scroll":
-            raw_amount = step.get("amount")
-            if type(raw_amount) is int and 50 < abs(raw_amount) <= 5000:
-                sign = 1 if raw_amount > 0 else -1
-                clamped = sign * max(3, min(50, round(abs(raw_amount) / 40)))
-                step = {**step, "amount": clamped}
-                check["amount"] = clamped
-        valid = validate_norm1000_action(check)
-        if step["type"] == "open_app" and valid["text"] != step["text"].strip():
-            raise ProviderError("Desktop launch target exceeds the size limit.")
-        if check.keys() - valid.keys() - {"label"}:
-            raise UnexpectedDesktopFields("Unexpected fields for this desktop action.")
-        if "label" in step and not isinstance(step["label"], str):
-            raise ProviderError("Invalid action label.")
-        if step.get("type") == "wait":
-            if step["duration_ms"] > 30000:
-                raise ProviderError("Desktop wait exceeds 15000 ms.")
-            if step["duration_ms"] > 15000:
-                step = {**step, "duration_ms": 15000}
+        check = canonicalize_model_action_keys(check)
+        if frame_size is None:
+            valid = validate_v3_action(check)
+        else:
+            frame = {"width": frame_size[0], "height": frame_size[1]}
+            profile = build_profile(coord_space="pixel", frame=frame)
+            valid = canonicalize_action_v2(check, profile)
+            # The canonical grid is coarser than a 1920-pixel-wide screenshot.
+            # Keep each original integer for direct dispatch after validation.
+            for name in ("x", "y", "to_x", "to_y", "radius", "dx", "dy"):
+                if name in valid:
+                    if type(check[name]) is not int:
+                        raise ProviderError(f"{name} must be an integer pixel value.")
+                    valid[name] = check[name]
+            for name in ("points", "path"):
+                if name in valid:
+                    if any(type(n) is not int for point in check[name] for n in point):
+                        raise ProviderError(f"{name} requires integer pixel pairs.")
+                    valid[name] = check[name]
     except ProtocolError as exc:
         raise ProviderError(f"Invalid desktop step: {exc}") from exc
-    return {**step, "keys": valid["keys"]} if step["type"] == "key" else step
+    if kind == "wait" and "duration_ms" in valid:
+        valid["duration_ms"] = min(15000, valid["duration_ms"])
+    return valid
 
 
 class DesktopCall:
     """Accumulate a bounded call. A valid prefix never authorizes an action."""
 
-    def __init__(self, *, vision_only: bool) -> None:
+    def __init__(self, *, vision_only: bool, frame_size: tuple[int, int] | None = None) -> None:
+        self.frame_size = frame_size
         self.vision_only = vision_only
         self.call_id = ""
         self.name = ""
@@ -115,10 +123,10 @@ class DesktopCall:
     def finish(self) -> dict[str, Any]:
         if self.name != "desktop":
             raise ProviderError("Incomplete desktop tool call.")
-        return decode_desktop(self._args.getvalue(), vision_only=self.vision_only)
+        return decode_desktop(self._args.getvalue(), vision_only=self.vision_only, frame_size=self.frame_size)
 
 
-def decode_desktop(text: str, *, vision_only: bool) -> dict[str, Any]:
+def decode_desktop(text: str, *, vision_only: bool, frame_size: tuple[int, int] | None = None) -> dict[str, Any]:
     """Validate the same complete proposal for HTTP tools and Codex structured output."""
     if len(text) > MAX_ARGUMENT_CHARS:
         raise ProviderError("Desktop arguments exceed the size limit.")
@@ -130,5 +138,5 @@ def decode_desktop(text: str, *, vision_only: bool) -> dict[str, Any]:
     steps = data.get("steps")
     if not isinstance(steps, list) or len(steps) != 1:
         raise ProviderError("Expected exactly one desktop step.")
-    steps[0] = validate_desktop_step(steps[0], vision_only=vision_only)
+    steps[0] = validate_desktop_step(steps[0], vision_only=vision_only, frame_size=frame_size)
     return data

@@ -7,7 +7,7 @@ import re
 import unicodedata
 from typing import Any, Callable
 
-from .protocol.actions_v2 import NORM_MAX, norm1000_to_pixel, pixel_to_norm1000
+from .protocol.actions_v3 import NORM_MAX, norm1000_to_pixel, pixel_to_norm1000
 from .ui_elements import ACTIONABLE_ROLES, Control, ControlSnapshot
 
 _SENSITIVE = re.compile(

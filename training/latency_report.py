@@ -26,7 +26,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from openskydive.compact import parse_compact_commands  # noqa: E402
+from openskydive.compact_v2 import parse_compact_commands_v2  # noqa: E402
 from openskydive.streaming import ScreenDiffDetector, watcher_decision  # noqa: E402
 from openskydive.tiers import TierPolicy  # noqa: E402
 
@@ -110,7 +110,7 @@ def l1_benchmark(iters: int = 40) -> dict[str, Any]:
 
     t0 = time.perf_counter()
     for _ in range(500):
-        parse_compact_commands("click 76 124 Notes app icon\ntype hello world\nkey ctrl+s\n", 1280, 800)
+        parse_compact_commands_v2("click 76 124 Notes app icon\ntype hello world\nkey ctrl+s\n", 1280, 800)
     compact_parse_ms = (time.perf_counter() - t0) * 1000.0 / 500.0
 
     pol = TierPolicy(mode="auto", latency_budget_ms=500)

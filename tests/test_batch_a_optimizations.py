@@ -190,6 +190,6 @@ def test_click_win_waits_hover_delay_before_mouse_down():
 
 def test_prompt_rules_cover_overlays_and_select_all():
     ctx = PlanContext("Edit", 1, Image.new("RGB", (1280, 720)), (1280, 720))
-    for text in (build_system_prompt(ctx, normalized=True), _build_tool_system_prompt(ctx)):
+    for text in (build_system_prompt(ctx, single_action=True), _build_tool_system_prompt(ctx)):
         assert "excluded from screenshots" in text
         assert "select all first" in text.lower()

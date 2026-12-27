@@ -747,10 +747,24 @@ def test_fail_closed_on_model_prefill_error():
     asyncio.run(run())
 
 
+def test_continuous_ink_uses_the_full_normalized_grid_even_on_a_small_frame():
+    async def run():
+        async with deployment() as (url, probe, _), session(url, False) as client:
+            stroke = {"type": "ink", "tool": "pen", "points": [[0, 0], [500, 500], [1000, 1000]]}
+            probe.reply = {"action": stroke}
+            await client.set_goal("Draw a stroke on the overlay")
+            seq, _ = await frame(client)
+            await client.request_turn(obs_seq=seq, step=1, include_prev=False)
+            events = await drain(client)
+            assert [e["action"] for e in events if e["type"] == "action"] == [stroke]
+
+    asyncio.run(run())
+
+
 def test_multiple_proposals_need_a_fresh_frame():
     async def run():
         async with deployment() as (url, probe, _), session(url, False) as client:
-            probe.reply = {"actions": [{"type": "click", "x": 34, "y": 42}, {"type": "key", "key": "enter"}]}
+            probe.reply = {"actions": [{"type": "click", "x": 34, "y": 42}, {"type": "key", "keys": "enter"}]}
             await client.set_goal("click")
             seq, _ = await frame(client)
             await client.request_turn(obs_seq=seq, step=1, include_prev=False)

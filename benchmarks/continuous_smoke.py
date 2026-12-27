@@ -23,7 +23,7 @@ from PIL import Image, ImageDraw
 from openskydive.client.asr import speech_session
 from openskydive.client.gateway_client import GatewayClient
 from openskydive.config import gateway_stt_ws_url, normalize_gateway_url
-from openskydive.protocol.actions_v2 import action_norm1000_to_pixel
+from openskydive.protocol.actions_v3 import action_v3_to_pixel
 from openskydive.protocol.gateway_v1 import MAX_SPEECH_SAMPLES
 
 SIZE = (960, 600)
@@ -208,7 +208,7 @@ async def run_case(gateway: str, asr: str, pcm: bytes, lane: str, moving: bool, 
                 early += int(not after_request)
                 mismatched += int(event.get("turn_id") != turn_id or event.get("session_id") != client.session_id
                                   or (live and event.get("revision") != client.goal_revision))
-                proposals.append((stamp, action_norm1000_to_pixel(event["action"], *size)))
+                proposals.append((stamp, action_v3_to_pixel(event["action"], *size)))
             if event["type"] == "usage":
                 usage = {k: event[k] for k in ("input_tokens", "output_tokens")}
         if live:

@@ -89,7 +89,7 @@ async def run_case(
     runtime, store = VirtualRuntime(), Store(":memory:")
     settings = Settings(
         provider="openai", base_url=BASE, model=MODEL, api_key="local", openai_tool_calling=False,
-        openai_json_format="norm1000", gateway_url=gateway_url, gateway_profile=profile,
+        openai_json_format="json_schema", gateway_url=gateway_url, gateway_profile=profile,
         vision_only=True, voice_input=voice, stt_base_url=asr or "", local_fast_commands=False, monitor="off",
         gateway_token=os.getenv("OPENSKYDIVE_GATEWAY_TOKEN", "") if profile == "continuous" else "",
         temporal_context=profile == "continuous" and previous_frame,

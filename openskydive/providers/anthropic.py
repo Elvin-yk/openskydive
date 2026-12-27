@@ -10,6 +10,7 @@ from typing import AsyncIterator
 import aiohttp
 
 from .base import (
+    DIRECT_FRAME_MAX_WIDTH,
     THINKING_TOKEN_LIMIT, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text, build_system_prompt,
     prepare_screen_jpeg,
 )
@@ -52,10 +53,11 @@ class AnthropicProvider(Provider):
         self.last_usage = Usage()
         if not self.api_key:
             raise ProviderError("No API key configured for Anthropic.", hint="Set ANTHROPIC_API_KEY or paste a key in Settings.")
-        image_b64 = base64.b64encode(prepare_screen_jpeg(ctx.screen)).decode("ascii")
+        ctx.prepare_pixel_frame()
+        image_b64 = base64.b64encode(prepare_screen_jpeg(ctx.screen, max_width=DIRECT_FRAME_MAX_WIDTH)).decode("ascii")
         content: list[dict] = []
         if ctx.prev_screen is not None:
-            prev_b64 = base64.b64encode(prepare_screen_jpeg(ctx.prev_screen)).decode("ascii")
+            prev_b64 = base64.b64encode(prepare_screen_jpeg(ctx.prev_screen, max_width=DIRECT_FRAME_MAX_WIDTH)).decode("ascii")
             content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": prev_b64}})
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_b64}})
         content.append({"type": "text", "text": build_history_text(ctx)})

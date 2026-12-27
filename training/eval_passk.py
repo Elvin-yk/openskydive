@@ -20,7 +20,7 @@ from peft import PeftModel
 from omni_common import build_messages
 from openskydive.omni_images import configure_image_pixels
 from openskydive.actions import normalize_action
-from openskydive.compact import parse_compact_commands
+from openskydive.compact_v2 import parse_compact_commands_v2
 import eval_retrain_1080 as er
 
 
@@ -51,7 +51,7 @@ def sample_token(logits, temperature, top_p):
 def verify_action(raw, rec, width, height):
     """Parse exactly like production (clamped) and verify functional correctness."""
     try:
-        actions = parse_compact_commands(raw, width, height)
+        actions = parse_compact_commands_v2(raw, width, height)
     except Exception:
         return False, None, "parse_error"
     if not actions:

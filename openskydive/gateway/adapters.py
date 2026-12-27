@@ -11,13 +11,14 @@ import asyncio
 import os
 from abc import ABC, abstractmethod
 from collections import deque
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable
 
 from ..actions import Action, ActionError, model_screen_size, parse_plans
 from ..config import Settings
 from ..json_stream import JsonObjectStream
 from ..protocol import (
+    ACTIONS_SCHEMA_VERSION,
     COORDINATE_SPACE,
     INTERNAL,
     INVALID_ACTION,
@@ -27,16 +28,18 @@ from ..protocol import (
     FramePacket,
     ProtocolError,
     action_pixel_to_v3,
-    canonicalize_key_chord,
     validate_v3_action,
 )
 from ..providers.base import (
-    NormalizedEnvelopeError, PlanContext, Provider, ProviderError, ReadOnlyViolation, Usage, open_provider_stream,
+    ActionEnvelopeError, PlanContext, Provider, ProviderError, ReadOnlyViolation, Usage, open_provider_stream,
 )
 from ..providers.factory import create_provider
 from ..providers.mock import MockProvider
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES, canonical_action_subset
-from ..protocol.client_v2 import default_client_capabilities, negotiate_profile, parse_response_v2, sanitize_model_action
+from ..protocol.client_v2 import (
+    CanonicalResponse, default_client_capabilities, negotiate_profile, parse_response_v2, sanitize_model_action,
+)
+from ..protocol.errors import FRAME_MISMATCH
 from .continuous import ContinuousInput
 
 
@@ -52,7 +55,7 @@ class AdapterCapabilities:
     modes: tuple[str, ...] = ("step",)
     live_vision: bool = False
     incremental_audio: bool = False
-    action_schema: str = "openskydive.actions.v3"
+    action_schema: str = ACTIONS_SCHEMA_VERSION
     max_actions: int = 3
     # Feature flags are fail-closed: an adapter advertises confidence/MTP only
     # after implementing the corresponding parsing or decoding path.
@@ -203,27 +206,9 @@ def _map_provider_error(exc: Exception) -> ProtocolError:
 
 def model_action_to_wire(action: Action, width: int, height: int, *, normalized: bool) -> dict[str, Any]:
     """Preserve normalized values exactly, including when the screen has fewer than 1001 pixels."""
-    if action.type in {"key", "key_down", "key_up"} and action.keys:
-        try:
-            action = replace(action, keys=canonicalize_key_chord(action.keys))
-        except ProtocolError:
-            pass
-    if not normalized:
-        # Clamp px == extent cleanly at the adapter boundary before strict wire conversion.
-        updates: dict[str, Any] = {}
-        if action.x is not None and action.x == width and width > 0:
-            updates["x"] = width - 1
-        if action.y is not None and action.y == height and height > 0:
-            updates["y"] = height - 1
-        if action.to_x is not None and action.to_x == width and width > 0:
-            updates["to_x"] = width - 1
-        if action.to_y is not None and action.to_y == height and height > 0:
-            updates["to_y"] = height - 1
-        if updates:
-            action = replace(action, **updates)
-        return action_pixel_to_v3(action, width, height)
-    raw = sanitize_model_action(action.to_dict(), clamp_boundary=False)
-    return validate_v3_action(raw)
+    if normalized:
+        return validate_v3_action(sanitize_model_action(action.to_dict()))
+    return action_pixel_to_v3(action, width, height)
 
 
 class _StepAdapterSession(AdapterSession):
@@ -304,6 +289,20 @@ class _StepAdapterSession(AdapterSession):
         )
 
         model_w, model_h = model_screen_size(screen_img.size)
+
+        def parse_profiled_response(text: str) -> CanonicalResponse:
+            profile = self._v2_profile
+            assert profile is not None
+            if ctx.response_is_norm1000:
+                # A provider that decoded its own syntax has already emitted
+                # canonical JSON. Keep the negotiated action and confidence limits.
+                w, h = ctx.pixel_frame
+                if profile["coord_space"] == "pixel" and profile["frame"] != {"width": w, "height": h}:
+                    raise ProtocolError(FRAME_MISMATCH, "Provider image differs from the negotiated pixel frame")
+                return parse_response_v2(text, {**profile, "format": "json", "coord_space": COORDINATE_SPACE})
+            w, h = ctx.response_frame_size or (model_w, model_h)
+            return parse_response_v2(text, profile, frame={"width": w, "height": h})
+
         if self._v2_profile is not None and self._v2_profile["format"] != "json":
             raw_parts: list[str] = []
             try:
@@ -327,9 +326,8 @@ class _StepAdapterSession(AdapterSession):
                     "output_tokens": usage.output_tokens,
                     "total_tokens": total,
                 })
-            frame = ctx.response_frame_size or (model_w, model_h)
             try:
-                parsed = parse_response_v2("".join(raw_parts), self._v2_profile, frame=frame)
+                parsed = parse_profiled_response("".join(raw_parts))
             except ProtocolError as exc:
                 yield AdapterEvent("error", exc.to_error_dict())
                 return
@@ -373,7 +371,7 @@ class _StepAdapterSession(AdapterSession):
                     dimensions = ctx.response_frame_size or (model_w, model_h)
                     if self._v2_profile is not None:
                         try:
-                            parsed = parse_response_v2(obj_text, self._v2_profile, frame=dimensions)
+                            parsed = parse_profiled_response(obj_text)
                         except ProtocolError as exc:
                             parse_errors.append(exc.message)
                             continue
@@ -459,7 +457,7 @@ class _StepAdapterSession(AdapterSession):
                     raise asyncio.CancelledError()
             except asyncio.CancelledError:
                 raise
-            except (NormalizedEnvelopeError, ReadOnlyViolation) as exc:
+            except (ActionEnvelopeError, ReadOnlyViolation) as exc:
                 envelope_error = exc
             except Exception as exc:  # noqa: BLE001
                 perr = _map_provider_error(exc)
@@ -533,7 +531,7 @@ class StepProviderAdapter(InferenceAdapter):
             audio=False,
             coordinate_space=COORDINATE_SPACE,
             max_fps=max_fps,
-            max_frame_width=1280,
+            max_frame_width=1920,
             modes=("step",),
             # _StepAdapterSession parses optional plan.confidence metadata.
             confidence=True,

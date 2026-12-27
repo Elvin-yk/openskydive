@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from openskydive.actions import Action
-from openskydive.protocol import action_norm1000_to_pixel, action_pixel_to_norm1000
+from openskydive.protocol import action_v3_to_pixel, action_pixel_to_v3
 
 TRAINING_DIR = Path(__file__).resolve().parent.parent / "training"
 if str(TRAINING_DIR) not in sys.path:
@@ -71,8 +71,8 @@ def test_videocua_single_actions_use_frame_pixels_before_wire_encoding():
                 continue
             width, height = row["screen_size"]
             action = row["target"]["action"]
-            wire = action_pixel_to_norm1000(Action(**action), width, height)
-            restored = action_norm1000_to_pixel(wire, width, height)
+            wire = action_pixel_to_v3(Action(**action), width, height)
+            restored = action_v3_to_pixel(wire, width, height)
             assert restored.type == action["type"]
             for field in ("text", "keys", "amount"):
                 if field in action:

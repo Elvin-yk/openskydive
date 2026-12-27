@@ -77,9 +77,9 @@ async def _run(runtime, steps, *, stream=True, batch=False, expected_status="don
 @pytest.mark.parametrize("kind", ["click", "drag"])
 def test_tool_coordinates_reach_runtime_once_in_native_pixels(size, kind):
     runtime = RecordingRuntime(size)
-    step = {"type": kind, "label": "Canvas", "x": 500, "y": 500}
+    step = {"type": kind, "label": "Canvas", "x": 960, "y": 540}
     if kind == "drag":
-        step.update(to_x=750, to_y=250)
+        step.update(to_x=1440, to_y=270)
     asyncio.run(_run(runtime, [step]))
     (action,) = runtime.inputs
     w, h = size
