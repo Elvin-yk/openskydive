@@ -90,9 +90,10 @@ function Start-HoloClient {
     $env:OPENSKYDIVE_DAEMON_HOST = "127.0.0.1"
     $env:OPENSKYDIVE_DAEMON_PORT = "$daemonPort"
     $env:OPENSKYDIVE_REALTIME = $null
-    $env:OPENSKYDIVE_HUD_ALLOW_CAPTURE = $null
-    $env:OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE = $null
-    $env:OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE = $null
+    # This launcher's -Remote and -ShareSettings flags select individual windows.
+    $env:OPENSKYDIVE_HUD_ALLOW_CAPTURE = "0"
+    $env:OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE = "0"
+    $env:OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE = "0"
     $env:OPENSKYDIVE_AUTO_SPAWN = "1"
     $env:OPENSKYDIVE_GATEWAY_TOKEN = $null
     $env:OPENSKYDIVE_GATEWAY_URL = $null
@@ -102,7 +103,7 @@ function Start-HoloClient {
     $env:TRANSFORMERS_OFFLINE = "1"
     $env:PYTHONUTF8 = "1"
     $scriptName = if ($Remote) {
-        Write-Warning "Remote capture can include the orb, transcripts, approvals and annotations in screen shares and model frames."
+        Write-Warning "Remote capture can include the orb, transcripts, approvals and annotations in screen shares and recordings."
         $env:OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE = "1"
         if ($ShareSettings) {
             Write-Warning "Settings are visible to remote viewers and screen capture for this launch."

@@ -44,7 +44,7 @@ For voice, press `Ctrl+Shift+V` to start or stop listening. While listening, the
 
 ### Remote desktop visibility
 
-Windows can exclude the orb and Guide markers from remote capture. To see them and Settings over a remote connection such as UU, right-click the tray icon and check **Show the orb, annotations and Settings on remote desktop**. This applies until you uncheck it or quit the app. The following launch command shares only the orb and annotations. This reuses the local services and the same real desktop configuration.
+An ordinary Windows desktop launch with its own local daemon shows the orb, annotations and Settings in remote capture by default. Use **Show the orb, annotations and Settings on remote desktop** in the tray to change this until you quit. The Holo launcher uses explicit visibility choices. The following launch command shares only the orb and annotations. This reuses the local services and the same real desktop configuration.
 
 ```powershell
 .\examples\holo.ps1 -Engine Sglang -Action Real -Remote
@@ -56,7 +56,7 @@ The tray switch lets you open Settings over UU with no extra step. To open and s
 .\examples\holo.ps1 -Engine Sglang -Action Real -Remote -ShareSettings
 ```
 
-The HUD and shared settings window show a sharing indicator. **Remote viewers, screen recordings and model screenshots may include task text, transcripts, approvals, annotations and visible configuration fields.** Keep sensitive information off screen. If the foreground window is protected, switch to the intended application and retry the retained text manually.
+The HUD and shared settings window show a sharing indicator. **Remote viewers and screen recordings may include task text, transcripts, approvals, annotations and visible configuration fields.** The [local Windows filter](../desktop/README.md#ordinary-desktop-startup) masks shared client controls in model frames when the desktop launches its own daemon. Keep sensitive information off screen. If the foreground window is protected, switch to the intended application and retry the retained text manually.
 
 Quit from the tray and omit `-ShareSettings` to protect settings again. Omit both switches for local use. If the orb is hidden, press `Ctrl+Shift+Space` or use the tray menu to move it back to the lower-right corner of the primary display.
 

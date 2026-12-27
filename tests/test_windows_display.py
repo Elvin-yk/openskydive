@@ -56,7 +56,7 @@ def test_real_capture_requires_a_stable_layout_and_native_image(monkeypatch, cas
     runtime._camera_layout = None
     runtime._thread_local = SimpleNamespace()
     runtime._size = SIZE
-    runtime._shared_hud_bounds = lambda: None
+    runtime._shell_windows = real._ShellWindows
     first = layout(PRIMARY, LEFT)
     after = {"changed": layout(PRIMARY), "unknown": DisplayUnavailable(),
              "scaled": layout(replace(PRIMARY, scale=125), LEFT)}.get(case, first)

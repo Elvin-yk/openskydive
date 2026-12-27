@@ -13,7 +13,7 @@ A provides turn-based inference. B is an independent experiment in continuous se
 | How do drawing targets change in actions.v3.1? | [Model integration and drawing examples](protocols/README.md#drawing-integration) · [Native ellipse decision](decisions/2026-12-27-add-native-ellipse.md) |
 | How do I migrate to the single action schema? | [Require actions.v3 at every action boundary](decisions/2026-12-27-use-one-action-schema.md) |
 | How does the model see its desktop annotations? | [On-screen drawing](ARCHITECTURE.md#on-screen-drawing) · [Capture isolation](decisions/2026-12-27-isolate-model-frames.md) · [Grouped annotation decision](decisions/2026-12-27-plan-desktop-annotations.md) · [Drawing feedback decision](decisions/2026-12-27-observe-task-drawings.md) |
-| How do I see the orb and Settings over remote desktop? | [Windows tray controls](../desktop/README.md#ordinary-desktop-startup) · [Settings visibility](decisions/2026-12-27-include-settings-in-remote-visibility.md) · [Remote visibility decision](decisions/2026-12-27-toggle-remote-visibility.md) |
+| How do I see the orb and Settings over remote desktop? | [Windows tray controls](../desktop/README.md#ordinary-desktop-startup) · [Local capture filter](decisions/2026-12-27-isolate-model-frames.md) · [Settings visibility](decisions/2026-12-27-include-settings-in-remote-visibility.md) · [Remote visibility decision](decisions/2026-12-27-toggle-remote-visibility.md) |
 | How do presets, speech, caches, model providers, and action formats fit together? | [Routes and compatibility](ROUTES.md) |
 | What leaves the device and what can execute? | [Safety and data boundaries](SAFETY.md) |
 | What comes next and how can changes be rolled back? | [Roadmap](ROADMAP.md) |

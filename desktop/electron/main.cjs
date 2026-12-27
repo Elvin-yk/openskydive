@@ -24,6 +24,9 @@ const {
   systemPreferences,
 } = require("electron");
 
+const CAPTURE_FLAGS = ["OPENSKYDIVE_HUD_ALLOW_CAPTURE", "OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE",
+  "OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE"];
+
 // A named launcher or an explicitly selected profile owns its environment.
 // Keep provider routes, credentials and input permissions out of this file.
 function loadLocalDesktopPreferences() {
@@ -46,11 +49,11 @@ function loadLocalDesktopPreferences() {
     if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) throw new Error("Invalid local daemon port");
     env.OPENSKYDIVE_DAEMON_PORT = port;
   }
-  for (const key of [
-    "OPENSKYDIVE_HUD_ALLOW_CAPTURE", "OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE",
-    "OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE", "OPENSKYDIVE_HOLO_4BIT",
-  ]) {
-    if (env[key] === undefined && local[key] === "1") env[key] = "1";
+  for (const key of CAPTURE_FLAGS) {
+    if (env[key] === undefined && ["0", "1"].includes(local[key])) env[key] = local[key];
+  }
+  if (env.OPENSKYDIVE_HOLO_4BIT === undefined && local.OPENSKYDIVE_HOLO_4BIT === "1") {
+    env.OPENSKYDIVE_HOLO_4BIT = "1";
   }
 }
 
@@ -410,7 +413,18 @@ async function ensureDaemonRunning() {
   throw new Error(t("Couldn't start the local service. Check the Python environment, port and run mode."));
 }
 
+function configureCaptureVisibility() {
+  // Only a daemon launched by this shell receives its PID for local filtering.
+  // Preserve explicit launch choices, including sharing just the orb.
+  if (RUN_MODE === "real" && process.platform === "win32" && daemonProc?.pid &&
+      !CAPTURE_FLAGS.some(key => process.env[key] !== undefined)) {
+    shareHud = shareOverlay = shareSettings = true;
+  }
+}
+
 function hardenWebContents(win, allowedOrigin) {
+  // Keep native roles stable across navigation and renderer reloads.
+  win.on("page-title-updated", event => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (ev, url) => {
     try {
@@ -439,6 +453,7 @@ function createOverlayWindow(baseUrl) {
   const { x, y, width, height } = display.bounds;
 
   overlayWin = new BrowserWindow({
+    title: "OpenSkydive Overlay",
     x,
     y,
     width,
@@ -1598,6 +1613,7 @@ if (!gotLock) {
       app.quit();
       return;
     }
+    configureCaptureVisibility();
     if (RUN_MODE === "real") createOverlayWindow(baseUrl);
     createHudWindow(baseUrl);
     createSystemTray();

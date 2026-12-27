@@ -17,7 +17,7 @@ const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
 const noop = () => {};
 
 // Exercise the actual IPC handlers without starting Electron or capturing pixels.
-function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [], focus } = {}) {
+function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [], focus, spawned = false } = {}) {
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => { ipcMain[name] = handler; };
   class Window extends EventEmitter {
@@ -61,6 +61,8 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
   const windows = vm.runInNewContext(main + `
     uiBaseUrl = "http://localhost";
     setupIpc();
+    daemonProc = ${spawned ? "{ pid: 78 }" : "null"};
+    configureCaptureVisibility();
     createOverlayWindow(uiBaseUrl);
     createHudWindow(uiBaseUrl);
     ({ buildTrayMenu, hudWin, overlayWin, openWelcomeWindow, get welcomeWin() { return welcomeWin; }, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
@@ -320,6 +322,46 @@ function sharingMenu({ windows, menus }) {
     language: template.find(item => item.label === "Interface language"),
   };
 }
+
+test("Windows desktop shares its own shell by default only with the child daemon", () => {
+  for (const spawned of [true, false]) {
+    const session = desktop(undefined, undefined, { spawned });
+    const { windows, ipcMain } = session;
+    assert.equal(sharingMenu(session).main.checked, spawned);
+    assert.equal(windows.settingsWin, null);
+    ipcMain.emit("settings:open");
+    windows.openWelcomeWindow();
+    assert.ok(windows.welcomeWin.protected);
+    for (const win of [windows.hudWin, windows.overlayWin, windows.settingsWin]) {
+      assert.equal(win.protected, !spawned);
+      let prevented = false;
+      win.emit("page-title-updated", { preventDefault() { prevented = true; } }, "Other title");
+      assert.equal(prevented, true);
+    }
+    assert.equal(ipcMain["skydive:config"]().shareSettings, spawned);
+    sharingMenu(session).main.click();
+    assert.equal(sharingMenu(session).main.checked, !spawned);
+    assert.equal(windows.settingsWin.protected, spawned);
+  }
+});
+
+test("an explicit subset or a private local preference overrides the Windows default", () => {
+  const privateSession = desktop(undefined, undefined, {
+    spawned: true, env: { npm_lifecycle_event: "start" }, localFile: "OPENSKYDIVE_HUD_ALLOW_CAPTURE=0",
+  });
+  privateSession.ipcMain.emit("settings:open");
+  const { hudWin, overlayWin, settingsWin } = privateSession.windows;
+  assert.ok(hudWin.protected && overlayWin.protected && settingsWin.protected);
+  assert.equal(sharingMenu(privateSession).main.checked, false);
+  const subset = desktop("1", undefined, { spawned: true });
+  subset.ipcMain.emit("settings:open");
+  assert.equal(subset.windows.hudWin.protected, false);
+  assert.ok(subset.windows.settingsWin.protected && subset.windows.overlayWin.protected);
+  for (const mode of ["browser", "demo", "virtual"]) {
+    const { ipcMain } = desktop(undefined, undefined, { spawned: true, env: { OPENSKYDIVE_MODE: mode } });
+    assert.equal(ipcMain["skydive:config"]().shareSettings, false);
+  }
+});
 
 test("one tray switch updates the orb, marks and open Settings and preserves the draft", () => {
   const session = desktop();

@@ -77,19 +77,19 @@ Open the HUD history to check the selected planner and its first proposed action
 
 Windows control hints have a separate switch. Save the action connection first and check Data destinations before enabling sharing. Up to 48 filtered foreground names, roles and centers can accompany an action request. Changing the recipient or enabling Vision only clears consent. See the [Windows trial and recovery options](../QUICKSTART.md#windows-control-assistance).
 
-On Windows, right-click the tray icon and check **Show the orb, annotations and Settings on remote desktop**. The switch applies immediately to open windows and to Settings opened later. Remote viewers and recordings may see configuration fields. The setup guide stays protected unless you also check **Also show the setup guide**. Uncheck the main item to protect all windows. The next launch uses the original startup preferences.
+With a Windows real desktop and a daemon started by this shell, **remote viewers and recordings can see the orb, task text, approvals, annotations and visible Settings fields by default**. Right-click the tray icon and uncheck **Show the orb, annotations and Settings on remote desktop** to enable window-wide capture protection. The switch updates open windows and Settings opened later. The setup guide stays protected unless you also check **Also show the setup guide**. Restarting restores startup preferences. Protection depends on the capture tool.
 
-For local development, plain `npm start` can read an untracked `desktop/.env.local`. To make the same windows visible locally and over remote desktop, use these entries only if you trust everyone who can see the screen:
+The local Windows daemon filters its own screenshots separately. It masks the launching shell's shared controls before returning an image. Move the orb or close Settings if a target is covered. These masks cannot recover hidden desktop pixels. A separately started service has no shell identity and retains private startup defaults. Explicitly sharing with such a service may also expose client controls to the model.
+
+For local development, plain `npm start` can read an untracked `desktop/.env.local`. Use these entries for private startup.
 
 ```dotenv
-OPENSKYDIVE_HUD_ALLOW_CAPTURE=1
-OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE=1
-OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE=1
+OPENSKYDIVE_HUD_ALLOW_CAPTURE=0
+OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE=0
+OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE=0
 ```
 
-Screen capture can now include task text, approvals, annotations and visible settings. Sharing settings also requires sharing the HUD. Remove these entries to restore private startup defaults. The file also accepts `OPENSKYDIVE_HOME` and `OPENSKYDIVE_PYTHON` (paths relative to `desktop` or absolute), and `OPENSKYDIVE_DAEMON_PORT`. Environment variables take precedence. An explicit `OPENSKYDIVE_HOME` or a named launch script skips these local preferences entirely.
-
-On Windows the local runtime masks the shared HUD in its own screenshots. Remote viewers still see the orb, task text and approval prompts. If the orb covers a target, move it before retrying. The HUD mask does not hide other windows or protect recordings made by other programs.
+Any explicit capture flag selects individual windows for sharing. Use `1` to share a window. Sharing Settings also requires sharing the HUD. Remove all three entries to restore the platform default. The file also accepts `OPENSKYDIVE_HOME` and `OPENSKYDIVE_PYTHON` (paths relative to `desktop` or absolute), and `OPENSKYDIVE_DAEMON_PORT`. Environment variables take precedence. An explicit `OPENSKYDIVE_HOME` or a named launch script skips these local preferences entirely.
 
 The ordinary `npm start` launches the Python daemon. To use local refinement, enable **Holo** in Settings, enter a local checkpoint directory and select precision and loading mode. Follow the [dual NF4 setup](../docs/V4_LOCAL.md#optional-dual-nf4-experiment) for merged 4-bit weights. The **Auto** precision option reads `OPENSKYDIVE_HOLO_4BIT=1` from the startup environment or the same preferences file. The daemon starts a separate local process in its Python environment. The HUD opens independently. The settings panel shows loading stages, memory use, last query time and controls to load, restart or release the model. Unloading suspends automatic loading for this run.
 
