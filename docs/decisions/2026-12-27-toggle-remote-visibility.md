@@ -1,7 +1,7 @@
 # Switch remote visibility from the Windows tray
 
 - **Date** 2026-12-27
-- **Status** Accepted
+- **Status** Accepted, with the Settings opt-in [superseded by the combined switch](2026-12-27-include-settings-in-remote-visibility.md)
 
 ## Context and evidence
 

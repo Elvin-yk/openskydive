@@ -44,13 +44,13 @@ For voice, press `Ctrl+Shift+V` to start or stop listening. While listening, the
 
 ### Remote desktop visibility
 
-Windows can exclude the orb and Guide markers from remote capture. To see both over a remote connection such as UU, right-click the tray icon and check **Show the orb and annotations on remote desktop**. This applies until you uncheck it or quit the app. You can also start the client with the opt-in switch. This reuses the local services and the same real desktop configuration.
+Windows can exclude the orb and Guide markers from remote capture. To see them and Settings over a remote connection such as UU, right-click the tray icon and check **Show the orb, annotations and Settings on remote desktop**. This applies until you uncheck it or quit the app. The following launch command shares only the orb and annotations. This reuses the local services and the same real desktop configuration.
 
 ```powershell
 .\examples\holo.ps1 -Engine Sglang -Action Real -Remote
 ```
 
-To adjust settings over UU, reopen the tray menu and check **Also show Settings and the setup guide**. If you use the launch switch below, Settings opens automatically. Sending a task from the orb hides it without saving the draft. Save any changes you want to apply first.
+The tray switch lets you open Settings over UU with no extra step. To open and share Settings automatically at launch, use the command below. Sending a task from the orb hides it without saving the draft. Save any changes you want to apply first.
 
 ```powershell
 .\examples\holo.ps1 -Engine Sglang -Action Real -Remote -ShareSettings

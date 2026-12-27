@@ -77,7 +77,7 @@ Open the HUD history to check the selected planner and its first proposed action
 
 Windows control hints have a separate switch. Save the action connection first and check Data destinations before enabling sharing. Up to 48 filtered foreground names, roles and centers can accompany an action request. Changing the recipient or enabling Vision only clears consent. See the [Windows trial and recovery options](../QUICKSTART.md#windows-control-assistance).
 
-On Windows, right-click the tray icon and check **Show the orb and annotations on remote desktop**. The change takes effect during the current session. Open the menu again and check **Also show Settings and the setup guide** only if everyone watching can see those windows. Uncheck the first item to protect all windows. On the next launch the original startup preferences apply.
+On Windows, right-click the tray icon and check **Show the orb, annotations and Settings on remote desktop**. The switch applies immediately to open windows and to Settings opened later. Remote viewers and recordings may see configuration fields. The setup guide stays protected unless you also check **Also show the setup guide**. Uncheck the main item to protect all windows. The next launch uses the original startup preferences.
 
 For local development, plain `npm start` can read an untracked `desktop/.env.local`. To make the same windows visible locally and over remote desktop, use these entries only if you trust everyone who can see the screen:
 

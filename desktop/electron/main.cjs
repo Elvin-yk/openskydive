@@ -74,6 +74,7 @@ const VITE_DEV_URL = app.isPackaged ? "" : process.env.VITE_DEV_SERVER_URL || ""
 let shareHud = RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE === "1";
 let shareOverlay = process.env.OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE === "1";
 let shareSettings = shareHud && process.env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE === "1";
+let shareSetup = process.platform !== "win32" && shareSettings;
 const ORB_COLLAPSED_SIZE = 92;
 
 let hudWin = null;
@@ -733,8 +734,8 @@ function openWelcomeWindow(step = "") {
   });
   welcomeWin.removeMenu();
   hardenWebContents(welcomeWin, uiBaseUrl);
-  // This page accepts credentials, so it follows the settings window's capture rule.
-  if (RUN_MODE === "real" && !shareSettings) {
+  // The Windows tray requires a separate opt-in for the credential entry page.
+  if (RUN_MODE === "real" && !shareSetup) {
     try {
       welcomeWin.setContentProtection(true);
     } catch (_) {
@@ -856,7 +857,7 @@ function openSettingsWindow() {
   settingsWin.removeMenu();
   hardenWebContents(settingsWin, uiBaseUrl);
 
-  // Sharing the orb alone must keep configuration details protected.
+  // A tray click can precede the first opening of Settings.
   if (RUN_MODE === "real" && !shareSettings) {
     try {
       settingsWin.setContentProtection(true);
@@ -981,9 +982,9 @@ function permissionsItem() {
 }
 
 // Only a native menu click can change capture protection during a session.
-function setRemoteVisibility(visible, settings) {
+function setRemoteVisibility(visible, setup = false) {
   const windows = [
-    [settingsWin, settings], [welcomeWin, settings],
+    [settingsWin, visible], [welcomeWin, setup],
     [overlayWin, visible], [hudWin, visible],
   ];
   let failed = false;
@@ -1007,32 +1008,32 @@ function setRemoteVisibility(visible, settings) {
         win.hide();
       }
     }
-    visible = settings = false;
+    visible = setup = false;
     dialog.showErrorBox("OpenSkydive", t("Could not change remote visibility. Check your screen sharing app before continuing."));
   }
-  shareHud = shareOverlay = visible;
-  shareSettings = settings;
+  shareHud = shareOverlay = shareSettings = visible;
+  shareSetup = setup;
   for (const win of [hudWin, settingsWin]) {
     if (win && !win.isDestroyed()) {
-      win.webContents.send("skydive:sharing", win === hudWin ? shareHud : shareSettings);
+      win.webContents.send("skydive:sharing", visible);
     }
   }
 }
 
 function remoteVisibilityItems() {
   if (RUN_MODE !== "real" || process.platform !== "win32") return [];
-  const visible = shareHud && shareOverlay;
+  const visible = shareHud && shareOverlay && shareSettings;
   const items = [{
-    label: t("Show the orb and annotations on remote desktop"),
+    label: t("Show the orb, annotations and Settings on remote desktop"),
     type: "checkbox",
     checked: visible,
-    click: () => setRemoteVisibility(!visible, !visible && shareSettings),
+    click: () => setRemoteVisibility(!visible),
   }];
   if (visible) items.push({
-    label: t("Also show Settings and the setup guide"),
+    label: t("Also show the setup guide"),
     type: "checkbox",
-    checked: shareSettings,
-    click: () => setRemoteVisibility(true, !shareSettings),
+    checked: shareSetup,
+    click: () => setRemoteVisibility(true, !shareSetup),
   });
   return items;
 }

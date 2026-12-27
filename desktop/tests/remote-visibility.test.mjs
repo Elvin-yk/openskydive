@@ -30,6 +30,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     isAlwaysOnTop = () => true;
     isDestroyed = () => false;
     isVisible = () => this.visible;
+    isMinimized = () => false;
     isFocused = () => this.focused;
     getNativeWindowHandle = () => Buffer.from([27, 0, 0, 0, 0, 0, 0, 0]);
     blur = () => { this.focused = false; this.emit("blur"); };
@@ -312,60 +313,86 @@ function sharingMenu({ windows, menus }) {
   windows.buildTrayMenu();
   const template = menus.pop();
   return {
-    main: template.find(item => item.label === "Show the orb and annotations on remote desktop"),
-    settings: template.find(item => item.label === "Also show Settings and the setup guide"),
+    main: template.find(item => item.label === "Show the orb, annotations and Settings on remote desktop"),
+    setup: template.find(item => item.label === "Also show the setup guide"),
   };
 }
 
-test("the tray toggles live capture with a separate opt-in for credentials", () => {
+test("one tray switch updates the orb, marks and open Settings and preserves the draft", () => {
   const session = desktop();
   const { windows, ipcMain, env } = session;
   const hud = [], settings = [];
-  windows.hudWin.webContents.send = (...args) => hud.push(args);
   const read = () => ipcMain["skydive:config"]();
   const menu = () => sharingMenu(session);
-  assert.equal(menu().main.type, "checkbox");
-  assert.equal(menu().main.checked, false);
-  assert.equal(menu().settings, undefined);
-  menu().main.click();
-  assert.equal(menu().main.checked, true);
-  assert.ok(!windows.hudWin.protected && !windows.overlayWin.protected);
-  assert.deepEqual(hud.at(-1), ["skydive:sharing", true]);
-  assert.ok(read().shareHud && !read().shareSettings);
-  assert.equal(env.OPENSKYDIVE_HUD_ALLOW_CAPTURE, undefined);
   ipcMain.emit("settings:open");
   windows.openWelcomeWindow();
-  windows.settingsWin.webContents.send = (...args) => settings.push(args);
-  assert.ok(windows.settingsWin.protected && windows.welcomeWin.protected);
-  menu().settings.click();
-  assert.ok(read().shareSettings && menu().settings.checked);
-  assert.ok(!windows.settingsWin.protected && !windows.welcomeWin.protected);
-  assert.deepEqual(settings.at(-1), ["skydive:sharing", true]);
-  menu().main.click();
-  assert.ok(!read().shareHud && !read().shareSettings);
-  assert.ok(windows.hudWin.protected && windows.overlayWin.protected);
-  assert.ok(windows.settingsWin.protected && windows.welcomeWin.protected);
-  assert.deepEqual(hud.at(-1), ["skydive:sharing", false]);
-  assert.deepEqual(settings.at(-1), ["skydive:sharing", false]);
-  menu().main.click();
-  assert.ok(!menu().settings.checked && windows.settingsWin.protected);
+  const draft = windows.settingsWin;
+  windows.hudWin.webContents.send = (...args) => hud.push(args);
+  draft.webContents.send = (...args) => settings.push(args);
+  ipcMain.emit("settings:unsaved", { sender: draft.webContents }, true);
+  assert.equal(menu().main.type, "checkbox");
+  assert.equal(menu().main.checked, false);
+  assert.equal(menu().setup, undefined);
+  for (const visible of [true, false, true]) {
+    menu().main.click();
+    assert.equal(menu().main.checked, visible);
+    assert.equal(read().shareHud, visible);
+    assert.equal(read().shareSettings, visible);
+    assert.deepEqual(hud.at(-1), ["skydive:sharing", visible]);
+    assert.deepEqual(settings.at(-1), ["skydive:sharing", visible]);
+    assert.equal(windows.settingsWin, draft);
+    assert.ok(draft.visible);
+    for (const win of [windows.hudWin, windows.overlayWin, draft]) {
+      assert.equal(win.protected, !visible);
+    }
+    assert.ok(windows.welcomeWin.protected);
+    if (visible) {
+      assert.equal(menu().setup.checked, false);
+      menu().setup.click();
+      assert.ok(!windows.welcomeWin.protected && !draft.protected);
+    }
+  }
+  assert.equal(env.OPENSKYDIVE_HUD_ALLOW_CAPTURE, undefined);
+  assert.equal(env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE, undefined);
+  ipcMain.emit("settings:close");
+  assert.deepEqual(settings.at(-1), ["settings:confirm-close"]);
+});
+
+test("Settings opened later follows the tray and still hides before task submission", async () => {
+  const session = desktop("1", "0", { env: { OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE: "1" } });
+  const { ipcMain, windows } = session;
+  assert.equal(sharingMenu(session).main.checked, false);
+  sharingMenu(session).main.click();
+  assert.equal(windows.settingsWin, null);
+  ipcMain.emit("settings:open");
+  const draft = windows.settingsWin;
+  assert.ok(draft.visible && !draft.protected);
+  assert.ok(await ipcMain["hud:yield-focus"]({ sender: windows.hudWin.webContents }));
+  assert.equal(draft.visible, false);
+  sharingMenu(session).main.click();
+  assert.ok(draft.protected && !draft.visible);
+  ipcMain.emit("settings:open");
+  assert.ok(draft.visible && draft.protected);
 });
 
 test("the tray reflects launch switches and rolls back an incomplete change", () => {
-  const session = desktop("1", "0", { env: { OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE: "1" } });
+  const session = desktop("1", "1", { env: { OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE: "1" } });
   assert.ok(sharingMenu(session).main.checked);
+  session.windows.openWelcomeWindow();
+  assert.ok(session.windows.welcomeWin.protected);
   sharingMenu(session).main.click();
   session.windows.overlayWin.setContentProtection = () => {};
   sharingMenu(session).main.click();
   assert.equal(session.errors.length, 1);
   assert.ok(!sharingMenu(session).main.checked);
   assert.ok(session.windows.hudWin.protected && session.windows.overlayWin.protected);
+  assert.ok(session.windows.settingsWin.protected && session.windows.welcomeWin.protected);
   for (const mode of ["demo", "virtual", "browser"]) {
     assert.equal(sharingMenu(desktop(null, null, { env: { OPENSKYDIVE_MODE: mode } })).main, undefined);
   }
 });
 
-test("sharing settings requires both switches and hides the draft on handoff", async () => {
+test("startup retains the explicit launch flags and hides the settings draft on handoff", async () => {
   for (const [hud, settings] of [["0", "0"], ["0", "1"], ["1", "0"], ["1", "1"]]) {
     const { windows, ipcMain } = desktop(hud, settings);
     const shared = hud === "1" && settings === "1";
