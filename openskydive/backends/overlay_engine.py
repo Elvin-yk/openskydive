@@ -60,6 +60,7 @@ import random
 import re
 import threading
 import time
+import weakref
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Iterable, Sequence
@@ -249,6 +250,21 @@ class OverlayResult:
     ok: bool = True
     detail: str = ""
     data: dict[str, Any] | None = None
+
+
+@dataclass
+class _DrawingPatch:
+    """Only the painted pixels of a held scene, valid against one protected reference."""
+    reference: weakref.ReferenceType[Image.Image]
+    style: str
+    items: list[dict[str, Any]]
+    box: tuple[int, int, int, int]
+    mask: Image.Image
+    pixels: Image.Image
+
+    def intersects(self, boxes: tuple) -> bool:
+        x0, y0, x1, y1 = self.box
+        return any(x0 < right and left < x1 and y0 < bottom and top < y1 for left, top, right, bottom in boxes)
 
 
 @dataclass
@@ -1201,6 +1217,7 @@ class OverlayEngine:
         self._canvases: dict[str, _Canvas] = {}
         self._drawing_items: set[int] | None = None
         self._previous_drawing: set[int] = set()
+        self._drawing_patch: _DrawingPatch | None = None
         self._active_canvas = "default"
         self._canvases["default"] = _Canvas(id="default", title="Default", created_at=time.monotonic())
 
@@ -1352,6 +1369,7 @@ class OverlayEngine:
         """Start the normal display timeout together for the remaining marks."""
         with self._lock:
             held, self._drawing_items = self._drawing_items, None
+            self._drawing_patch = None
             self._previous_drawing = held or set()
             if not held:
                 return
@@ -1372,6 +1390,8 @@ class OverlayEngine:
             canvas = self._canvases[self._active_canvas]
             held = self._drawing_items or set()
             items = [copy.deepcopy(item) for item in canvas.items if id(item) in held]
+            patch = self._drawing_patch
+            style = self.render_style
         masks = background.info.get("_client_masks", ())
         if not items and not masks:
             return background
@@ -1380,26 +1400,63 @@ class OverlayEngine:
         # unavailable pixels without disclosing window identities or captions.
         for left, top, right, bottom in masks:
             w, h = right - left, bottom - top
-            patch = Image.new("RGB", (w, h), (40, 40, 40))
-            pen = ImageDraw.Draw(patch)
+            hatch = Image.new("RGB", (w, h), (40, 40, 40))
+            pen = ImageDraw.Draw(hatch)
             spacing = max(12, self.height // 50)
             for x in range(-h, w, spacing):
                 pen.line((x, h, x + h, 0), fill=(79, 79, 79), width=max(2, spacing // 5))
-            result.paste(patch, (left, top))
-        if items and reference is not None and background.info.get("_client_overlay_visible"):
-            # A visible overlay might contain no marks, some marks or a previous
-            # revision. Restore only actual ink pixels before blending once.
-            # Keep holes, unpainted desktop pixels and new privacy masks fresh.
-            coverage, brush = self._new_layer()
+            result.paste(hatch, (left, top))
+        if not items or reference is None or not background.info.get("_client_overlay_visible"):
+            draw = ImageDraw.Draw(result, "RGBA")
             for item in items:
-                self._draw_item(item, brush)
-            footprint = coverage.getchannel("A").point([0] + [255] * 255)
-            for box in (*masks, *reference.info.get("_client_masks", ())):
-                footprint.paste(0, box)
-            result.paste(reference, (0, 0), footprint)
+                self._draw_item(item, draw)
+            return result
+
+        # A shared capture can contain any prefix of the last paint. Reuse
+        # only pixels whose background is fixed to the protected reference.
+        protected = (*masks, *reference.info.get("_client_masks", ()))
+        if patch and (patch.reference() is not reference or patch.style != style
+                      or items[:len(patch.items)] != patch.items or patch.intersects(protected)):
+            patch = None
+        pending = items[len(patch.items):] if patch else items
+        if not pending:
+            result.paste(patch.pixels, patch.box, patch.mask)
+            return result
+
+        coverage, brush = self._new_layer()
+        for item in pending:
+            self._draw_item(item, brush)
+        if patch:
+            coverage.paste((0, 0, 0, 255), patch.box, patch.mask)
+        box = coverage.getbbox()
+        if box is None:
+            return result
+        # A pixel is either restored or untouched. Use a binary mask so
+        # translucent strokes are blended only by the actual paint operation.
+        mask = coverage.crop(box).getchannel("A").point([0] + [255] * 255, mode="1")
+        del brush, coverage
+        # Protected regions can move between frames. Always use the current
+        # pixels there and avoid retaining any pixels from inside a mask.
+        left, top, _, _ = box
+        masked = False
+        for x0, y0, x1, y1 in protected:
+            if x0 < box[2] and left < x1 and y0 < box[3] and top < y1:
+                masked = True
+                mask.paste(0, (x0 - left, y0 - top, x1 - left, y1 - top))
+        result.paste(reference.crop(box), box, mask)
+        if patch:
+            result.paste(patch.pixels, patch.box, patch.mask)
         draw = ImageDraw.Draw(result, "RGBA")
-        for item in items:
+        for item in pending:
             self._draw_item(item, draw)
+        if not masked:
+            pixels = Image.new("RGB", mask.size)
+            pixels.paste(result.crop(box), (0, 0), mask)
+            updated = _DrawingPatch(weakref.ref(reference), style, items, box, mask, pixels)
+            with self._lock:
+                if (not self._closed and self._drawing_items is held and self.render_style == style
+                        and self.drawing_ids() == tuple(item["id"] for item in items)):
+                    self._drawing_patch = updated
         return result
 
     def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
@@ -1505,6 +1562,7 @@ class OverlayEngine:
             if self._closed:
                 return
             self._lift_locked(time.monotonic())
+            self._drawing_patch = None
             self._closed = True
 
     # ------------------------------------------------------------- internals
@@ -1585,7 +1643,8 @@ class OverlayEngine:
     # -- item placement / removal / selection refs ---------------------------
     def _handle_removed(self, canvas: _Canvas, item: dict[str, Any]) -> None:
         self._previous_drawing.discard(id(item))
-        if self._drawing_items is not None:
+        if self._drawing_items is not None and id(item) in self._drawing_items:
+            self._drawing_patch = None
             self._drawing_items.discard(id(item))
         iid = item.get("id")
         if (
