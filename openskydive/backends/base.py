@@ -7,10 +7,14 @@ import copy
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from PIL import Image
 
 from ..actions import Action
+
+if TYPE_CHECKING:
+    from .overlay_engine import OverlayEngine
 
 
 @dataclass
@@ -105,9 +109,11 @@ class Runtime(ABC):
         clamp_policy: str = "reject",
         closed_loop_reobserve: bool = True,
     ) -> dict:
-        """Client compatibility protocol v2 capability advertisement."""
+        """Advertise the current client compatibility profile."""
+        from ..protocol.client_v2 import CLIENT_PROTOCOL
+
         return {
-            "protocol": "openskydive.client_compat.v2",
+            "protocol": CLIENT_PROTOCOL,
             "accepted_formats": list(accepted_formats or self.SUPPORTED_FORMATS),
             "accepted_coord_spaces": ["norm1000", "unit_float", "pixel"],
             "supported_action_types": list(
@@ -208,6 +214,10 @@ class Runtime(ABC):
 
     def clear_annotations(self) -> None:
         pass
+
+    def drawing_overlay(self) -> OverlayEngine | None:
+        """Return the engine that owns marks for this target, if supported."""
+        return None
 
     def overlay_snapshot(self) -> dict | None:
         """Return a transport-safe snapshot of the active overlay scene, if any."""

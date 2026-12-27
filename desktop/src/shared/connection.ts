@@ -12,7 +12,7 @@ export const QWEN4_LICENSE = "Apache-2.0";
 export const QWEN4_ENGINE = "SGLang 1.0.1";
 export const GATEWAY_FRAME_WIDTHS = [0, 1280, 1920] as const;
 
-// Canonical openskydive.actions.v3 action names. A gateway may expose only a
+// Canonical openskydive.actions.v3.1 action names. A gateway may expose only a
 // negotiated subset; the client never claims the others.
 export const CANONICAL_ACTIONS_V3 = [
   "open_app", "click", "double_click", "right_click", "middle_click", "move", "drag",

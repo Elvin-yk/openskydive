@@ -100,7 +100,7 @@ model-specific coercion or task-keyword rules; prompts instruct canonical intege
 
 `Qwen4Adapter` advertises only what it implements:
 
-- `actions`: the canonical `openskydive.actions.v3` set accepted by the negotiated v2 parser.
+- `actions`: the canonical `openskydive.actions.v3.1` set accepted by the negotiated v2 parser.
 - `max_actions=3`: up to three actions per response (chunk parsing; **not** a claim of MTP decode).
 - `confidence=true`: optional single response-level scalar in `[0, 100]` is parsed and passed
   through; per-action arrays/duplicates are rejected. Can be disabled with

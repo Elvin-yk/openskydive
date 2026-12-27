@@ -9,7 +9,7 @@ from typing import AsyncIterator
 import aiohttp
 
 from .base import (
-    DIRECT_FRAME_MAX_WIDTH,
+    ActionEnvelopeError, DIRECT_FRAME_MAX_WIDTH,
     THINKING_TOKEN_LIMIT, PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text, build_system_prompt,
     prepare_screen_jpeg,
 )
@@ -29,19 +29,21 @@ def _messages_url(base_url: str) -> str:
 _THINKING = ("thinking", "redacted_thinking")
 
 
-def _check_message(message: dict, *, initial: bool = False) -> None:
+def _check_message(message: dict, *, initial: bool = False, drawing: bool = False) -> None:
     if (not isinstance(message, dict) or message.get("type", "message") != "message"
             or message.get("role", "assistant") != "assistant" or message.get("error") is not None
             or not isinstance(message.get("content", []), list)):
         raise ProviderError("Invalid Anthropic message.")
     if initial and (message.get("content") or message.get("stop_reason") is not None):
         raise ProviderError("Invalid Anthropic stream start.")
+    if drawing and message.get("stop_reason") == "max_tokens":
+        raise ActionEnvelopeError("truncated")
     if message.get("stop_reason") not in (None, "end_turn"):
         raise ProviderError("Anthropic rejected or truncated the response.")
 
 
-def _message_text(message: dict) -> str:
-    _check_message(message)
+def _message_text(message: dict, *, drawing: bool = False) -> str:
+    _check_message(message, drawing=drawing)
     text = VisibleText()
     for block in message.get("content", []):
         if not isinstance(block, dict):
@@ -53,7 +55,7 @@ def _message_text(message: dict) -> str:
     return text.result()
 
 
-async def _stream_text(resp: aiohttp.ClientResponse, usage: Usage) -> str:
+async def _stream_text(resp: aiohttp.ClientResponse, usage: Usage, *, drawing: bool = False) -> str:
     """Accept only text from a complete assistant message, including its final stop."""
     text = VisibleText()
     started = ended = stopped = False
@@ -87,6 +89,8 @@ async def _stream_text(resp: aiohttp.ClientResponse, usage: Usage) -> str:
             if isinstance(counts, dict):
                 usage.output_tokens = _to_int(counts.get("output_tokens"), usage.output_tokens)
             delta = event.get("delta")
+            if drawing and isinstance(delta, dict) and delta.get("stop_reason") == "max_tokens":
+                raise ActionEnvelopeError("truncated")
             if not isinstance(delta, dict) or delta.get("stop_reason") != "end_turn":
                 raise ProviderError("Anthropic rejected or truncated the response.")
             ended = True
@@ -180,9 +184,9 @@ class AnthropicProvider(Provider):
                     usage = data.get("usage")
                     if isinstance(usage, dict):
                         self.last_usage = Usage(_to_int(usage.get("input_tokens")), _to_int(usage.get("output_tokens")))
-                    text = _message_text(data)
+                    text = _message_text(data, drawing=ctx.drawing)
                 else:
-                    text = await _stream_text(resp, self.last_usage)
+                    text = await _stream_text(resp, self.last_usage, drawing=ctx.drawing)
                 yield validate_pixel_reply(text)
         except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
             raise ProviderError(f"Could not reach Anthropic: {exc}") from exc

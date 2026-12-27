@@ -100,6 +100,7 @@ ANNOTATE_CASES = [
     ("highlight", dict(x=40, y=40, to_x=140, to_y=80, color="#fbbf24")),
     ("text", dict(x=20, y=20, text="Hello", color="white", size=20)),
     ("line", dict(x=20, y=120, to_x=200, to_y=120, color="lime")),
+    ("ellipse", dict(x=60, y=40, to_x=170, to_y=90, rotation_degrees=35, color="blue", fill="red")),
     ("arc", dict(x=100, y=100, radius=40, start_degrees=0, end_degrees=180, color="red")),
     ("polyline", dict(points=[[20, 20], [80, 60], [160, 30]], color="red", fill="yellow")),
     ("label", dict(x=30, y=30, text="Label", color="white")),

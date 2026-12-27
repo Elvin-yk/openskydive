@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/wr-web/openskydive/main/docs/protocols/schemas/model-output-profile-v2.schema.json",
-  "title": "OpenSkydive Model Output Profile v2",
+  "title": "OpenSkydive Model Output Profile v2.1",
   "type": "object",
   "required": ["protocol", "format", "coord_space", "supported_action_types"],
   "additionalProperties": false,
   "properties": {
-    "protocol": {"const": "openskydive.model_output.v2"},
+    "protocol": {"const": "openskydive.model_output.v2.1"},
     "format": {"enum": ["json", "compact", "action_tokens"]},
     "coord_space": {
       "enum": ["norm1000", "unit_float", "pixel", "grid100"]

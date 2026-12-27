@@ -58,6 +58,8 @@ from ..actions import Action, ActionError, ParsedPlan, parse_plans
 logger = logging.getLogger("openskydive.gateway.sglang")
 from ..compact_v2 import SYSTEM_PROMPT_COMPACT, compact_system_prompt, parse_compact_commands_v2
 from ..control_hints import control_context
+from ..drawing import DRAWING_GUIDE, MAX_DRAWING_ACTIONS, additive_marks, drawing_budget, drawing_instructions
+from ..protocol.client_v2 import build_profile, parse_response_v2
 from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
@@ -70,6 +72,7 @@ from ..protocol import (
 )
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES, NORM_MAX
 from ..providers.action_schema import V3_GUIDE, action_properties
+from ..providers.base import ActionEnvelopeError
 from ..providers.sse import iter_sse_data
 from .adapters import (
     AdapterCapabilities,
@@ -112,7 +115,7 @@ _CMD_PATTERN = (
     r"|open_app\s+[^\n]+"
     r"|wait\s+\d{1,5}"
     r"|annotate\s+(circle|arrow|rect|highlight|text)\s+\d{1,4}\s+\d{1,4}(\s+[^\n]+)?"
-    r"|(pen[2-7]?|eraser|ink|polyline|arc|line|box|circle|label|platter|selection|bg|text1)\s+[^\n]+"
+    r"|(pen[2-7]?|eraser|ink|polyline|arc|line|box|circle|ellipse|label|platter|selection|bg|text1)\s+[^\n]+"
     r"|(ink_move|ink_down|stroke|hold|append|canvas|confirm|task_activate|task_dismiss|task_finish|key_down|wait_until)\s+[^\n]+"
     r"|(mouse_down|mouse_up|key_up|ink_up|fill|inspect|review)(\s+[^\n]+)?"
     r"|release|canvas_list|clear|confirm_cancel|stop|hangup"
@@ -136,6 +139,8 @@ def _compact_constraint(metadata: dict[str, Any]) -> str:
         return _REVIEW_REGEX
     if metadata.get("requires_annotation") is True:
         return _ANNOTATION_REGEX
+    if metadata.get("drawing") is True:
+        return rf"{SGLANG_COMPACT_REGEX}(\n{_CMD_PATTERN})?"
     return SGLANG_COMPACT_REGEX
 
 SGLANG_JSON_NORM1000_SYSTEM_PROMPT = """You are OpenSkydive, a fast real-time desktop agent.
@@ -154,7 +159,7 @@ Actions:
 - {"type":"type","text":"..."}
 - {"type":"key","keys":"ctrl+l"} (enter, ctrl+l, alt+tab, alt+f4, win, up, down, left, right)
 - {"type":"wait","duration_ms":int}
-- {"type":"annotate","shape":"circle|arrow|rect|highlight|text","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
+- {"type":"annotate","shape":"circle|ellipse|arrow|rect|highlight|text|line|arc|polyline|label|platter","x":int,"y":int,"to_x":int,"to_y":int,"text":"..."}
 - {"type":"ask","text":"..."}
 - {"type":"done","text":"..."}
 
@@ -411,13 +416,15 @@ def _pcm16_to_wav_b64(pcm16: bytes) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _extract_delta_text(event: dict[str, Any]) -> str:
+def _extract_delta_text(event: dict[str, Any], *, drawing: bool = False) -> str:
     choices = event.get("choices")
     if not isinstance(choices, list) or not choices:
         return ""
     first = choices[0]
     if not isinstance(first, dict):
         return ""
+    if drawing and first.get("finish_reason") == "length":
+        raise ActionEnvelopeError("truncated")
     delta = first.get("delta")
     if isinstance(delta, dict):
         content = delta.get("content")
@@ -870,7 +877,8 @@ class SGLangRealtimeSession(AdapterSession):
             lines.append("The requested text has already been sent once. Inspect the result. "
                          "Reply done if visible or ask if uncertain. Do not input the text again.")
         if self.fmt == "compact":
-            lines.append("What is the next action? Reply with one compact command line only.")
+            lines.append("Reply with Compact drawing commands only." if DRAWING_GUIDE in observation
+                         else "What is the next action? Reply with one compact command line only.")
         elif self.fmt == "ui-tars":
             lines.append("What is the next action? Reply with Thought: and Action: only.")
         else:
@@ -988,6 +996,7 @@ class SGLangRealtimeSession(AdapterSession):
         *,
         temperature: float = 0.0,
         compact_regex: str = SGLANG_COMPACT_REGEX,
+        drawing_tokens: int = 0,
     ) -> AsyncIterator[tuple[str, Any]]:
         """Stream token deltas and usage from SGLang with automatic 400/422 capability fallback."""
         http = self._ensure_http()
@@ -998,6 +1007,9 @@ class SGLangRealtimeSession(AdapterSession):
             if cancel_ev.is_set():
                 raise asyncio.CancelledError()
             payload = self._build_payload(cur_messages, temperature=temperature, compact_regex=compact_regex)
+            if drawing_tokens:
+                payload["max_tokens"] = max(drawing_tokens, payload["max_tokens"])
+            pending: list[str] = []
             async with http.post(url, headers=self._headers(), json=payload, allow_redirects=False) as resp:
                 if resp.status in (400, 422):
                     # A capability rejection may echo the request. Inspect a
@@ -1028,7 +1040,7 @@ class SGLangRealtimeSession(AdapterSession):
                 if "text/event-stream" not in ctype and "application/json" in ctype:
                     data = await resp.json(content_type=None)
                     if isinstance(data, dict):
-                        text = _extract_delta_text(data)
+                        text = _extract_delta_text(data, drawing=bool(drawing_tokens))
                         if text:
                             yield ("delta", text)
                         usage = data.get("usage")
@@ -1053,12 +1065,17 @@ class SGLangRealtimeSession(AdapterSession):
                         err = event["error"]
                         msg = err.get("message") if isinstance(err, dict) else str(err)
                         raise RuntimeError(f"SGLang stream error: {msg}")
-                    delta = _extract_delta_text(event)
+                    delta = _extract_delta_text(event, drawing=bool(drawing_tokens))
                     if delta:
-                        yield ("delta", delta)
+                        if drawing_tokens:
+                            pending.append(delta)
+                        else:
+                            yield ("delta", delta)
                     usage = event.get("usage")
                     if isinstance(usage, dict):
                         yield ("usage", usage)
+                if pending:
+                    yield ("delta", "".join(pending))
                 return
 
         raise RuntimeError("SGLang request failed after capability fallbacks")
@@ -1122,6 +1139,9 @@ class SGLangRealtimeSession(AdapterSession):
         observation = control_context(
             req.metadata, pixels=None if coord_space == "norm1000" else (frame.width, frame.height),
         )
+        drawing = req.metadata.get("drawing") is True and self.fmt in {"compact", "json"}
+        if drawing:
+            observation = drawing_instructions(observation, compact=self.fmt == "compact")
         if observation:
             # The table belongs to this image alone. Never append it to a Radix prefix.
             self._messages = [self._messages[0]]
@@ -1151,7 +1171,7 @@ class SGLangRealtimeSession(AdapterSession):
         )
         active_window = str(req.metadata.get("active_window") or "").strip()
         mode_name = str(req.metadata.get("mode") or self.cfg.metadata.get("mode") or "").lower()
-        is_real_desktop = mode_name == "real"
+        is_real_desktop = mode_name == "real" and not drawing
         repeat_warning = self._detect_repeat_warning(list(req.history))
         last_action_type = ""
         if req.history:
@@ -1216,6 +1236,7 @@ class SGLangRealtimeSession(AdapterSession):
         stream = self._stream_sglang(
             req_messages, cancel_ev, temperature=turn_temp,
             compact_regex=_compact_constraint(req.metadata),
+            **({"drawing_tokens": drawing_budget(req.metadata, 0, compact=self.fmt == "compact")} if drawing else {}),
         )
         try:
             async for kind, payload in stream:
@@ -1226,6 +1247,8 @@ class SGLangRealtimeSession(AdapterSession):
                     continue
                 chunk = str(payload)
                 full_text_parts.append(chunk)
+                if drawing:
+                    continue
 
                 if self.fmt == "compact":
                     compact_buf += chunk
@@ -1324,6 +1347,26 @@ class SGLangRealtimeSession(AdapterSession):
                 if self.fmt == "json" and self.early_abort_json and action_count > 0:
                     break
 
+            if drawing:
+                frame_size = {"width": w, "height": h}
+                profile = build_profile(format=self.fmt, coord_space=coord_space, confidence=True,
+                                        frame=None if normalized else frame_size, max_actions=MAX_DRAWING_ACTIONS)
+                try:
+                    reply = parse_response_v2("".join(full_text_parts), profile, frame=frame_size)
+                    if len(reply.actions) > 1 and not additive_marks(reply.actions):
+                        raise ProtocolError(INVALID_ACTION, "Invalid overlay group")
+                except ProtocolError as exc:
+                    yield AdapterEvent("error", exc.to_error_dict())
+                    return
+                for i, action in enumerate(reply.actions):
+                    data = {"action": action, "response_action_count": len(reply.actions)}
+                    if i == 0 and reply.confidence is not None:
+                        data["confidence"] = reply.confidence
+                    yield AdapterEvent("action", data)
+                    action_count += 1
+                    if action["type"] in TERMINAL_ACTION_TYPES:
+                        finish_reason = action["type"]
+
             # Parse UI-TARS Thought/Action output once stream completes.
             if self.fmt == "ui-tars" and not terminated:
                 raw_text = "".join(full_text_parts).strip()
@@ -1376,6 +1419,9 @@ class SGLangRealtimeSession(AdapterSession):
                     parse_errors.append(str(exc))
         except asyncio.CancelledError:
             raise
+        except ActionEnvelopeError as exc:
+            yield AdapterEvent("error", ProtocolError(INVALID_ACTION, str(exc)).to_error_dict())
+            return
         except Exception as exc:  # noqa: BLE001
             # Reset keep-alive pool if a cancelled/truncated HTTP chunk poisoned the socket.
             if isinstance(exc, (aiohttp.ClientPayloadError, aiohttp.ServerDisconnectedError)):
@@ -1420,7 +1466,7 @@ class SGLangRealtimeSession(AdapterSession):
 
         # If a JSON/UI-TARS turn produced 0 parseable actions (e.g. occasional syntax slip),
         # retry once immediately instead of terminating the whole user session.
-        if action_count == 0 and self.fmt in {"json", "ui-tars"} and not cancel_ev.is_set():
+        if not drawing and action_count == 0 and self.fmt in {"json", "ui-tars"} and not cancel_ev.is_set():
             retry_prompt = (
                 "Your previous output could not be parsed. Reply with ONE strictly valid JSON object "
                 'matching {"thought":"...","message":"","action":{"type":"..."}} and nothing else.'

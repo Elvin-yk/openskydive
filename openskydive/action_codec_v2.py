@@ -1,4 +1,4 @@
-"""Action-token codec for ``openskydive.model_output.v2`` (``actions.v3``).
+"""Action-token codec for ``openskydive.model_output.v2.1`` (``actions.v3.1``).
 
 The vocabulary has 2,002 coordinate tokens, 40 action tokens and 10 structural
 tokens, for a total of 2,052.
@@ -35,7 +35,7 @@ STRUCTURAL_TOKENS_V2 = [
     "<|item_sep|>",
 ]
 
-# Fixed canonical field order per action type (matches openskydive.actions.v3).
+# Fixed canonical field order per action type (matches openskydive.actions.v3.1).
 FIELD_ORDER: dict[str, list[str]] = {
     "open_app": ["text"],
     "click": ["x", "y", "label", "button", "click_count"],
@@ -89,7 +89,7 @@ _POINT_LIST_FIELDS = {"path", "points"}
 _TEXT_FIELDS = {"text", "label", "keys"}
 _BOOL_FIELDS = {"emphasized"}
 _INT_FIELDS = {"click_count", "amount", "fingers", "duration_ms", "interval_ms", "hold_ms", "radius", "task_id"}
-_FLOAT_FIELDS = {"width", "size", "until_monotonic", "start_degrees", "end_degrees"}
+_FLOAT_FIELDS = {"width", "size", "until_monotonic", "start_degrees", "end_degrees", "rotation_degrees"}
 _INK_SPEED_TYPES = {"ink", "ink_move", "ink_down", "ink_up", "stroke", "hold", "append"}
 _REQUIRED_TEXT_FIELDS: dict[str, set[str]] = {
     "open_app": {"text"},
@@ -209,6 +209,13 @@ def _encode_points(points: list[list[int]], width: int, height: int) -> list[str
     return out
 
 
+def _fields_for(kind: str, shape: str | None) -> list[str]:
+    # The first angle slot is shape-specific. Existing token sequences keep their length.
+    if kind == "annotate" and shape == "ellipse":
+        return ["rotation_degrees" if name == "start_degrees" else name for name in FIELD_ORDER[kind]]
+    return FIELD_ORDER[kind]
+
+
 def encode_action_v2(action: Action, width: int = 1280, height: int = 800) -> list[str]:
     """Encode one :class:`Action` into flat v2 tokens/payload strings."""
     t = action.type
@@ -216,7 +223,7 @@ def encode_action_v2(action: Action, width: int = 1280, height: int = 800) -> li
         raise ActionError(f"cannot tokenize v2 action type '{t}'")
     data = action.to_dict()
     out: list[str] = [ACTION_TOKENS_V2[t]]
-    for field in FIELD_ORDER[t]:
+    for field in _fields_for(t, action.shape):
         value = data.get(field)
         if field in _COORD_X:
             out.append("<|none|>" if value is None else _coord(int(value), "x", width, height))
@@ -259,7 +266,7 @@ def decode_action_v2(tokens: Iterable[str], width: int = 1280, height: int = 800
     if head not in REVERSE_ACTION_TOKENS_V2:
         raise ActionError(f"unknown v2 action token '{head}'")
     t = REVERSE_ACTION_TOKENS_V2[head]
-    fields = FIELD_ORDER[t]
+    fields = _fields_for(t, toks[1] if len(toks) > 1 else None)
     raw: dict[str, Any] = {"type": t}
     pos = 1
 

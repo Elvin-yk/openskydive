@@ -346,6 +346,23 @@ test("partial and final speech distinguish a button from a stop request", () => 
   assert.equal(shouldAutoSendSpokenDraft({ disposition: "discard", autoSendEnabled: true, hasDraft: false, originState: "idle", currentState: "idle", daemonReviewRequired: false }), false);
 });
 
+test("drawing status follows the current observation and resets on exit", () => {
+  const status = {};
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onStatusPatch: patch => Object.assign(status, patch),
+    onOverlay: () => {}, onConfirmRequest: () => {},
+  });
+  const emit = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
+  emit("state", { state: "running", drawing: true });
+  assert.equal(status.drawing, true);
+  emit("observation", { drawing: false });
+  assert.equal(status.drawing, false);
+  emit("observation", { drawing: true });
+  assert.equal(status.drawing, true);
+  emit("state", { state: "idle", status: "done" });
+  assert.equal(status.drawing, false);
+});
+
 test("local shortcuts, planner selection, returned proposals and client refusals stay distinct", () => {
   const timeline = [], status = {};
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {

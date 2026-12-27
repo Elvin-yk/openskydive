@@ -50,6 +50,7 @@ from typing import Any, AsyncIterator, Callable
 from PIL import Image
 
 from ..actions import ActionError
+from ..drawing import DRAWING_GUIDE, JSON_DRAWING_GUIDE, drawing_budget, drawing_instructions
 from ..compact_v2 import compact_system_prompt
 from ..control_hints import control_context
 from ..omni_export import COMPACT_V2_ADAPTER, V4_MAX_PIXELS, V4_OMNI_ADAPTER, V4_PRESET, export_metadata
@@ -64,7 +65,7 @@ from ..protocol import (
 )
 from ..protocol.client_v2 import build_profile, default_client_capabilities, negotiate_profile, parse_response_v2
 from ..protocol.errors import UNSUPPORTED_PROFILE
-from ..providers.base import history_feedback, json_training_system_prompt
+from ..providers.base import ActionEnvelopeError, history_feedback, json_training_system_prompt
 from .adapters import (
     AdapterCapabilities,
     AdapterEvent,
@@ -297,6 +298,10 @@ def _is_balanced_json_object(text: str) -> bool:
 _TURN_COORDINATES = "Use the coordinate units specified in the current turn."
 
 
+class _TruncatedAction(ActionError):
+    """A model exhausted its generation budget before closing an action."""
+
+
 class TurnCancelledError(Exception):
     """Raised inside synchronous GPU generation when a turn is cancelled mid-decode."""
 
@@ -314,6 +319,7 @@ class _SessionKVState:
     max_vision_entries: int = 6
     live: LiveOmniInput | None = None
     normalized: bool = False
+    drawing_tokens: int = 0
 
     def cache_vision(self, key: str, pooler_tensor: Any, grid_thw: Any) -> None:
         self.vision_cache[key] = (pooler_tensor, grid_thw)
@@ -728,7 +734,11 @@ class _LocalOmniRuntime:
             user_lines.append("Use full screenshot pixels for all positions, points and paths.")
         if observation:
             user_lines.append(observation)
-        if self.compact:
+        if DRAWING_GUIDE in instructions:
+            if is_incremental:
+                user_lines.append(instructions)
+            user_lines.append("Reply with Compact drawing commands only." if self.compact else JSON_DRAWING_GUIDE)
+        elif self.compact:
             user_lines.append("What is the next action? Reply with one compact command line only.")
         else:
             user_lines.append("What is the next action? Reply with the JSON object only.")
@@ -832,12 +842,14 @@ class _LocalOmniRuntime:
         if cancel_event is not None and cancel_event.is_set():
             raise TurnCancelledError()
 
+        if not self.compact and len(gen_ids) == max_new and not hit_stop:
+            raise _TruncatedAction("Local Omni truncated a JSON response at the token limit")
         if self.compact and not (stop_event is not None and stop_event.is_set()):
             # A syntactically valid prefix can still be part of a number or a
             # longer entry. The final forward pass already predicted the next ID.
             if (len(gen_ids) == max_new and not hit_stop and decoded_text.rpartition("\n")[2].strip()
                     and int(next_tok.item()) not in self._stop_ids):
-                raise ActionError("Local Omni truncated a command at the token limit")
+                raise _TruncatedAction("Local Omni truncated a command at the token limit")
             if on_line is not None:
                 for line in decoded_text.split("\n")[emitted_lines:]:
                     if line.strip():
@@ -847,6 +859,10 @@ class _LocalOmniRuntime:
         # ``type bear ``); only strip line terminators from the model response.
         text = decoded_text.strip("\r\n") if self.compact else decoded_text.strip()
         return text, len(gen_ids), cur_pos
+
+    def _generation_limit(self, state: _SessionKVState | None) -> int:
+        default = 32 if self.compact else self.max_new_tokens
+        return max(default, state.drawing_tokens) if state is not None else default
 
     def generate(
         self,
@@ -994,7 +1010,7 @@ class _LocalOmniRuntime:
                     out = self._model(**fwd_kwargs)
                 t_pf1 = time.perf_counter()
 
-                max_new = 32 if self.compact else self.max_new_tokens
+                max_new = self._generation_limit(session_state)
                 text, out_tok, cur_pos = self._decode_incremental(
                     logits=out.logits,
                     kv=kv,
@@ -1190,7 +1206,7 @@ class _LocalOmniRuntime:
             attention = torch.ones((1, int(kv.get_seq_length()) + length), device=self._device, dtype=torch.long)
             out = self._model(input_ids=ids, position_ids=positions.view(1, 1, -1).expand(3, 1, -1),
                               attention_mask=attention, past_key_values=kv, use_cache=True)
-            budget = 32 if self.compact else self.max_new_tokens
+            budget = self._generation_limit(state)
             cursor = media.position + length
             graph = self._decode_graph
             try:
@@ -1264,7 +1280,7 @@ class _LocalOmniRuntime:
 
         with torch.no_grad():
             out = self._model(**fwd_kwargs)
-        max_new = 32 if self.compact else self.max_new_tokens
+        max_new = self._generation_limit(session_state)
         text, out_tok, _ = self._decode_incremental(
             logits=out.logits,
             kv=kv,
@@ -1345,6 +1361,7 @@ class _LocalOmniSession(AdapterSession):
         self._active_cancels[req.turn_id] = cancel_ev
 
         normalized = self._state.normalized
+        drawing = req.metadata.get("drawing") is True
         hist_lines: list[str] = []
         for item in req.history[-10:]:
             desc, detail = history_feedback(
@@ -1376,6 +1393,23 @@ class _LocalOmniSession(AdapterSession):
             frame=None if normalized else frame_size, confidence=True,
         )
         observation = control_context(req.metadata, pixels=None if normalized else (frame_w, frame_h))
+        instructions = self.cfg.instructions
+        # Native speech has no transcript to classify before the first proposal.
+        # Reserve room for a whole pen command and validate it before dispatch.
+        spoken_start = self.cfg.media is not None and bool(audio_snapshot) and not req.history
+        self._state.drawing_tokens = drawing_budget(
+            req.metadata, 0, compact=self.runtime.compact, spoken_start=spoken_start,
+        )
+        if drawing:
+            instructions = drawing_instructions(instructions, compact=self.runtime.compact)
+            if profile["max_actions"] < 3:
+                instructions += f"\nThis session allows at most {profile['max_actions']} action(s) per response."
+        elif spoken_start:
+            instructions += ("\nFor free drawing start with one exact shape or short pen stroke. "
+                             "Later images show the desktop with your overlay marks. To point at a desktop target, "
+                             "use a circle with a label and no radius. Only open a drawing app if requested.")
+            if req.metadata.get("retry_truncated"):
+                instructions += "\nOutput was truncated. Return one short action. Limit pen strokes to 8 points."
         loop = asyncio.get_running_loop()
         line_queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
@@ -1392,7 +1426,7 @@ class _LocalOmniSession(AdapterSession):
                                and req.prev_frame is not None else None),
                     history_lines=hist_lines,
                     user_messages=list(req.user_messages),
-                    instructions=self.cfg.instructions,
+                    instructions=instructions,
                     observation=observation,
                     audio_pcm16=audio_snapshot,
                     session_state=self._state,
@@ -1400,7 +1434,8 @@ class _LocalOmniSession(AdapterSession):
                     stop_event=stop_ev,
                     # A v2 suffix applies to the entire response, including
                     # earlier lines. Validate it before releasing any action.
-                    on_line=on_line if self.runtime.compact and self._v2_profile is None else None,
+                    on_line=(on_line if self.runtime.compact and self._v2_profile is None
+                             and not (drawing or spoken_start) else None),
                 )
                 loop.call_soon_threadsafe(line_queue.put_nowait, ("done", res))
             except TurnCancelledError:
@@ -1461,6 +1496,11 @@ class _LocalOmniSession(AdapterSession):
                 elif kind == "cancelled":
                     raise asyncio.CancelledError()
                 elif kind == "error":
+                    if isinstance(payload, _TruncatedAction) and (drawing or spoken_start):
+                        yield AdapterEvent("error", {
+                            "code": INVALID_ACTION, "message": str(ActionEnvelopeError("truncated")), "retryable": True,
+                        })
+                        return
                     if isinstance(payload, ActionError):
                         yield _invalid_reply()
                         return

@@ -44,13 +44,13 @@ For voice, press `Ctrl+Shift+V` to start or stop listening. While listening, the
 
 ### Remote desktop visibility
 
-Windows can exclude the orb and Guide markers from remote capture. To see both over a remote connection such as UU, quit OpenSkydive from its tray menu and start the client with the opt-in switch. This reuses the local services and the same real desktop configuration.
+Windows can exclude the orb and Guide markers from remote capture. To see both over a remote connection such as UU, right-click the tray icon and check **Show the orb and annotations on remote desktop**. This applies until you uncheck it or quit the app. You can also start the client with the opt-in switch. This reuses the local services and the same real desktop configuration.
 
 ```powershell
 .\examples\holo.ps1 -Engine Sglang -Action Real -Remote
 ```
 
-To adjust settings over UU, explicitly share the settings window for this launch. It opens automatically. Sending a task from the orb hides it without saving the draft. Save any changes you want to apply first.
+To adjust settings over UU, reopen the tray menu and check **Also show Settings and the setup guide**. If you use the launch switch below, Settings opens automatically. Sending a task from the orb hides it without saving the draft. Save any changes you want to apply first.
 
 ```powershell
 .\examples\holo.ps1 -Engine Sglang -Action Real -Remote -ShareSettings

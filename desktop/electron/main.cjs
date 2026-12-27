@@ -71,8 +71,9 @@ const EMBEDDED_PROVIDER = RUN_MODE === "demo" ? "mock" : process.env.OPENSKYDIVE
 const AUTO_SPAWN = (process.env.OPENSKYDIVE_AUTO_SPAWN || "1") !== "0";
 const VITE_DEV_URL = app.isPackaged ? "" : process.env.VITE_DEV_SERVER_URL || "";
 
-const SHARE_HUD = RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE === "1";
-const SHARE_SETTINGS = SHARE_HUD && process.env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE === "1";
+let shareHud = RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE === "1";
+let shareOverlay = process.env.OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE === "1";
+let shareSettings = shareHud && process.env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE === "1";
 const ORB_COLLAPSED_SIZE = 92;
 
 let hudWin = null;
@@ -470,7 +471,7 @@ function createOverlayWindow(baseUrl) {
   overlayWin.setAlwaysOnTop(true, process.platform === "win32" ? "screen-saver" : "floating");
   if (process.platform === "win32") setOverlayBounds(overlayWin, display.bounds);
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-  if (process.env.OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE !== "1") {
+  if (!shareOverlay) {
     try {
       overlayWin.setContentProtection(true);
     } catch (_) {
@@ -637,7 +638,7 @@ function createHudWindow(baseUrl) {
   hudWin.setAlwaysOnTop(true, "pop-up-menu");
   hudWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
 
-  if (RUN_MODE === "real" && !SHARE_HUD) {
+  if (RUN_MODE === "real" && !shareHud) {
     try {
       hudWin.setContentProtection(true);
     } catch (_) {
@@ -658,9 +659,9 @@ function createHudWindow(baseUrl) {
     if (hudWin && !hudWin.isDestroyed()) {
       hudWin.showInactive();
       console.log("[openskydive] Orb ready at bottom right. Ctrl/Cmd + Shift + Space opens input.");
-      if (SHARE_HUD) console.log("[openskydive] Screen capture includes the orb, tasks and approval prompts.");
-      if (SHARE_SETTINGS) console.log("[openskydive] Settings are visible to screen capture.");
-      if (SHARE_SETTINGS && OPEN_SETTINGS_ON_START) openSettingsWindow();
+      if (shareHud) console.log("[openskydive] Screen capture includes the orb, tasks and approval prompts.");
+      if (shareSettings) console.log("[openskydive] Settings are visible to screen capture.");
+      if (shareSettings && OPEN_SETTINGS_ON_START) openSettingsWindow();
     }
   });
 
@@ -733,7 +734,7 @@ function openWelcomeWindow(step = "") {
   welcomeWin.removeMenu();
   hardenWebContents(welcomeWin, uiBaseUrl);
   // This page accepts credentials, so it follows the settings window's capture rule.
-  if (RUN_MODE === "real" && !SHARE_SETTINGS) {
+  if (RUN_MODE === "real" && !shareSettings) {
     try {
       welcomeWin.setContentProtection(true);
     } catch (_) {
@@ -856,7 +857,7 @@ function openSettingsWindow() {
   hardenWebContents(settingsWin, uiBaseUrl);
 
   // Sharing the orb alone must keep configuration details protected.
-  if (RUN_MODE === "real" && !SHARE_SETTINGS) {
+  if (RUN_MODE === "real" && !shareSettings) {
     try {
       settingsWin.setContentProtection(true);
     } catch (_) {
@@ -979,6 +980,63 @@ function permissionsItem() {
   };
 }
 
+// Only a native menu click can change capture protection during a session.
+function setRemoteVisibility(visible, settings) {
+  const windows = [
+    [settingsWin, settings], [welcomeWin, settings],
+    [overlayWin, visible], [hudWin, visible],
+  ];
+  let failed = false;
+  for (const [win, shared] of windows) {
+    if (!win || win.isDestroyed()) continue;
+    try {
+      win.setContentProtection(!shared);
+      if (win.isContentProtected?.() === shared) failed = true;
+    } catch {
+      failed = true;
+    }
+  }
+  if (failed) {
+    // A partially applied change must not leave a sensitive window exposed.
+    for (const [win] of windows) {
+      if (!win || win.isDestroyed()) continue;
+      try {
+        win.setContentProtection(true);
+        if (win.isContentProtected?.() === false) win.hide();
+      } catch {
+        win.hide();
+      }
+    }
+    visible = settings = false;
+    dialog.showErrorBox("OpenSkydive", t("Could not change remote visibility. Check your screen sharing app before continuing."));
+  }
+  shareHud = shareOverlay = visible;
+  shareSettings = settings;
+  for (const win of [hudWin, settingsWin]) {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send("skydive:sharing", win === hudWin ? shareHud : shareSettings);
+    }
+  }
+}
+
+function remoteVisibilityItems() {
+  if (RUN_MODE !== "real" || process.platform !== "win32") return [];
+  const visible = shareHud && shareOverlay;
+  const items = [{
+    label: t("Show the orb and annotations on remote desktop"),
+    type: "checkbox",
+    checked: visible,
+    click: () => setRemoteVisibility(!visible, !visible && shareSettings),
+  }];
+  if (visible) items.push({
+    label: t("Also show Settings and the setup guide"),
+    type: "checkbox",
+    checked: shareSettings,
+    click: () => setRemoteVisibility(true, !shareSettings),
+  });
+  return items;
+}
+
 function buildTrayMenu() {
   const visible = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isVisible());
   const pinned = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isAlwaysOnTop());
@@ -1037,6 +1095,7 @@ function buildTrayMenu() {
         hudWin.webContents.send("hud:pin-changed", next);
       },
     },
+    ...remoteVisibilityItems(),
     { type: "separator" },
     {
       label: t("Settings…"),
@@ -1110,8 +1169,8 @@ function setupIpc() {
     daemonWs: DAEMON_WS,
     ...(daemonToken ? { daemonToken } : {}),
     runMode: RUN_MODE,
-    shareHud: SHARE_HUD,
-    shareSettings: SHARE_SETTINGS,
+    shareHud,
+    shareSettings,
     platform: process.platform,
     alwaysOnTop: hudWin && !hudWin.isDestroyed() ? hudWin.isAlwaysOnTop() : true,
   }));

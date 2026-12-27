@@ -175,8 +175,8 @@ def _raw_profile(**overrides) -> dict:
 
 
 def test_protocol_constants():
-    assert MODEL_OUTPUT_PROTOCOL == "openskydive.model_output.v2"
-    assert CLIENT_PROTOCOL == "openskydive.client_compat.v2"
+    assert MODEL_OUTPUT_PROTOCOL == "openskydive.model_output.v2.1"
+    assert CLIENT_PROTOCOL == "openskydive.client_compat.v2.1"
     assert SUPPORTED_FORMATS == ("json", "compact", "action_tokens")
     assert SUPPORTED_COORD_SPACES == ("norm1000", "unit_float", "pixel", "grid100")
     assert MAX_ACTIONS_LIMIT == 8

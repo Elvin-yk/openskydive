@@ -8,29 +8,45 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..drawing import drawing_point_limit
 from ..protocol.actions_v3 import (
     ACTION_FIELDS, ANNOTATION_SHAPES, CANONICAL_ACTION_TYPES, INK_TOOLS,
     MAX_POINTS, MOUSE_BUTTONS, PEN_TOOLS, SCROLL_AXES, TYPE_MODES,
 )
 
+SHAPE_GUIDE = (
+    'Use type "annotate" with one shape and its fields.\n'
+    'circle uses center x,y and radius. arc adds start_degrees and end_degrees clockwise from the right.\n'
+    'line and arrow use endpoints x,y and to_x,to_y. rect, highlight, platter and ellipse use opposite '
+    'corners x,y and to_x,to_y. For an oval or petal choose ellipse. Give its unrotated box. '
+    'Only ellipse accepts rotation_degrees in [-360,360], clockwise about the center, default 0.\n'
+    'polyline uses at least two points for sharp corners. Repeat the first point to close. '
+    'label and text use x,y and text. '
+    'Use color and positive width for lines. A closed shape can have fill for the interior and stroke for '
+    'the outline. These are color fields on the annotation. Use #RRGGBB.'
+)
 INK_GUIDE = (
-    'For freehand marks on the assistant overlay use {"type":"ink","tool":"pen",'
-    '"points":[[x1,y1],[x2,y2],...]} with 1 to 512 ordered integer pairs in the '
-    'same coordinate space as clicks. Optional color "#RRGGBB" and positive width. '
-    'Ink never edits the foreground app. Use drag only for an actual mouse drag.'
+    SHAPE_GUIDE + '\n'
+    'For a smooth freehand stroke through landmarks use {"type":"ink","tool":"pen",'
+    '"points":[[x1,y1],[x2,y2],...]} with a short list of ordered integer pairs. '
+    'Use the same point format for polyline. Optional color "#RRGGBB" and positive width. '
+    'Ink only marks the assistant overlay.'
 )
 V3_GUIDE = (
     INK_GUIDE + '\n'
-    'Other actions.v3 forms include middle_click(x,y), mouse_down, mouse_up, release, '
-    'key_down(keys), key_up, move(dx,dy), ink_move, ink_down, ink_up, stroke, hold, '
-    'append(points), fill, canvas, canvas_list, clear, inspect, review, confirm, '
-    'confirm_cancel, stop, hangup, task_activate, task_dismiss and task_finish. '
+    'Other actions.v3.1 types with their field names follow. Keep the same JSON format.\n'
+    'Input supports middle_click(x,y), mouse_down, mouse_up, release, key_down(keys), key_up, move(dx,dy).\n'
+    'For stateful ink, stroke(tool,color,width) sets style. ink_down(x,y) starts a stroke, ink_move(x,y) '
+    'or append(points) extends it, hold(duration_ms) pauses it and ink_up ends it.\n'
+    'Overlay operations include fill(id,color), canvas(op,id) with op create/select/clear/close, canvas_list, clear.\n'
+    'Use inspect, review, confirm(x,y,duration_ms) or confirm_cancel to request review. '
+    'Session controls include stop, hangup, task_activate(task_id), task_dismiss(task_id), task_finish(task_id). '
     'Only the client can grant permission.'
 )
 
 
-def action_properties(*, frame_size: tuple[int, int] | None = None) -> dict[str, Any]:
-    """Describe all v3 fields using the image units declared by the adapter."""
+def action_properties(*, frame_size: tuple[int, int] | None = None, drawing_limit: int | None = None) -> dict[str, Any]:
+    """Describe v3 fields, limiting drawing turns to the active overlay and current point budget."""
     coord = {"type": "integer", "minimum": 0}
     if frame_size:
         coord["maximum"] = max(frame_size) - 1
@@ -60,14 +76,23 @@ def action_properties(*, frame_size: tuple[int, int] | None = None) -> dict[str,
         props[name] = {"type": "integer"}
     for name in ("width", "size", "speed", "start_degrees", "end_degrees", "until_monotonic"):
         props[name] = {"type": "number"}
+    props["rotation_degrees"] = {"type": "number", "minimum": -360, "maximum": 360}
     for name in sorted(set().union(*ACTION_FIELDS.values()) - props.keys()):
         props[name] = {"type": "string"}
+    if drawing_limit is not None:
+        # The active overlay allows complete pen strokes, text and annotations.
+        props["type"]["enum"] = ["annotate", "ink", "ask", "done"]
+        props["tool"]["enum"] = [*PEN_TOOLS, "text1"]
+        props["points"]["maxItems"] = drawing_limit
+        keys = (ACTION_FIELDS["annotate"] | ACTION_FIELDS["ink"]) - {"canvas_id", "op"}
+        return {key: field for key, field in props.items() if key in keys}
     return props
 
 
 def structured_action_variants(ctx) -> list[dict[str, Any]]:
     """Offer concise complete forms. The v3 validator checks field combinations."""
-    fields = action_properties(frame_size=ctx.pixel_frame)
+    limit = drawing_point_limit(ctx.metadata) if ctx.drawing else None
+    fields = action_properties(frame_size=ctx.pixel_frame, drawing_limit=limit)
     allowed = set(ctx.response_types or fields["type"]["enum"])
     if ctx.vision_only:
         allowed.discard("open_app")
@@ -80,6 +105,8 @@ def structured_action_variants(ctx) -> list[dict[str, Any]]:
         props = {"type": {"type": "string", "enum": kinds}}
         for key in names.split():
             props[key] = {"type": "string", "enum": list(choices[key])} if key in choices else fields[key]
+        if "annotate" in kinds and "points" in props:
+            props["points"] = {**fields["points"], "minItems": 2, "maxItems": min(64, fields["points"]["maxItems"])}
         options.append({"type": "object", "properties": props, "required": list(props), "additionalProperties": False})
 
     add("ask done noop", "text")
@@ -87,8 +114,22 @@ def structured_action_variants(ctx) -> list[dict[str, Any]]:
     add("annotate", "shape x y text", shape=("circle",) if ctx.metadata.get("requires_annotation") else ("circle", "text", "label"))
     if not ctx.metadata.get("requires_annotation"):
         add("annotate", "shape x y to_x to_y text", shape=("arrow", "rect", "highlight", "line", "platter"))
+        add("annotate", "shape x y radius", shape=("circle",))
+        add("annotate", "shape x y to_x to_y", shape=("ellipse", "line", "rect"))
+        add("annotate", "shape x y to_x to_y rotation_degrees", shape=("ellipse",))
         add("annotate", "shape points", shape=("polyline",))
         add("annotate", "shape x y radius start_degrees end_degrees", shape=("arc",))
+        if ctx.drawing:
+            for geometry, shapes in (
+                ("x y radius", ("circle",)),
+                ("x y to_x to_y", ("rect", "ellipse")),
+                ("x y to_x to_y rotation_degrees", ("ellipse",)),
+                ("points", ("polyline",)),
+            ):
+                for style in ("color width", "fill", "fill stroke width"):
+                    add("annotate", f"shape {geometry} {style}", shape=shapes)
+            add("annotate", "shape x y to_x to_y color width", shape=("line", "arrow"))
+            add("annotate", "shape x y radius start_degrees end_degrees color width", shape=("arc",))
     clicks = "click double_click right_click middle_click"
     if ctx.metadata.get("entry_stage") != "taskbar":
         add(clicks, "x y")
@@ -107,11 +148,14 @@ def structured_action_variants(ctx) -> list[dict[str, Any]]:
     add("wait hold", "duration_ms")
     add("mouse_down mouse_up release key_up ink_up canvas_list clear inspect review confirm_cancel stop hangup")
     add("confirm", "x y duration_ms")
-    add("ink", "tool points", tool=(*PEN_TOOLS, "eraser"))
+    path_tools = PEN_TOOLS if ctx.drawing else (*PEN_TOOLS, "eraser")
+    add("ink", "tool points", tool=path_tools)
     add("ink", "tool points color", tool=PEN_TOOLS)
-    add("ink", "tool points width", tool=(*PEN_TOOLS, "eraser"))
+    add("ink", "tool points width", tool=path_tools)
     add("ink", "tool points color width", tool=PEN_TOOLS)
     add("ink", "tool x y text", tool=("text1",))
+    if ctx.drawing:
+        return options
     add("ink", "tool op points", tool=("selection",), op=("select",))
     add("ink", "tool op", tool=("selection",), op=("copy", "cut", "paste"))
     add("ink", "tool op x y", tool=("selection",), op=("paste",))

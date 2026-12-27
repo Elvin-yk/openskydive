@@ -920,9 +920,7 @@ def create_app(
         return web.json_response({"ok": answer_confirmation(body)})
 
     async def api_clear_annotations(request: web.Request) -> web.Response:
-        runtime.clear_annotations()
-        ev = {"session_id": engine.session.id if engine.session else "", "ts": time.time(), "type": "annotation_clear", "data": {}}
-        await hub.publish({"type": "event", "event": ev})
+        await engine.clear_annotations()
         return web.json_response({"ok": True})
 
     async def api_annotate(request: web.Request) -> web.Response:
@@ -1250,9 +1248,7 @@ def create_app(
                                 "code": "confirmation_invalid"})
             return
         if mtype == "clear_annotations":
-            runtime.clear_annotations()
-            ev = {"session_id": engine.session.id if engine.session else "", "ts": time.time(), "type": "annotation_clear", "data": {}}
-            await hub.publish({"type": "event", "event": ev})
+            await engine.clear_annotations()
             return
         if mtype == "frames":
             client.frames = _parse_bool(msg.get("enabled", True), True)

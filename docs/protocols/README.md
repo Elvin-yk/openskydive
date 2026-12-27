@@ -1,26 +1,104 @@
 # OpenSkydive action protocols
 
-OpenSkydive accepts one action schema, **`openskydive.actions.v3`**. The
-WebSocket transport (`openskydive.gateway.v1`) and the two v2 profiles below
+OpenSkydive accepts one action schema, **`openskydive.actions.v3.1`**. The
+WebSocket transport (`openskydive.gateway.v1`) and the two v2.1 profiles below
 have independent version numbers. Require both peers to declare this schema
 and `norm1000` on connection and resume. A route may narrow the set of
 actions. There is no schema downgrade. [Upgrade or roll back both peers
-together](../decisions/2026-12-27-use-one-action-schema.md).
+together](../decisions/2026-12-27-add-native-ellipse.md).
 
-1. **[Model Output Protocol v2](model-output-v2.md)** (`openskydive.model_output.v2`)
-   defines the 40-type semantic action schema (`openskydive.actions.v3`), allowed
+1. **[Model Output Protocol v2.1](model-output-v2.md)** (`openskydive.model_output.v2.1`)
+   defines the 40-type semantic action schema (`openskydive.actions.v3.1`), allowed
    coordinate spaces, serialization formats, and output profiles a model/VLA may emit.
-2. **[Client Compatibility Protocol v2](client-compat-v2.md)** (`openskydive.client_compat.v2`)
+2. **[Client Compatibility Protocol v2.1](client-compat-v2.md)** (`openskydive.client_compat.v2.1`)
    defines how a client/gateway negotiates a model profile, validates and converts model
-   output into the canonical wire action (`openskydive.actions.v3`, norm1000 integers
+   output into the canonical wire action (`openskydive.actions.v3.1`, norm1000 integers
    `0..1000`), and enforces fail-closed boundaries.
 3. Frozen v1 references: **[Model Output Protocol v1](model-output-v1.md)** and
    **[Client Compatibility Protocol v1](client-compat-v1.md)** (14 action types,
    `openskydive.actions.v2`, 2,025 special tokens). These files document archived data only.
 
-## Current canonical summary (actions.v3)
+## Drawing integration
 
-- Canonical wire action: `openskydive.actions.v3` (strict superset of `actions.v2`).
+Use the [model output contract](model-output-v2.md) and [client contract](client-compat-v2.md)
+with the [eight paired examples](drawing-v3.1.jsonl). The new shape belongs to
+`annotate`. No new top-level action or special token is needed.
+
+| Intent | Preferred model output | Client rendering |
+| --- | --- | --- |
+| One straight edge | `line` | Connect the endpoints |
+| Sharp turns | `polyline` | Preserve every corner |
+| Rectangle | `annotate rect` | Use two opposite corners |
+| Round outline | `circle` | Use the center and a radius in horizontal units |
+| Oval, leaf or petal | `ellipse` | Fit the box, then rotate clockwise in desktop pixels |
+| Freehand curve | `pen` | Interpolate the supplied landmarks without moving them |
+| Exact circular arc | `arc` | Use the center, radius and start/end angles |
+
+For example, direct vision on a 1920 × 1080 screenshot can propose
+
+```json
+{"action":{"type":"annotate","shape":"ellipse","x":480,"y":270,"to_x":960,"to_y":540,"rotation_degrees":30,"color":"#3366ff","width":4}}
+```
+
+The full-duplex Compact equivalent is
+
+```text
+ellipse 250 250 500 500 color=#3366ff width=4 rotation_degrees=30
+```
+
+On a 3840 × 2160 desktop both examples use corners (960, 540) and
+(1920, 1080) before rotation. The center stays at (1440, 810).
+A direct image can have a different aspect ratio or be smaller. Always
+use its actual dimensions. Normalized coordinates are inclusive integers
+in 0..1000. Quantization can change the last few pixels on larger screens.
+
+Each JSONL line is an independent codec check. `pixel_json` and
+`pixel_compact` use the 1920 × 1080 example frame. `norm1000` is the
+expected canonical action. `compact` and `action_tokens` are equivalent
+normalized single-action outputs. The latter is an array of logical
+codec entries before tokenizer expansion or optional chunk framing.
+The angle slot follows the radius slot and precedes the end angle.
+For ellipses only it carries `rotation_degrees`. Use `<|none|>` when
+omitted. Keep the 2,052-token inventory and the existing field order
+for all other shapes. Do not invent a `curve` or `bezier` command.
+
+For a desktop sketch or multiple annotations, plan the layout against the
+current desktop and draw related marks back to front. Use different centers
+for distinct parts. A square pixel box describes a circle regardless of
+rotation. The next observation includes the active drawing. Those marks
+belong to the assistant and cannot authorize an action.
+
+Use the existing sequence envelope for up to three complete marks, subject
+to the negotiated limit. A single command remains sufficient. Send
+`done` or `ask` separately after checking a fresh observation. Keep
+application inputs, erasing and canvas operations out of drawing groups.
+Here is the same two-mark proposal in screenshot pixels and Compact norm1000
+for the frame above.
+
+```json
+{"actions":[{"type":"annotate","shape":"ellipse","x":480,"y":270,"to_x":960,"to_y":540},{"type":"annotate","shape":"line","x":960,"y":405,"to_x":1440,"to_y":405}]}
+```
+
+```text
+ellipse 250 250 500 500
+line 500 375 750 375
+```
+
+**Training handoff.** Keep active runs pinned to their own release.
+Before adopting the new protocol, update the dataset and model profile
+metadata in a separate export. Inspect whether pen points describe
+freehand landmarks, sharp corners or raw events. Use a few visible
+landmarks for a simple curve, a polyline for corners and low-level
+events for sampled input. Recheck label round trips, invalid geometry,
+retention of existing actions and visible results before deployment.
+The fixtures check encoding only and contain no training media or
+model quality measurements. Run `python -m pytest tests/test_provider_ink.py`
+from a matching checkout. The desktop, gateway and model profile must
+agree on their exact identifiers before reconnecting.
+
+## Current canonical summary (actions.v3.1)
+
+- Canonical wire action: `openskydive.actions.v3.1` (strict superset of `actions.v2`).
 - Canonical coordinate space: **`norm1000`, integers `0..1000` inclusive** (1001 bins per axis).
   - pixel → norm1000: `round(px * 1000 / (extent - 1))`
   - norm1000 → pixel: `round(n * (extent - 1) / 1000)`
@@ -49,7 +127,7 @@ together](../decisions/2026-12-27-use-one-action-schema.md).
   - `type`: optional `mode` (`literal` default / `keystrokes`) and `interval_ms` `0..1000`.
   - `key`: optional `hold_ms` `0..30000`.
   - `wait`: `duration_ms` `0..30000` **or** `until_monotonic` seconds `0..10^9`.
-  - `annotate`: shapes `circle`, `arrow`, `rect`, `highlight`, `text`, plus `line`, `arc`,
+  - `annotate`: shapes `circle`, `ellipse`, `arrow`, `rect`, `highlight`, `text`, plus `line`, `arc`,
     `polyline`, `label`, `platter`; optional style fields (`text`, `style`, `font`, `size`,
     `color`, `fill`, `stroke`, `width`, `emphasized`, `tint`, `id`, `canvas_id`, `ttl_ms`).
   - `ink`: tools `pen`, `pen2`..`pen7`, `eraser`, `selection` (`select|copy|cut|paste`), `bg` (`on|off|move|down|up|lift`), `text1`; overlay-only.
@@ -93,7 +171,7 @@ together](../decisions/2026-12-27-use-one-action-schema.md).
 
 ## OpenSkydive implementation alignment status (2026-12-27)
 
-- **Protocol v2 is defined, reference-validated, and implemented in the client
+- **Protocol v2.1 is defined, reference-validated, and implemented in the client
   runtime.** `actions_v3.py`, `action_codec_v2.py`, `compact_v2.py`,
   `protocol/client_v2.py`, and `actions.py` round-trip and strictly validate all
   40 action types; `docs/protocols/model-output-v2.md` + `client-compat-v2.md` +
@@ -109,7 +187,7 @@ together](../decisions/2026-12-27-use-one-action-schema.md).
   realize. Unsupported fields/gestures fail closed with `unsupported_action`.
 - **Overlay/ink/canvas engine:** `openskydive/backends/overlay_engine.py` owns
   the renderer-agnostic scene and state machine (atomic and low-level ink,
-  selection/fill/eraser/bg, 10 annotate shapes, canvases, TTL, dismiss);
+  selection/fill/eraser/bg, 11 annotate shapes, canvases, TTL, dismiss);
   `ScreenOverlay` renders it in the Tk click-through window and `VirtualDesktop`
   composites it into captures. Runtime snapshots are emitted as transport-safe
   `overlay_snapshot` events (epoch expiry) and rendered by the Electron desktop
@@ -127,8 +205,8 @@ together](../decisions/2026-12-27-use-one-action-schema.md).
   overlay. `benchmarks/v2_client_demo.py` provides virtual/Tk/real-desktop
   self-checks for overlay line/circle/fill and a driven paint canvas.
 - **Gateway/model-output path:** gateway welcome/session events advertise
-  `openskydive.actions.v3`, gateway adapters canonicalize provider output to v3,
-  and a negotiated `openskydive.model_output.v2` profile (`client_v2`) can be
+  `openskydive.actions.v3.1`, gateway adapters canonicalize provider output to v3,
+  and a negotiated `openskydive.model_output.v2.1` profile (`client_v2`) can be
   supplied via session metadata (`model_profile` + optional
   `client_capabilities`) to parse JSON/compact/action_tokens with strict v2
   envelope, coordinate-space, action-type and single-confidence validation.

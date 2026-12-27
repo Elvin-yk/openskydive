@@ -38,11 +38,14 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     showInactive = this.show;
     hide = () => { this.focused = this.visible = false; };
     setContentProtection = (value) => { this.protected = value; };
+    isContentProtected = () => this.protected;
     setBounds = (value) => { this.bounds = value; };
     loadURL = () => { this.emit("ready-to-show"); };
   }
   const menus = [];
+  const errors = [];
   const electron = {
+    dialog: { showErrorBox: (_title, message) => errors.push(message) },
     Menu: { buildFromTemplate: (template) => { menus.push(template); return { popup: noop }; } },
     app: { isPackaged: packaged, requestSingleInstanceLock: () => false, quit: noop },
     BrowserWindow: Window, ipcMain, nativeImage: { createFromBuffer: noop },
@@ -57,7 +60,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     setupIpc();
     createOverlayWindow(uiBaseUrl);
     createHudWindow(uiBaseUrl);
-    ({ buildTrayMenu, hudWin, overlayWin, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
+    ({ buildTrayMenu, hudWin, overlayWin, openWelcomeWindow, get welcomeWin() { return welcomeWin; }, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
        get settingsWin() { return settingsWin; } });
   `, {
     process: { platform: "win32", pid: 77, resourcesPath: "App Files", env }, Buffer, __dirname: ".", setTimeout, clearTimeout,
@@ -91,7 +94,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     onSnapshot: noop, onStatusPatch: noop, onConfirmRequest: noop,
   });
   const event = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
-  return { windows, ipcMain, client, event, timeline, env, menus };
+  return { windows, ipcMain, client, event, timeline, env, menus, errors };
 }
 
 test("focus handoff restores a recorded target best-effort and never blocks desktop submits", async () => {
@@ -302,6 +305,63 @@ test("missing local preferences, explicit protection and other launch modes stay
     assert.equal(other.env.OPENSKYDIVE_DAEMON_PORT, undefined);
     assert.equal(other.env.OPENSKYDIVE_PYTHON, undefined);
     assert.equal(other.env.OPENSKYDIVE_HOLO_4BIT, undefined);
+  }
+});
+
+function sharingMenu({ windows, menus }) {
+  windows.buildTrayMenu();
+  const template = menus.pop();
+  return {
+    main: template.find(item => item.label === "Show the orb and annotations on remote desktop"),
+    settings: template.find(item => item.label === "Also show Settings and the setup guide"),
+  };
+}
+
+test("the tray toggles live capture with a separate opt-in for credentials", () => {
+  const session = desktop();
+  const { windows, ipcMain, env } = session;
+  const hud = [], settings = [];
+  windows.hudWin.webContents.send = (...args) => hud.push(args);
+  const read = () => ipcMain["skydive:config"]();
+  const menu = () => sharingMenu(session);
+  assert.equal(menu().main.type, "checkbox");
+  assert.equal(menu().main.checked, false);
+  assert.equal(menu().settings, undefined);
+  menu().main.click();
+  assert.equal(menu().main.checked, true);
+  assert.ok(!windows.hudWin.protected && !windows.overlayWin.protected);
+  assert.deepEqual(hud.at(-1), ["skydive:sharing", true]);
+  assert.ok(read().shareHud && !read().shareSettings);
+  assert.equal(env.OPENSKYDIVE_HUD_ALLOW_CAPTURE, undefined);
+  ipcMain.emit("settings:open");
+  windows.openWelcomeWindow();
+  windows.settingsWin.webContents.send = (...args) => settings.push(args);
+  assert.ok(windows.settingsWin.protected && windows.welcomeWin.protected);
+  menu().settings.click();
+  assert.ok(read().shareSettings && menu().settings.checked);
+  assert.ok(!windows.settingsWin.protected && !windows.welcomeWin.protected);
+  assert.deepEqual(settings.at(-1), ["skydive:sharing", true]);
+  menu().main.click();
+  assert.ok(!read().shareHud && !read().shareSettings);
+  assert.ok(windows.hudWin.protected && windows.overlayWin.protected);
+  assert.ok(windows.settingsWin.protected && windows.welcomeWin.protected);
+  assert.deepEqual(hud.at(-1), ["skydive:sharing", false]);
+  assert.deepEqual(settings.at(-1), ["skydive:sharing", false]);
+  menu().main.click();
+  assert.ok(!menu().settings.checked && windows.settingsWin.protected);
+});
+
+test("the tray reflects launch switches and rolls back an incomplete change", () => {
+  const session = desktop("1", "0", { env: { OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE: "1" } });
+  assert.ok(sharingMenu(session).main.checked);
+  sharingMenu(session).main.click();
+  session.windows.overlayWin.setContentProtection = () => {};
+  sharingMenu(session).main.click();
+  assert.equal(session.errors.length, 1);
+  assert.ok(!sharingMenu(session).main.checked);
+  assert.ok(session.windows.hudWin.protected && session.windows.overlayWin.protected);
+  for (const mode of ["demo", "virtual", "browser"]) {
+    assert.equal(sharingMenu(desktop(null, null, { env: { OPENSKYDIVE_MODE: mode } })).main, undefined);
   }
 });
 

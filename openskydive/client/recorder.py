@@ -1,7 +1,7 @@
 """Opt-in local trajectory recorder for dataset feedback (off by default).
 
 When explicitly enabled by the user, writes each executed step as canonical
-``openskydive.actions.v3`` (norm1000) records alongside the captured JPEG frame
+``openskydive.actions.v3.1`` (norm1000) records alongside the captured JPEG frame
 under ``~/.openskydive/recordings/<session_id>/``.
 """
 

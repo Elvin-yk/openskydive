@@ -1,9 +1,9 @@
-"""Client compatibility protocol v2 (``openskydive.client_compat.v2``).
+"""Client compatibility protocol v2 (``openskydive.client_compat.v2.1``).
 
-This module validates ``openskydive.model_output.v2`` profiles and client
+This module validates ``openskydive.model_output.v2.1`` profiles and client
 capabilities, negotiates a session profile, and normalizes untrusted model
 output in ``json``, ``compact`` and ``action_tokens`` formats into canonical
-``openskydive.actions.v3`` actions (norm1000 integers ``0..1000``).
+``openskydive.actions.v3.1`` actions (norm1000 integers ``0..1000``).
 
 The implementation is strict by default: malformed envelopes/actions fail
 closed with structured :class:`openskydive.protocol.errors.ProtocolError`
@@ -41,8 +41,8 @@ from .errors import (
     ProtocolError,
 )
 
-MODEL_OUTPUT_PROTOCOL = "openskydive.model_output.v2"
-CLIENT_PROTOCOL = "openskydive.client_compat.v2"
+MODEL_OUTPUT_PROTOCOL = "openskydive.model_output.v2.1"
+CLIENT_PROTOCOL = "openskydive.client_compat.v2.1"
 SUPPORTED_FORMATS = ("json", "compact", "action_tokens")
 SUPPORTED_COORD_SPACES = ("norm1000", "unit_float", "pixel", "grid100")
 MAX_ACTIONS_LIMIT = 8
@@ -122,6 +122,7 @@ _COMPACT_COMMAND_ALIASES = {
     "line": "line",
     "arc": "arc",
     "circle": "circle",
+    "ellipse": "ellipse",
     "polyline": "polyline",
     "label": "label",
     "platter": "platter",
@@ -177,7 +178,7 @@ _COMPACT_INT_TOKEN_RE = re.compile(r"^[+-]?\d+$")
 
 @dataclass
 class CanonicalResponse:
-    """A fully validated model response canonicalized to ``actions.v3``."""
+    """A fully validated model response canonicalized to ``actions.v3.1``."""
 
     actions: list[dict[str, Any]] = field(default_factory=list)
     confidence: float | None = None
@@ -274,7 +275,7 @@ def _validate_frame_object(value: Any, code: str) -> dict[str, int]:
 
 
 def validate_model_profile(profile: Any) -> dict[str, Any]:
-    """Validate and normalize an ``openskydive.model_output.v2`` model profile.
+    """Validate and normalize an ``openskydive.model_output.v2.1`` model profile.
 
     Returns a clean copy with defaults filled in.  Wrong protocol / format /
     coordinate space / action types fail with ``unsupported_profile``;
@@ -344,7 +345,7 @@ def validate_model_profile(profile: Any) -> dict[str, Any]:
 
 
 def validate_client_capabilities(caps: Any) -> dict[str, Any]:
-    """Validate and normalize an ``openskydive.client_compat.v2`` capability dict."""
+    """Validate and normalize an ``openskydive.client_compat.v2.1`` capability dict."""
     if not isinstance(caps, dict):
         raise ProtocolError(MALFORMED_OUTPUT, "client capabilities must be a JSON object")
     if "protocol" not in caps:
@@ -751,7 +752,7 @@ def canonicalize_action_v2(
     frame: Any = None,
     clamp_policy: Any = None,
 ) -> dict[str, Any]:
-    """Strictly canonicalize one model action into ``openskydive.actions.v3`` norm1000.
+    """Strictly canonicalize one model action into ``openskydive.actions.v3.1`` norm1000.
 
     The action is interpreted in the profile's declared ``coord_space``.
     Coordinate type/range problems raise ``coordinate_out_of_range``; other
@@ -1189,7 +1190,7 @@ def _transform_compact_command(
             set_token(idx, abs_token(tokens[idx], field_name, axis))
         convert_radius_options(6)
 
-    elif cmd in {"box", "line", "platter"}:
+    elif cmd in {"box", "line", "ellipse", "platter"}:
         rem = [i for i in range(1, len(tokens)) if not _is_compact_option(tokens[i])]
         if len(rem) < 4:
             return None

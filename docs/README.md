@@ -9,8 +9,11 @@ A provides turn-based inference. B is an independent experiment in continuous se
 | How do I try a real model? | [Quickstart](../QUICKSTART.md) · [Desktop launch modes](../desktop/README.md) |
 | What are the development rules? | [AGENTS.md](../AGENTS.md) · [Claude entry point](../CLAUDE.md) · [Decisions](decisions/README.md) · [Windows UI & release gates](decisions/2026-12-26-gate-windows-packaging-on-complete-ui-suites.md) · [Step speech revisions](decisions/2026-12-27-bind-step-speech-to-task-revisions.md) |
 | Which component owns each step and when does control return to the user? | [Architecture v1](ARCHITECTURE.md) |
-| How do models emit actions and clients normalize them (including MTP and confidence)? | [Action protocols](protocols/README.md) · [Model output v2](protocols/model-output-v2.md) · [Client compatibility v2](protocols/client-compat-v2.md) · [v1 (frozen)](protocols/model-output-v1.md) |
+| How do models emit actions and clients normalize them (including MTP and confidence)? | [Action protocols](protocols/README.md) · [Model output v2.1](protocols/model-output-v2.md) · [Client compatibility v2.1](protocols/client-compat-v2.md) · [v1 (frozen)](protocols/model-output-v1.md) |
+| How do drawing targets change in actions.v3.1? | [Model integration and drawing examples](protocols/README.md#drawing-integration) · [Native ellipse decision](decisions/2026-12-27-add-native-ellipse.md) |
 | How do I migrate to the single action schema? | [Require actions.v3 at every action boundary](decisions/2026-12-27-use-one-action-schema.md) |
+| How does the model see its desktop annotations? | [On-screen drawing](ARCHITECTURE.md#on-screen-drawing) · [Grouped annotation decision](decisions/2026-12-27-plan-desktop-annotations.md) · [Drawing feedback decision](decisions/2026-12-27-observe-task-drawings.md) |
+| How do I see the orb over remote desktop? | [Windows tray controls](../desktop/README.md#ordinary-desktop-startup) · [Remote visibility decision](decisions/2026-12-27-toggle-remote-visibility.md) |
 | How do presets, speech, caches, model providers, and action formats fit together? | [Routes and compatibility](ROUTES.md) |
 | What leaves the device and what can execute? | [Safety and data boundaries](SAFETY.md) |
 | What comes next and how can changes be rolled back? | [Roadmap](ROADMAP.md) |

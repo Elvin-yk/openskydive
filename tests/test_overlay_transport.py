@@ -87,7 +87,7 @@ def test_virtual_snapshot_and_agent_overlay_snapshot_event():
 
         engine.broadcaster = capture
         try:
-            res = await asyncio.wait_for(engine.run_task("draw"), 5)
+            res = await asyncio.wait_for(engine.run_task("Show two guide marks"), 5)
         finally:
             await engine.close()
             store.close()

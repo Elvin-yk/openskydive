@@ -1,16 +1,16 @@
-# Client Compatibility Protocol v2
+# Client Compatibility Protocol v2.1
 
-- Protocol identifier: `openskydive.client_compat.v2`
+- Protocol identifier: `openskydive.client_compat.v2.1`
 - Status: fixed, normative (current)
-- Canonical output contract: `openskydive.actions.v3` (norm1000 integers `0..1000`, 40 action types)
-- Paired model protocol: [Model Output Protocol v2](model-output-v2.md)
-- Supersedes for new work: [Client Compatibility Protocol v1](client-compat-v1.md) (still frozen for v1 clients/models)
+- Canonical output contract: `openskydive.actions.v3.1` (norm1000 integers `0..1000`, 40 action types)
+- Paired model protocol: [Model Output Protocol v2.1](model-output-v2.md)
+- Supersedes for new work: [Client Compatibility Protocol v1](client-compat-v1.md) (archived)
 
 ## 1. Scope
 
 This protocol defines how an OpenSkydive client, gateway, or adapter **accepts model
 output that is not in the canonical wire encoding** and normalizes it safely into the
-canonical `openskydive.actions.v3` action set. It is a strict superset of v1: the four
+canonical `openskydive.actions.v3.1` action set. It is a strict superset of v1: the four
 coordinate spaces, v1 action semantics, MTP/action-sequence rules, and the single
 response-level confidence scalar are unchanged. v2 adds validation and conversion rules
 for the 19 new action types and new optional fields on `click`/`move`/`drag`/`scroll`/
@@ -28,7 +28,7 @@ The model service (or adapter configuration) supplies:
 
 ```json
 {
-  "protocol": "openskydive.model_output.v2",
+  "protocol": "openskydive.model_output.v2.1",
   "format": "json",
   "coord_space": "unit_float",
   "frame": {"width": 1280, "height": 720},
@@ -53,7 +53,7 @@ The client advertises:
 
 ```json
 {
-  "protocol": "openskydive.client_compat.v2",
+  "protocol": "openskydive.client_compat.v2.1",
   "accepted_formats": ["json", "compact", "action_tokens"],
   "accepted_coord_spaces": ["norm1000", "unit_float", "pixel"],
   "supported_action_types": [
@@ -99,10 +99,9 @@ The client advertises:
 
 ### 2.3 Negotiation algorithm
 
-1. Verify both protocol identifiers are supported. A v2 endpoint MAY accept a v1 profile
-   by negotiating down to the v1 protocol/14-action set; it MUST NOT treat a v1 profile
-   as v2 or guess missing capabilities. Fail closed with `unsupported_profile` on unknown
-   major versions.
+1. Require exactly `openskydive.model_output.v2.1` and `openskydive.client_compat.v2.1`.
+   Fail closed with `unsupported_profile` on a different identifier. The gateway
+   requires `openskydive.actions.v3.1` at connection and resume. No downgrade is available.
 2. Select exactly one `format` and one `coord_space` present in both profiles; never
    choose by inspecting sample values.
 3. Verify `coord_space == "pixel"` includes valid `frame` dimensions matching the actual
@@ -159,10 +158,10 @@ For every model response:
    repairs must be logged.
 5. Validate all non-coordinate fields (labels, text lengths, key chords, scroll/wait
    ranges, annotate shape/style/geometry rules, ink tool/op rules, canvas/task rules,
-   confirm/review durations, etc.) using the canonical `actions.v3` validator.
+   confirm/review durations, etc.) using the canonical `actions.v3.1` validator.
 6. Validate the complete response before dispatch. If any action in a sequence is
    invalid, reject the entire response and execute nothing. Emit canonical
-   `openskydive.actions.v3` action(s) (norm1000 integers `0..1000`) plus canonicalisation
+   `openskydive.actions.v3.1` action(s) (norm1000 integers `0..1000`) plus canonicalisation
    metadata.
 7. Execution policy for sequences: with `closed_loop_reobserve: true` (default), dispatch
    at most the next validated action, obtain a fresh observation, and revalidate the next
@@ -321,9 +320,9 @@ lengths:
 
 ### 4.5 Legacy aliases and profiles
 
-- `openskydive.model_output.v1` / `openskydive.actions.v2` remain frozen and accepted
-  under an explicit v1 negotiation (14 action types, 2,025-token inventory). A v2
-  endpoint MUST NOT silently upgrade a v1 model to v2 semantics.
+- Archived profiles describe older data only. Upgrade both peers together.
+- Follow the [drawing contract](model-output-v2.md#211-annotate-shapes-11) for native ellipses.
+  Convert both corners before rotation. Leave angles unchanged under coordinate conversion.
 - Legacy pixel JSON and compact profiles remain explicit `coord_space: "pixel"`
   compatibility profiles.
 - Type aliases (`left_click`→`click`, `hotkey`→`key`, `box`→`rect`, `pen1`→`pen`, etc.)
@@ -398,9 +397,9 @@ Reference helpers in OpenSkydive:
 
 ## 8. Versioning
 
-- `openskydive.client_compat.v2` is fixed. Unknown protocol major versions fail closed.
+- `openskydive.client_compat.v2.1` is fixed. Unknown protocol major versions fail closed.
 - Adding optional envelope fields is backward compatible; changing coordinate conversion
   formulas, canonical action names, validation semantics, or error codes requires a new
   protocol version and coordinated updates to both protocol documents and client tests.
 - New model adapters should prefer canonical `norm1000`; legacy spaces remain supported
-  only through explicit profiles and policies. v1 and v2 negotiation remain distinct.
+  only through explicit profiles and policies. All active profiles require the current identifiers.

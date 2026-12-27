@@ -1,10 +1,10 @@
-# Model Output Protocol v2
+# Model Output Protocol v2.1
 
-- Protocol identifier: `openskydive.model_output.v2`
+- Protocol identifier: `openskydive.model_output.v2.1`
 - Status: fixed, normative (current)
-- Canonical action wire schema: `openskydive.actions.v3`
-- Companion protocol: [Client Compatibility Protocol v2](client-compat-v2.md)
-- Supersedes for new work: [Model Output Protocol v1](model-output-v1.md) (still frozen for v1 clients and existing first-party 14-action models)
+- Canonical action wire schema: `openskydive.actions.v3.1`
+- Companion protocol: [Client Compatibility Protocol v2.1](client-compat-v2.md)
+- Supersedes for new work: [Model Output Protocol v1](model-output-v1.md) (archived)
 
 ## 1. Scope
 
@@ -20,7 +20,7 @@ overlay drawing and ink tools, canvases, session control, and task-queue control
 A model declares one *output profile* (format + coordinate space + supported
 action types) out of band; its responses use exactly that profile and never mix
 coordinate spaces between samples. The client converts the model output into
-`openskydive.actions.v3` using the companion compatibility protocol.
+`openskydive.actions.v3.1` using the companion compatibility protocol.
 
 The model proposes actions only. It never authorises execution, changes
 permissions, approves its own `confirm`/`review` request, or bypasses client safety
@@ -28,7 +28,7 @@ checks.
 
 ## 2. Canonical semantic action schema
 
-Canonical action object: `openskydive.actions.v3`. Type names, required fields,
+Canonical action object: `openskydive.actions.v3.1`. Type names, required fields,
 constraints and ranges are fixed as follows. Unknown fields are invalid.
 
 ### 2.1 Action types (40)
@@ -81,14 +81,15 @@ types: `move`, `wait`, `annotate`, `ink`, `canvas`, `canvas_list`, `clear`, `ins
 `review`, `noop`. Every other type can change input, session, or task state and is
 subject to the client's normal safety and confirmation rules.
 
-#### 2.1.1 `annotate` shapes (10)
+#### 2.1.1 `annotate` shapes (11)
 
-`shape` is one of `circle`, `arrow`, `rect`, `highlight`, `text`, `line`, `arc`,
+`shape` is one of `circle`, `ellipse`, `arrow`, `rect`, `highlight`, `text`, `line`, `arc`,
 `polyline`, `label`, `platter`. `box` is a legacy input alias for `rect`; canonical
 output is always `rect`.
 
 | Shape | Required | Shape-specific optional | Notes |
 |---|---|---|---|
+| `ellipse` | `x`, `y`, `to_x`, `to_y` | `rotation_degrees` | Opposite corners in either order of the unrotated bounding box. Both extents must be nonzero. Rotate about the center clockwise in desktop pixels. The optional angle is finite in [-360, 360] degrees and defaults to 0. Radius, arc angles and point lists are invalid. |
 | `circle` | `x`, `y` | `to_x`,`to_y` (both) **or** `radius` | `(x,y)` is the center. `radius` is integer `0..1000` in norm1000 x-units; cannot combine with `to_x`/`to_y`. |
 | `rect` | `x`, `y` | `to_x`,`to_y` (both) | Opposite corners. |
 | `highlight` | `x`, `y` | `to_x`,`to_y` (both) | Highlight box; opposite corners. |
@@ -122,6 +123,14 @@ points, `0 < width ≤ 1000`), `emphasized` (boolean), `id`/`canvas_id`
 
 All ink/annotation actions are overlay-only and never mutate application content;
 `clear` removes model-created overlays.
+
+For a complete pen stroke, emit the points the curve passes through.
+One point draws a dot, two draw a segment and longer paths use smooth
+interpolation through the supplied points. Consecutive duplicate points
+may be coalesced for rendering. Repeat the first point to close a loop.
+Use `annotate.polyline` for corners. Keep sampled down/move/up events
+separate when exact event replay matters. The wire retains the source
+points, with no control points or synthetic samples.
 
 #### 2.1.3 Low-level stateful ink actions
 
@@ -224,7 +233,7 @@ A model response describes either **one action** or an ordered **action sequence
 
 ```json
 {
-  "schema": "openskydive.model_output.v2",
+  "schema": "openskydive.model_output.v2.1",
   "thought": "Optional short reasoning, not executed.",
   "message": "Optional user-facing update.",
   "action": {"type": "click", "x": 322, "y": 634, "label": "Save"},
@@ -236,7 +245,7 @@ Multi-action (MTP / M action P, 3-action window) form:
 
 ```json
 {
-  "schema": "openskydive.model_output.v2",
+  "schema": "openskydive.model_output.v2.1",
   "thought": "Optional short reasoning.",
   "actions": [
     {"type": "click", "x": 1259, "y": 45, "label": "Profile"},
@@ -366,6 +375,7 @@ annotate SHAPE X Y TO_X TO_Y [options] [TEXT]   # circle/arrow/rect/highlight/te
 box X1 Y1 X2 Y2 [options] [TEXT]                # rect annotation
 line X1 Y1 X2 Y2 [options]
 circle CX CY R [options] [TEXT]
+ellipse X1 Y1 X2 Y2 [rotation_degrees=N] [options] [TEXT]
 arc CX CY R START END [options]
 polyline X1,Y1 X2,Y2 ... [options]
 label X Y [options] TEXT
@@ -443,7 +453,7 @@ key: keys hold_ms
 key_down: keys
 key_up: keys
 wait: duration_ms until_monotonic
-annotate: shape x y to_x to_y radius start_degrees end_degrees points text style font size color fill stroke width emphasized tint id canvas_id ttl_ms
+annotate: shape x y to_x to_y radius first_angle end_degrees points text style font size color fill stroke width emphasized tint id canvas_id ttl_ms
 ink: tool op points x y text color width size speed id canvas_id
 ink_move: x y speed
 ink_down: x y tool color width speed id canvas_id
@@ -492,6 +502,12 @@ ask / done / noop: text
   chunk framing, and same action boundary layout. The v1 2,025-token inventory is
   frozen for v1 models; v2 models must use the 2,052-token inventory.
 
+The `first_angle` slot in `annotate` holds `rotation_degrees` for
+`ellipse` and `start_degrees` for `arc`. Use `<|none|>` when absent.
+This is a token position, never a JSON field. An ellipse has no radius
+or end angle. All other shapes keep their previous positions. See the
+[paired codec examples](drawing-v3.1.jsonl).
+
 ## 5. Model profile declaration
 
 A compliant model service publishes a profile (out of band or in its capability
@@ -499,7 +515,7 @@ handshake):
 
 ```json
 {
-  "protocol": "openskydive.model_output.v2",
+  "protocol": "openskydive.model_output.v2.1",
   "format": "json",
   "coord_space": "norm1000",
   "frame": {"width": 1280, "height": 720},
@@ -571,11 +587,10 @@ mapping rules:
 
 ## 7. Versioning and change policy
 
-- `openskydive.model_output.v2` is fixed. Any change to coordinate ranges, conversion
+- `openskydive.model_output.v2.1` is fixed. Any change to coordinate ranges, conversion
   formulas, canonical action names, field requirements/constraints, or token vocabulary
   requires a new protocol version identifier and a negotiation update in both protocols.
-- `openskydive.model_output.v1` remains frozen and supported for v1 models/clients;
-  v2 is a strict superset and a v2 client can accept a v1 profile only by negotiating
-  down to the v1 action set (never by guessing).
+- Only the current profile is accepted. Reject previous identifiers without
+  guessing a version or negotiating a downgrade.
 - A model profile may advertise a subset of action types; adding new action types to the
   canonical set requires a protocol version bump and client capability update.

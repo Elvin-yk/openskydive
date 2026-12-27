@@ -27,6 +27,7 @@ from aiohttp import WSMsgType, web
 from .. import __version__
 from ..config import Settings, load_settings
 from ..control_hints import observation_metadata
+from ..drawing import MAX_DRAWING_ACTIONS, additive_marks
 from ..protocol.actions_v3 import CANONICAL_ACTION_SET, canonical_action_subset
 from ..protocol import (
     ACTIONS_SCHEMA_VERSION,
@@ -1013,6 +1014,8 @@ class GatewayServer:
         )
 
         emitted_actions = 0
+        drawing = req.metadata.get("drawing") is True and req.metadata.get("read_only") is True
+        drawing_actions = []
         try:
             while True:
                 if sess.overloaded or req.turn_id in sess.cancel_reasons:
@@ -1038,10 +1041,15 @@ class GatewayServer:
                             window_s=self.resume_window_s,
                         )
                     elif ev.kind == "action":
-                        if sess.live and emitted_actions:
+                        if sess.live and emitted_actions and not drawing:
                             # Later proposals need a fresh post-action observation.
                             continue
                         validated_action = validate_v3_action(ev.data.get("action"))
+                        if drawing:
+                            drawing_actions.append(validated_action)
+                            limit = min(MAX_DRAWING_ACTIONS, sess.capabilities.get("max_actions", MAX_DRAWING_ACTIONS))
+                            if len(drawing_actions) > 1 and not additive_marks(drawing_actions, limit):
+                                raise ProtocolError(INVALID_ACTION, "Invalid overlay group", turn_id=req.turn_id)
                         allowed_actions = sess.capabilities.get("actions")
                         if isinstance(allowed_actions, list) and validated_action["type"] not in allowed_actions:
                             raise ProtocolError(
@@ -1068,7 +1076,10 @@ class GatewayServer:
                             payload["response_action_count"] = ev.data["response_action_count"]
                         emitted_actions += 1
                         if sess.live and sess.live.media:
-                            sess.live.media.pending = (req.turn_id, action_id, req.frame)
+                            media = sess.live.media
+                            if media.pending is None:
+                                media.pending = {}
+                            media.pending[req.turn_id, action_id] = req.frame
                         await sess.emit_event(payload, window_s=self.resume_window_s)
                     elif ev.kind == "usage":
                         await sess.emit_event(

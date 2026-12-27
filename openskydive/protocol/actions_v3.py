@@ -1,6 +1,6 @@
-"""openskydive.actions.v3 — capability-complete norm1000 action schema.
+"""openskydive.actions.v3.1 — capability-complete norm1000 action schema.
 
-This is the canonical wire schema for ``openskydive.model_output.v2`` and a strict
+This is the canonical wire schema for ``openskydive.model_output.v2.1`` and a strict
 superset of ``openskydive.actions.v2``. Coordinates remain integers in the closed
 interval ``0..1000`` (norm1000, 1001 bins per axis):
 
@@ -25,7 +25,7 @@ from .errors import INVALID_ACTION, UNSUPPORTED_ACTION, ProtocolError
 if TYPE_CHECKING:
     from ..actions import Action
 
-ACTIONS_SCHEMA_VERSION = "openskydive.actions.v3"
+ACTIONS_SCHEMA_VERSION = "openskydive.actions.v3.1"
 COORDINATE_SPACE = "norm1000"
 NORM_MIN = 0
 NORM_MAX = 1000
@@ -183,7 +183,7 @@ def norm1000_to_pixel(coord: int, extent: int) -> int:
 
 
 def canonicalize_key_chord(raw: str) -> str:
-    """Normalize arbitrary key chords into canonical openskydive.actions.v3 syntax.
+    """Normalize arbitrary key chords into canonical openskydive.actions.v3.1 syntax.
 
     Used by gateway adapters when normalizing model output. Modifiers are
     deduplicated and ordered ``ctrl+alt+shift+meta`` followed by one main key.
@@ -303,6 +303,7 @@ TEXT_STYLES = (
 )
 ANNOTATION_SHAPES = (
     "circle",
+    "ellipse",
     "arrow",
     "rect",
     "highlight",
@@ -348,6 +349,7 @@ ACTION_FIELDS: dict[str, set[str]] = {
         "to_x",
         "to_y",
         "radius",
+        "rotation_degrees",
         "start_degrees",
         "end_degrees",
         "points",
@@ -404,7 +406,10 @@ def _require_int(value: Any, field: str) -> int:
 def _require_num(value: Any, field: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         _fail(f"Field '{field}' must be a finite number")
-    val = float(value)
+    try:
+        val = float(value)
+    except OverflowError:
+        _fail(f"Field '{field}' must be a finite number")
     if not math.isfinite(val):
         _fail(f"Field '{field}' must be a finite number")
     return val
@@ -532,13 +537,15 @@ def _validate_annotate(raw: dict[str, Any]) -> dict[str, Any]:
                 _fail("circle annotation accepts either radius or to_x/to_y, not both")
             out["to_x"] = _require_norm(raw["to_x"], "to_x")
             out["to_y"] = _require_norm(raw["to_y"], "to_y")
-    elif shape in {"arrow", "line"}:
+    elif shape in {"arrow", "line", "ellipse"}:
         if not (has_x and has_y and has_tx and has_ty):
             _fail(f"{shape} annotation requires x, y, to_x and to_y")
         out["x"] = _require_norm(raw["x"], "x")
         out["y"] = _require_norm(raw["y"], "y")
         out["to_x"] = _require_norm(raw["to_x"], "to_x")
         out["to_y"] = _require_norm(raw["to_y"], "to_y")
+        if shape == "ellipse" and (out["x"] == out["to_x"] or out["y"] == out["to_y"]):
+            _fail("ellipse requires a nonzero width and height")
     elif shape == "arc":
         if not (has_x and has_y):
             _fail("arc annotation requires x and y center coordinates")
@@ -584,6 +591,14 @@ def _validate_annotate(raw: dict[str, Any]) -> dict[str, Any]:
             out["radius"] = radius
         else:
             _fail(f"annotate.radius is not valid for shape '{shape}'")
+
+    if raw.get("rotation_degrees") is not None:
+        if shape != "ellipse":
+            _fail("annotate.rotation_degrees is only valid for ellipse")
+        rotation = _require_num(raw["rotation_degrees"], "rotation_degrees")
+        if not -360 <= rotation <= 360:
+            _fail("annotate.rotation_degrees must be in [-360, 360]")
+        out["rotation_degrees"] = rotation
 
     if raw.get("start_degrees") is not None or raw.get("end_degrees") is not None:
         if shape != "arc":
@@ -808,7 +823,7 @@ def _validate_ink_speed(raw: dict[str, Any]) -> int | None:
 
 
 def validate_v3_action(raw: Any) -> dict[str, Any]:
-    """Strictly validate an ``openskydive.actions.v3`` action dictionary.
+    """Strictly validate an ``openskydive.actions.v3.1`` action dictionary.
 
     Returns a clean copy containing only validated canonical fields. Unknown
     fields, non-finite/wrong-typed values and out-of-range coordinates are

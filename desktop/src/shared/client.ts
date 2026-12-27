@@ -712,6 +712,7 @@ export class DaemonClient {
       const patch: Partial<DaemonStatus> = {
         state: st,
         active: st !== "idle",
+        drawing: st !== "idle" && data.drawing === true,
       };
       if (typeof data.session_id === "string") patch.session_id = data.session_id;
       if (typeof data.revision === "number") patch.revision = data.revision;
@@ -774,6 +775,10 @@ export class DaemonClient {
     if (etype === "confidence_decision") {
       this.handlers.onStatusPatch?.({ confidence_decision: data });
       return;
+    }
+
+    if (etype === "observation" && typeof data.drawing === "boolean") {
+      this.handlers.onStatusPatch({ drawing: data.drawing });
     }
 
     if (etype === "observation" && typeof data.control_hint_count === "number") {

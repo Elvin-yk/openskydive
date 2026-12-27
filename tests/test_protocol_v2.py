@@ -1,4 +1,4 @@
-"""Tests for openskydive.model_output.v2 / actions.v3 reference implementation."""
+"""Tests for openskydive.model_output.v2.1 / actions.v3 reference implementation."""
 
 from __future__ import annotations
 
@@ -131,7 +131,7 @@ def test_v2_token_inventory_and_schemas():
         data = json.loads((ROOT / "docs" / "protocols" / "schemas" / name).read_text(encoding="utf-8"))
         assert data["$schema"].startswith("https://json-schema.org/")
     v2_profile = json.loads((ROOT / "docs/protocols/schemas/model-output-profile-v2.schema.json").read_text(encoding="utf-8"))
-    assert v2_profile["properties"]["protocol"]["const"] == "openskydive.model_output.v2"
+    assert v2_profile["properties"]["protocol"]["const"] == "openskydive.model_output.v2.1"
     assert len(v2_profile["properties"]["supported_action_types"]["items"]["enum"]) == 40
 
 

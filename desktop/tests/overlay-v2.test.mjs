@@ -92,6 +92,10 @@ class FakeCtx {
     this.path.push({ type: "closePath" });
   }
 
+  ellipse(x, y, rx, ry, angle, start, end) {
+    this.path.push({ type: "ellipse", x, y, rx, ry, angle, start, end });
+  }
+
   arc(x, y, r, start, end, counterclockwise) {
     this.path.push({ type: "arc", x, y, r, start, end, counterclockwise: Boolean(counterclockwise) });
   }
@@ -379,6 +383,24 @@ test("coordinate mapping scales snapshot pixels to the overlay canvas", () => {
 // ---------------------------------------------------------------------------
 // Color parsing
 // ---------------------------------------------------------------------------
+
+test("ellipse scales the unrotated box before applying its clockwise angle", () => {
+  const ctx = new FakeCtx();
+  renderSnapshot(ctx, {
+    screen: [1000, 500],
+    items: [{
+      kind: "annotation", shape: "ellipse", x: 230, y: 100, to_x: 30, to_y: 40,
+      rotation_degrees: 30, fill: "#ff0000", stroke: "#00ff00", width: 4,
+    }],
+  }, 2000, 1000, Date.now());
+  for (const operation of ["fill", "stroke"]) {
+    const op = findOp(ctx, operation, (op) => op[operation + "Style"] ===
+      (operation === "fill" ? "rgba(255, 0, 0, 1)" : "rgba(0, 255, 0, 1)"));
+    assert.deepEqual(op.path[0], {
+      type: "ellipse", x: 260, y: 140, rx: 200, ry: 60, angle: Math.PI / 6, start: 0, end: 2 * Math.PI,
+    });
+  }
+});
 
 test("color parsing supports hex, alpha and common CSS names", () => {
   assert.deepEqual(parseColor("#ff0000"), { r: 255, g: 0, b: 0, a: 255 });

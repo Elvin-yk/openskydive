@@ -4,7 +4,7 @@ This module implements the client-side state and rendering semantics for the
 ``annotate``, ``ink`` (atomic tools and canvas selection / bg), the low-level
 stateful ink family (``stroke``, ``ink_down``, ``ink_move``, ``append``,
 ``hold``, ``ink_up``, ``fill``), ``canvas``/``canvas_list``/``clear`` and
-``release``/``stop``/``hangup`` actions from ``openskydive.actions.v3``.
+``release``/``stop``/``hangup`` actions from ``openskydive.actions.v3.1``.
 
 The engine receives :class:`openskydive.actions.Action` objects whose
 coordinates are **already in logical screen pixels** (the runtime converts
@@ -67,6 +67,7 @@ from typing import Any, Iterable, Sequence
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 from ..actions import Action
+from ..protocol.actions_v3 import ANNOTATION_SHAPES
 
 # ---------------------------------------------------------------------------
 # Palette / limits / vocabularies
@@ -89,18 +90,6 @@ PEN_COLORS = {
     "pen6": "#ec4899",
     "pen7": "#f97316",
 }
-ANNOTATION_SHAPES = (
-    "circle",
-    "arrow",
-    "rect",
-    "highlight",
-    "text",
-    "line",
-    "arc",
-    "polyline",
-    "label",
-    "platter",
-)
 TEXT_STYLES = (
     "largetitle",
     "title1",
@@ -701,6 +690,70 @@ def _circle_points(cx: float, cy: float, r: float, start_deg: float = 0.0, end_d
     return out
 
 
+def _ellipse_axes(item: dict[str, Any]) -> tuple[float, float, float, float, float, float]:
+    """Center and the two rotated semiaxis vectors, in desktop pixels."""
+    x0, y0, x1, y1 = _box_from_item(item)
+    rx, ry = (x1 - x0) / 2, (y1 - y0) / 2
+    angle = math.radians(item.get("rotation_degrees") or 0)
+    c, s = math.cos(angle), math.sin(angle)
+    return x0 + rx, y0 + ry, rx * c, rx * s, -ry * s, ry * c
+
+
+def _ellipse_points(item: dict[str, Any]) -> list[tuple[float, float]]:
+    """Sample for the raster overlay and hit tests only. The action retains its box."""
+    cx, cy, ux, uy, vx, vy = _ellipse_axes(item)
+    radius = max(math.hypot(ux, uy), math.hypot(vx, vy))
+    steps = min(512, max(48, 4 * math.ceil(math.sqrt(radius * 2))))
+    points = []
+    for i in range(steps):
+        t = math.tau * i / steps
+        c, s = math.cos(t), math.sin(t)
+        points.append((cx + ux * c + vx * s, cy + uy * c + vy * s))
+    return points
+
+
+def _smooth_pen(points: list[list[float]]) -> list[list[float]]:
+    """Sample monotone cubic Hermite segments without overshooting adjacent knots."""
+    knots = []
+    for p in points:
+        if not knots or p != knots[-1]:
+            knots.append(p)
+    if len(knots) < 3:
+        return knots
+
+    def slope(a: float, b: float) -> float:
+        return 2 * a * b / (a + b) if a * b > 0 else 0.0
+
+    closed = knots[0] == knots[-1] and len({tuple(p) for p in knots}) >= 3
+    slopes = []
+    for i, p in enumerate(knots):
+        before = knots[i - 1] if i else (knots[-2] if closed else None)
+        after = knots[i + 1] if i + 1 < len(knots) else (knots[1] if closed else None)
+        if before is None:
+            slopes.append([knots[1][k] - p[k] for k in (0, 1)])
+        elif after is None:
+            slopes.append([p[k] - before[k] for k in (0, 1)])
+        else:
+            slopes.append([slope(p[k] - before[k], after[k] - p[k]) for k in (0, 1)])
+
+    # Bound the scene size even when a model supplies hundreds of long segments.
+    limit = min(32, 1023 // (len(knots) - 1))
+    path = [knots[0]]
+    for i, (p, q) in enumerate(zip(knots, knots[1:])):
+        steps = min(limit, max(1, math.ceil(math.dist(p, q) / 4)))
+        for j in range(1, steps):
+            t = j / steps
+            u = 1 - t
+            a, b = (1 + 2 * t) * u * u, t * u * u
+            c, d = (1 + 2 * u) * t * t, -u * t * t
+            path.append([
+                round(a * p[k] + b * slopes[i][k] + c * q[k] + d * slopes[i + 1][k], 3)
+                for k in (0, 1)
+            ])
+        path.append(q)
+    return path
+
+
 def _rounded_box_points(box: Sequence[float], radius: float, per_corner: int = 5) -> list[tuple[float, float]]:
     xa, xb = sorted((float(box[0]), float(box[2])))
     ya, yb = sorted((float(box[1]), float(box[3])))
@@ -1146,6 +1199,8 @@ class OverlayEngine:
         self._lock = threading.RLock()
         self._closed = False
         self._canvases: dict[str, _Canvas] = {}
+        self._drawing_items: set[int] | None = None
+        self._previous_drawing: set[int] = set()
         self._active_canvas = "default"
         self._canvases["default"] = _Canvas(id="default", title="Default", created_at=time.monotonic())
 
@@ -1240,6 +1295,81 @@ class OverlayEngine:
             # release / stop / hangup lift the active low-level tool safely.
             res = self._lift_locked(ts)
             return OverlayResult(True, res.detail or "Released ink tool.", data=res.data)
+
+    @property
+    def drawing_active(self) -> bool:
+        return self._drawing_items is not None
+
+    def begin_drawing(self, *, resume: bool = False) -> None:
+        """Pin new marks and optionally the visible remainder of the last task."""
+        with self._lock:
+            self._ensure_open()
+            if self._drawing_items is not None:
+                return
+            self._drawing_items = set()
+            if resume:
+                self._purge_locked(time.monotonic())
+                for item in self._canvases[self._active_canvas].items:
+                    if id(item) in self._previous_drawing:
+                        self._drawing_items.add(id(item))
+                        item["expires_at"] = None
+            self._previous_drawing.clear()
+
+    def last_drawing_id(self) -> str | None:
+        with self._lock:
+            items = self._canvases[self._active_canvas].items
+            if items and self._drawing_items and id(items[-1]) in self._drawing_items:
+                return items[-1].get("id")
+            return None
+
+    def drawing_occluded(self, item_id: str | None) -> bool:
+        """Allow a detail to be restored if a later fill covers its center."""
+        with self._lock:
+            if not item_id or not self._drawing_items:
+                return False
+            center = None
+            for item in self._canvases[self._active_canvas].items:
+                if id(item) not in self._drawing_items:
+                    continue
+                if item.get("id") == item_id:
+                    bounds = self._item_bbox(item)
+                    if bounds:
+                        x0, y0, x1, y1 = bounds
+                        point = ((x0 + x1) / 2, (y0 + y1) / 2)
+                        center = point if self._item_erased_by(item, [point], 0) else None
+                elif center and item.get("fill") and self._item_erased_by(item, [center], 0):
+                    return True
+            return False
+
+    def finish_drawing(self, ttl_ms: int, *, now: float | None = None) -> None:
+        """Start the normal display timeout together for the remaining marks."""
+        with self._lock:
+            held, self._drawing_items = self._drawing_items, None
+            self._previous_drawing = held or set()
+            if not held:
+                return
+            expires = self._expires_at(time.monotonic() if now is None else now, ttl_ms or self.default_ttl_ms)
+            for canvas in self._canvases.values():
+                for item in canvas.items:
+                    if id(item) in held:
+                        item["expires_at"] = expires
+
+    def drawing_frame(self, background: Image.Image) -> Image.Image:
+        """Composite only held marks on a copy of this protected desktop capture."""
+        if background.size != (self.width, self.height):
+            raise OverlayError("Drawing capture size changed")
+        with self._lock:
+            self._ensure_open()
+            canvas = self._canvases[self._active_canvas]
+            held = self._drawing_items or set()
+            items = [copy.deepcopy(item) for item in canvas.items if id(item) in held]
+        if not items:
+            return background
+        result = background.convert("RGB")
+        draw = ImageDraw.Draw(result, "RGBA")
+        for item in items:
+            self._draw_item(item, draw)
+        return result
 
     def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
         ts = time.monotonic() if now is None else float(_clean_num(now, "now"))
@@ -1423,6 +1553,9 @@ class OverlayEngine:
 
     # -- item placement / removal / selection refs ---------------------------
     def _handle_removed(self, canvas: _Canvas, item: dict[str, Any]) -> None:
+        self._previous_drawing.discard(id(item))
+        if self._drawing_items is not None:
+            self._drawing_items.discard(id(item))
         iid = item.get("id")
         if (
             iid is not None
@@ -1458,6 +1591,9 @@ class OverlayEngine:
             for old in list(canvas.items):
                 if old.get("id") == iid:
                     self._remove_item_object(canvas, old)
+        if self._drawing_items is not None and item.get("expires_at") is not None:
+            self._drawing_items.add(id(item))
+            item["expires_at"] = None
         canvas.items.append(item)
 
     def _clear_canvas(self, canvas: _Canvas) -> int:
@@ -1512,6 +1648,10 @@ class OverlayEngine:
             return (0.0, 0.0, float(self.width), float(self.height))
         if kind == "annotation":
             shape = item.get("shape")
+            if shape == "ellipse":
+                cx, cy, ux, uy, vx, vy = _ellipse_axes(item)
+                dx, dy = math.hypot(ux, vx), math.hypot(uy, vy)
+                return (cx - dx, cy - dy, cx + dx, cy + dy)
             if shape == "circle":
                 cx = float(item.get("x") or 0.0)
                 cy = float(item.get("y") or 0.0)
@@ -1610,6 +1750,13 @@ class OverlayEngine:
             shape = item.get("shape")
             width = float(item.get("width") or (2.0 if shape == "highlight" else DEFAULT_STROKE_WIDTH))
             half = width / 2.0
+            if shape == "ellipse":
+                outline = _ellipse_points(item)
+                return any(
+                    _polyline_min_dist(ex, ey, outline, closed=True) <= radius + half
+                    or (item.get("fill") is not None and _point_in_polygon(ex, ey, outline))
+                    for ex, ey in eraser_points
+                )
             if shape == "circle":
                 cx = float(item.get("x") or 0.0)
                 cy = float(item.get("y") or 0.0)
@@ -1728,6 +1875,11 @@ class OverlayEngine:
         to_x: Any = None
         to_y: Any = None
         radius: Any = None
+        rotation = action.rotation_degrees
+        if rotation is not None:
+            rotation = _clean_num(rotation, "rotation_degrees")
+            if shape != "ellipse" or not -360 <= rotation <= 360:
+                raise OverlayError("rotation_degrees requires an ellipse and an angle in [-360, 360]")
         start_degrees: Any = None
         end_degrees: Any = None
         points: Any = None
@@ -1768,13 +1920,18 @@ class OverlayEngine:
             else:
                 to_x = float(x) + DEFAULT_RECT_WIDTH
                 to_y = float(y) + DEFAULT_RECT_HEIGHT
-        elif shape in ("arrow", "line"):
+        elif shape in ("arrow", "line", "ellipse"):
             if not (has_x and has_y and has_tx and has_ty):
                 raise OverlayError(f"{shape} annotation requires x, y, to_x and to_y")
             x = _clean_num(action.x, "x")
             y = _clean_num(action.y, "y")
             to_x = _clean_num(action.to_x, "to_x")
             to_y = _clean_num(action.to_y, "to_y")
+            if shape == "ellipse":
+                if x == to_x or y == to_y:
+                    raise OverlayError("ellipse requires a nonzero width and height")
+                if any(v is not None for v in (action.points, action.radius, action.start_degrees, action.end_degrees)):
+                    raise OverlayError("ellipse only accepts box geometry and optional rotation_degrees")
         elif shape == "arc":
             if not (has_x and has_y):
                 raise OverlayError("arc annotation requires x and y center coordinates")
@@ -1826,6 +1983,7 @@ class OverlayEngine:
             "to_x": to_x,
             "to_y": to_y,
             "radius": radius,
+            "rotation_degrees": rotation,
             "start_degrees": start_degrees,
             "end_degrees": end_degrees,
             "points": points,
@@ -1892,7 +2050,8 @@ class OverlayEngine:
             "kind": "ink",
             "tool": tool,
             "canvas_id": canvas.id,
-            "points": points,
+            # Only scene geometry is sampled. Actions and low-level pen events keep their input.
+            "points": _smooth_pen(points),
             "color": color,
             "width": float(width),
             "speed": speed,
@@ -2606,7 +2765,7 @@ class OverlayEngine:
             kind = target.get("kind")
             shape = target.get("shape")
             closed_target = kind in ("selection", "fill") or (
-                kind == "annotation" and shape in ("polyline", "rect", "circle", "highlight", "platter")
+                kind == "annotation" and shape in ("polyline", "rect", "circle", "ellipse", "highlight", "platter")
             )
             if not closed_target:
                 raise OverlayError(
@@ -2723,6 +2882,10 @@ class OverlayEngine:
 
     def _render_item(self, item: dict[str, Any], base_overlay: Image.Image) -> Image.Image:
         layer, d = self._new_layer()
+        self._draw_item(item, d)
+        return Image.alpha_composite(base_overlay, layer)
+
+    def _draw_item(self, item: dict[str, Any], d: ImageDraw.ImageDraw) -> None:
         kind = item.get("kind")
         if kind == "annotation":
             self._render_annotation(d, item)
@@ -2736,7 +2899,6 @@ class OverlayEngine:
             self._render_text_item(d, item)
         elif kind == "bg":
             self._render_bg(d, item)
-        return Image.alpha_composite(base_overlay, layer)
 
     @staticmethod
     def _item_text_size(item: dict[str, Any], default: float | None = None) -> float:
@@ -2888,8 +3050,9 @@ class OverlayEngine:
                 if glass:
                     _draw_glass_stroke(d, [(cx, cy)], col, 2.0, seed=seed)
                 d.ellipse((cx - 1, cy - 1, cx + 1, cy + 1), fill=col)
-        elif shape == "polyline":
-            pts = item.get("points") or []
+        elif shape in ("ellipse", "polyline"):
+            closed = shape == "ellipse"
+            pts = _ellipse_points(item) if closed else item.get("points") or []
             if pts:
                 if fill is not None and len(pts) >= 3:
                     d.polygon([(float(p[0]), float(p[1])) for p in pts], fill=_rgba(fill))
@@ -2899,10 +3062,10 @@ class OverlayEngine:
                 if outline is not None:
                     col = _rgba(outline)
                     w = _int_width(width, DEFAULT_STROKE_WIDTH)
-                    _draw_polyline(d, pts, _rgba(HALO), w + 4)
+                    _draw_polyline(d, pts, _rgba(HALO), w + 4, closed=closed)
                     if glass:
-                        _draw_glass_stroke(d, pts, col, w, seed=seed)
-                    _draw_polyline(d, pts, col, w)
+                        _draw_glass_stroke(d, pts, col, w, seed=seed, closed=closed)
+                    _draw_polyline(d, pts, col, w, closed=closed)
         elif shape == "text":
             text = str(item.get("text") or "")
             if text:

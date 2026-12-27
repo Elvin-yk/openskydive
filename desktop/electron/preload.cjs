@@ -77,6 +77,11 @@ contextBridge.exposeInMainWorld("skydiveShell", {
     ipcRenderer.on("hud:emergency-stop", fn);
     return () => ipcRenderer.removeListener("hud:emergency-stop", fn);
   },
+  onSharingChanged: (cb) => {
+    const fn = (_e, visible) => cb(Boolean(visible));
+    ipcRenderer.on("skydive:sharing", fn);
+    return () => ipcRenderer.removeListener("skydive:sharing", fn);
+  },
   onPinChanged: (cb) => {
     const fn = (_e, pinned) => cb(Boolean(pinned));
     ipcRenderer.on("hud:pin-changed", fn);

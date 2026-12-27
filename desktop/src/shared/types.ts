@@ -79,6 +79,7 @@ export interface SkydiveShellBridge {
   onTogglePauseResume: (cb: () => void) => () => void;
   onToggleRecording: (cb: () => void) => () => void;
   onEmergencyStop: (cb: (data: { reason?: string }) => void) => () => void;
+  onSharingChanged?: (cb: (visible: boolean) => void) => () => void;
   onPinChanged: (cb: (pinned: boolean) => void) => () => void;
   onOverlayEvent: (cb: (payload: OverlayEventMessage) => void) => () => void;
 }
@@ -115,6 +116,7 @@ export interface DaemonStatus {
   state: EngineState;
   revision?: number;
   active: boolean;
+  drawing?: boolean;
   session_id: string | null;
   task: string | null;
   step: number;
@@ -369,6 +371,7 @@ export interface NormCoords {
   amount?: number;
   points?: [number, number][];
   radius?: number;
+  rotation_degrees?: number;
   start_degrees?: number;
   end_degrees?: number;
   shape?: string;
@@ -379,7 +382,7 @@ export interface NormCoords {
 export interface AutoOverlayEvent {
   step: number;
   action_type: string;
-  shape: "circle" | "arrow" | "rect" | "highlight" | "text" | "line" | "arc" | "polyline" | "label" | "platter";
+  shape: "circle" | "ellipse" | "arrow" | "rect" | "highlight" | "text" | "line" | "arc" | "polyline" | "label" | "platter";
   x: number;
   y: number;
   from_x?: number | null;
@@ -420,6 +423,7 @@ export interface OverlayItem {
   to_x?: number | null;
   to_y?: number | null;
   radius?: number | null;
+  rotation_degrees?: number | null;
   start_degrees?: number | null;
   end_degrees?: number | null;
   points?: OverlayPoint[];

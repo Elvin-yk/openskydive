@@ -1240,6 +1240,7 @@ export function HudApp() {
       stopAll(d?.reason || "hotkey");
       showBriefToast(t("Task stopped"), 2000);
     });
+    const offSharing = window.skydiveShell?.onSharingChanged?.(setShareHud);
     const offPin = window.skydiveShell?.onPinChanged((isPinned) => setPinned(isPinned));
 
     return () => {
@@ -1252,6 +1253,7 @@ export function HudApp() {
       offPolicy?.();
       offStop?.();
       offPin?.();
+      offSharing?.();
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -1418,6 +1420,9 @@ export function HudApp() {
   const gatewayReadinessLabel = gatewayReadiness === "ready" ? t("Ready")
     : gatewayReadiness === "failed" ? t("Unavailable") : t("Not verified");
   const recent = history.slice(-8);
+  const runningLabel = status?.drawing
+    ? t("Annotating · Step {step}", { step: status.step || 1 })
+    : t("Running · Step {step}", { step: status?.step || 1 });
   const stateLabel = !connected
     ? t("Connecting…")
     : reviewing
@@ -1431,7 +1436,7 @@ export function HudApp() {
             : engineState === "waiting_user"
               ? t("Waiting for your reply")
               : status?.active
-                ? t("Running · Step {step}", { step: status.step || 1 })
+                ? runningLabel
                 : isGatewayMode
                   ? gatewayHostLabel
                   : settings?.effective_model || settings?.model || (useCodex ? "Codex CLI" : t("Ready"));

@@ -15,6 +15,7 @@ from PIL import Image
 from benchmarks.turn_smoke import on_icon, verdict
 from openskydive.agent import AgentEngine
 from openskydive.backends.base import ActionResult
+from openskydive.backends.overlay_engine import OverlayEngine
 from openskydive.backends.virtual import VirtualDesktop, VirtualRuntime
 from openskydive.config import Settings
 from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gateway_app
@@ -27,6 +28,10 @@ from openskydive.store import Store
 
 
 class ScaledRuntime(VirtualRuntime):
+    def __init__(self):
+        super().__init__()
+        self.desktop.overlay = OverlayEngine(self.size)
+
     @property
     def size(self):
         return (3840, 2160)
@@ -37,7 +42,7 @@ class ScaledRuntime(VirtualRuntime):
 
 @pytest.mark.parametrize("gateway", [False, True])
 @pytest.mark.parametrize("format", ["pixel", "json_schema", "tools", "json_object", "tool_content", "compact"])
-@pytest.mark.parametrize("kind", ["click", "ink"])
+@pytest.mark.parametrize("kind", ["click", "ink", "group"])
 def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
     async def scenario():
         calls = []
@@ -54,23 +59,32 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                 ]
                 with Image.open(BytesIO(base64.b64decode(images[-1].split(",", 1)[1]))) as frame:
                     x, y = frame.width // 2, frame.height // 2
+                    assert min(frame.getpixel((10, 10))) < 245
                     if not gateway:
                         assert frame.size == (1920, 1080)
             else:
                 x, y = 0, 0
             action = {"type": "click", "x": x, "y": y, "label": "Center"}
-            if kind == "ink":
+            if kind != "click":
                 action = {"type": "ink", "tool": "pen", "points": [[0, 0], [x, y]], "color": "blue"}
             if len(calls) != 1:
                 action = {"type": "done", "text": "end"}
+            group = kind == "group" and len(calls) == 1
+            actions = [action]
+            if group:
+                actions.append({"type": "annotate", "shape": "ellipse", "x": x, "y": y,
+                                "to_x": x + x // 2, "to_y": y + y // 2, "fill": "#ff0000"})
             if format == "tools":
                 message = {"tool_calls": [{"type": "function", "id": f"call_{len(calls)}", "index": 0,
-                                           "function": {"name": "desktop", "arguments": json.dumps({"steps": [action]})}}]}
+                                           "function": {"name": "desktop", "arguments": json.dumps({"steps": actions})}}]}
             elif format == "compact":
-                command = f"pen color=blue 0,0 {x},{y}" if kind == "ink" else f"click {x} {y} Center"
+                command = f"pen color=blue 0,0 {x},{y}" if kind != "click" else f"click {x} {y} Center"
+                if group:
+                    command += f"\nellipse {x} {y} {x + x // 2} {y + y // 2} fill=#ff0000"
                 message = {"content": command if len(calls) == 1 else "done end"}
             else:
-                message = {"content": json.dumps({"action": action})}
+                data = {"actions": actions} if group or (format == "json_schema" and kind != "click") else {"action": action}
+                message = {"content": json.dumps(data)}
             return web.json_response({"choices": [{"index": 0, "message": message}]})
 
         model = web.Application()
@@ -93,19 +107,28 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                 if gateway:
                     settings.update({"gateway_url": str(gw.make_url("/"))})
                 runtime, store = ScaledRuntime(), Store(":memory:")
-                runtime.execute = AsyncMock(return_value=ActionResult())
+                runtime.execute = AsyncMock(wraps=runtime.execute) if kind != "click" else AsyncMock(return_value=ActionResult())
                 engine = AgentEngine(settings, runtime, store)
                 try:
                     task = "Draw a freehand stroke on the overlay" if kind == "ink" else "Click the center"
+                    if kind == "group":
+                        task = "把这三个错误标出来"
                     result = await asyncio.wait_for(engine.run_task(task), 8)
                     assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
-                    runtime.execute.assert_awaited_once()
-                    action = runtime.execute.await_args.args[0]
-                    assert action.type == kind
-                    if kind == "ink":
+                    assert runtime.execute.await_count == (2 if kind == "group" else 1)
+                    action = runtime.execute.await_args_list[0].args[0]
+                    assert action.type == ("ink" if kind == "group" else kind)
+                    if kind == "group":
+                        oval = runtime.execute.await_args_list[1].args[0]
+                        assert oval.shape == "ellipse" and abs(oval.to_x - 2880) <= 6
+                        assert abs(oval.to_y - 1620) <= 6
+                        assert len({e["data"]["obs_seq"] for e in result["events"]
+                                    if e["type"] == "action" and e["data"]["action"]["type"] != "done"}) == 1
+                    if kind != "click":
                         assert action.tool == "pen" and action.color == "blue"
                         assert action.points[0] == [0, 0]
                         x, y = action.points[1]
+                        assert runtime.overlay_snapshot()["screen"] == [3840, 2160]
                     else:
                         x, y = action.x, action.y
                     assert abs(x - 1920) <= 5 and abs(y - 1080) <= 5
@@ -116,7 +139,7 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                         assert calls[0]["response_format"] == {"type": "json_object"}
                         assert "integer pixels" in calls[0]["messages"][0]["content"]
                     if format == "tool_content":
-                        expected = "pen" if kind == "ink" else "Center"
+                        expected = "pen" if kind != "click" else "Center"
                         assert any(msg["role"] == "assistant" and expected in msg["content"]
                                    for msg in calls[1]["messages"])
                     if format == "json_schema":
