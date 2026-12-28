@@ -71,7 +71,9 @@ class ScreenOverlay:
         # window renders the scene from ``overlay_snapshot`` events. Keep the
         # stateful engine in Python but do not open a second Tk overlay window.
         shell_owned = bool(os.environ.get("OPENSKYDIVE_SHELL_PID", "").strip())
-        tk_disabled = os.environ.get("OPENSKYDIVE_TK_OVERLAY", "1").strip() == "0"
+        # macOS ends the whole process if a window is created outside its main thread.
+        tk_disabled = (sys.platform == "darwin"
+                       or os.environ.get("OPENSKYDIVE_TK_OVERLAY", "1").strip() == "0")
         self.display_suppressed = shell_owned or tk_disabled
         self._queue: "queue.Queue[tuple[str, Any]]" = queue.Queue()
         self._ready = threading.Event()

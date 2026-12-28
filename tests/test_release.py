@@ -782,8 +782,7 @@ def test_macos_image_is_built_only_for_releases_from_pinned_inputs():
     assert job["if"] == "inputs.stage-release" and "permissions" not in job
     ids = [s.get("id") for s in job["steps"]]
     assert ids.index("build") < ids.index("upload")
-    for digest in (release_macos.RUNTIME_SHA256, release_macos.CLICLICK_SHA256):
-        assert re.fullmatch(r"[0-9a-f]{64}", digest)
+    assert re.fullmatch(r"[0-9a-f]{64}", release_macos.RUNTIME_SHA256)
 
     def locked(name):
         lines = (release.ROOT / "scripts" / name).read_text(encoding="utf-8").splitlines()

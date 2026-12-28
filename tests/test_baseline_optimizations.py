@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import struct
+import sys
 import time
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -776,9 +777,12 @@ def test_l0_open_and_type_macro_removed_and_window_shortcuts_kept(tmp_path: Path
     assert router.match("打开记事本然后输入你好", screen_size=(1280, 800), runtime_mode="real") is None
 
     maxz = router.match("maximize window", screen_size=(1280, 800), runtime_mode="real")
-    assert maxz is not None and maxz[0].action.keys == "win+up"
     left = router.match("窗口靠左", screen_size=(1280, 800), runtime_mode="real")
-    assert left is not None and left[0].action.keys == "win+left"
+    if sys.platform == "darwin":  # Command with an arrow opens or leaves a folder.
+        assert maxz is None and left is None
+    else:
+        assert maxz is not None and maxz[0].action.keys == "win+up"
+        assert left is not None and left[0].action.keys == "win+left"
     assert router.match("Write a note: hello", runtime_mode="real") is None
 
 

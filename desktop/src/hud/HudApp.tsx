@@ -339,6 +339,7 @@ export function HudApp() {
           setDispatchError(t("Couldn't release keyboard focus. Try again."));
           return;
         }
+        if (isMac) clientRef.current?.setShellFocus(false, true);
       }
       if (!signal.aborted) dispatch();
     } catch {
@@ -1001,6 +1002,18 @@ export function HudApp() {
     }, settingsRef.current?.connection_revision, resolveVoiceLanguage(settingsRef.current?.voice_lang, SHELL_LANGUAGE));
     streamAsrRef.current = handle;
   }, [beginSpeech, cancelClosingSpeech, dispatchSpokenText, finishUtterance, invalidateCapture, showBriefToast, stopAll, stopByVoice]);
+
+  useEffect(() => {
+    if (!isMac || !window.skydiveShell || !connected) return;
+    const report = () => clientRef.current?.setShellFocus(document.hasFocus());
+    report();
+    window.addEventListener("focus", report);
+    window.addEventListener("blur", report);
+    return () => {
+      window.removeEventListener("focus", report);
+      window.removeEventListener("blur", report);
+    };
+  }, [connected]);
 
   // Connect daemon + wire Electron shell events.
   useEffect(() => {

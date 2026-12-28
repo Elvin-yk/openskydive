@@ -5,8 +5,9 @@ grab) with Pillow ``ImageGrab`` as fallback; input uses Win32 ``SendInput`` /
 ``SetCursorPos`` through ctypes; annotations use a click-through Tk overlay; a
 background thread watches for a global double-Esc stop gesture.
 
-macOS and Linux are supported on a best-effort basis through standard OS tools
-(``screencapture`` + ``cliclick``/``osascript``; ``grim``/``scrot`` + ``xdotool``).
+macOS uses the system frameworks through :mod:`.mac_native`: marked Core Graphics
+events, accessibility focus, a listen-only pointer monitor and ScreenCaptureKit.
+Linux is supported on a best-effort basis (``grim``/``scrot`` + ``xdotool``).
 """
 
 from __future__ import annotations
@@ -25,13 +26,15 @@ from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote, urlsplit
 
 from PIL import Image, ImageGrab
 
 from ..actions import Action
 from ..drawing import mark_anchor
 from .permissions import win_point_elevated, win_window_elevated
-from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
+from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES, KEY_ALIASES, MODIFIER_ALIASES
+from . import mac_native
 from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay import ScreenOverlay
 from .overlay_engine import OverlayEngine
@@ -48,7 +51,7 @@ _Box = tuple[int, int, int, int]
 
 def _shell_pid() -> int:
     owner = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
-    return int(owner) if IS_WIN and owner.isdecimal() else 0
+    return int(owner) if (IS_WIN or IS_MAC) and owner.isdecimal() else 0
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,24 @@ _EDITOR_IMAGES = {
     "sublime text": ("sublime_text.exe", "subl.exe"),
     "vscode": ("code.exe",),
     "word": ("winword.exe",),
+}
+# Names a person or a model may use, and the application's name on disk.
+_MAC_APPS = {
+    "notepad": "TextEdit", "记事本": "TextEdit", "文本编辑": "TextEdit", "notes": "Notes", "备忘录": "Notes",
+    "files": "Finder", "explorer": "Finder", "file explorer": "Finder", "文件管理器": "Finder", "访达": "Finder",
+    "settings": "System Settings", "设置": "System Settings", "系统设置": "System Settings",
+    "terminal": "Terminal", "cmd": "Terminal", "powershell": "Terminal", "终端": "Terminal", "命令行": "Terminal",
+    "calculator": "Calculator", "calc": "Calculator", "计算器": "Calculator",
+    "calendar": "Calendar", "日历": "Calendar", "mail": "Mail", "邮件": "Mail", "music": "Music", "音乐": "Music",
+    "chrome": "Google Chrome", "edge": "Microsoft Edge", "火狐": "Firefox",
+    "vscode": "Visual Studio Code", "vs code": "Visual Studio Code", "sublime": "Sublime Text",
+    "word": "Microsoft Word", "excel": "Microsoft Excel", "powerpoint": "Microsoft PowerPoint",
+    "wechat": "WeChat", "微信": "WeChat",
+}
+_MAC_FOLDERS = {
+    "desktop": "Desktop", "桌面": "Desktop", "downloads": "Downloads", "下载": "Downloads",
+    "documents": "Documents", "文档": "Documents", "pictures": "Pictures", "图片": "Pictures",
+    "videos": "Movies", "movies": "Movies", "视频": "Movies",
 }
 _SEARCH_IMAGES = {"searchhost.exe", "searchapp.exe", "searchui.exe", "startmenuexperiencehost.exe"}
 
@@ -522,7 +543,8 @@ class RealRuntime(Runtime):
         # display should not prevent the settings UI from starting.
         self._size = (0, 0) if IS_WIN else self._detect_size()
         self._esc_stop: threading.Event | None = None
-        self._mouse_hook: _PhysicalMouseHook | None = None
+        self._mouse_hook: _PhysicalMouseHook | mac_native.PointerMonitor | None = None
+        self._mouse_hook_retry = 0.0
         self._mouse_hook_lock = threading.Lock()
         self._dxcam: Any = None
         self._camera_layout: Layout | None = None
@@ -618,6 +640,8 @@ class RealRuntime(Runtime):
         pid = _shell_pid()
         if not pid:
             return _ShellWindows()
+        if not IS_WIN:
+            return self._shell_windows_mac(pid, include_protected_hud)
         width, height = self.size
         controls: list[_Box] = []
         hud = None
@@ -693,7 +717,7 @@ class RealRuntime(Runtime):
         masks = (*recorded, *current)
         pid = _shell_pid() if anchor is None else 0
         if pid and action.x is None and action.type in {"scroll", "mouse_down", "move"}:
-            cursor = self._cursor_pos_win()
+            cursor = self.cursor_pos()
             if cursor is None:
                 return True
             x, y = cursor
@@ -702,12 +726,14 @@ class RealRuntime(Runtime):
                 x = max(0, min(width - 1, x + int(action.dx)))
                 y = max(0, min(height - 1, y + int(action.dy)))
             points.append((x, y))
+        if pid and not IS_WIN and self._shell_covers_mac(points):
+            return True
         for x, y in points:
             if x is None or y is None:
                 continue
             if any(left <= x < right and top <= y < bottom for left, top, right, bottom in masks):
                 return True
-            if pid and self._shell_receives_pointer(int(x), int(y), pid):
+            if pid and IS_WIN and self._shell_receives_pointer(int(x), int(y), pid):
                 return True
         return False
 
@@ -804,22 +830,26 @@ class RealRuntime(Runtime):
         logical = mac_size()
         if not logical:
             raise RuntimeError("Cannot verify the main display dimensions.")
+        if getattr(self, "_grabber", None) is None:
+            self._grabber = mac_native.ScreenGrabber()
+        image = self._grabber.grab(logical, _shell_pid())
+        self._shell_in_frame = image is None
+        if image is None:
+            image = self._screencapture_mac(logical)
+        if not mac_capture() or logical != mac_size():
+            raise RuntimeError("The screen or capture permission changed during observation.")
+        self._size = logical
+        return image
+
+    def _screencapture_mac(self, logical: tuple[int, int]) -> Image.Image:
+        """The command line tool cannot leave the client out, so hide its windows in the image."""
+        before = self._shell_windows()
         fd, path = tempfile.mkstemp(suffix=".jpg")
         os.close(fd)
         try:
             subprocess.run(["screencapture", "-m", "-x", "-t", "jpg", path], check=True, timeout=10, capture_output=True)
             with Image.open(path) as im:
                 img = im.convert("RGB")
-            if not mac_capture() or logical != mac_size():
-                raise RuntimeError("The screen or capture permission changed during observation.")
-            if img.size != logical:
-                # Reject composite displays or a mismatched aspect ratio.
-                scale = img.width / logical[0]
-                if not (1 <= scale <= 3 and abs(img.height - logical[1] * scale) <= 1):
-                    raise RuntimeError("The screenshot does not match the main display.")
-                img = img.resize(logical, Image.Resampling.LANCZOS)
-            self._size = logical
-            return img
         except FileNotFoundError as exc:
             raise RuntimeError("screencapture not found — real capture is unavailable on this host.") from exc
         finally:
@@ -827,6 +857,54 @@ class RealRuntime(Runtime):
                 os.unlink(path)
             except OSError:
                 pass
+        if img.size != logical:
+            # Reject composite displays or a mismatched aspect ratio.
+            scale = img.width / logical[0]
+            if not (1 <= scale <= 3 and abs(img.height - logical[1] * scale) <= 1):
+                raise RuntimeError("The screenshot does not match the main display.")
+            img = img.resize(logical, Image.Resampling.LANCZOS)
+        after = self._shell_windows()
+        if before.overlay_visible or after.overlay_visible:
+            img.info["_client_overlay_visible"] = True
+        regions = tuple(dict.fromkeys((*before.masks, *after.masks)))
+        for box in regions:
+            img.paste((40, 40, 40), box)
+        if regions:
+            img.info["_client_masks"] = regions
+        return img
+
+    def _solid_windows_mac(self) -> list[mac_native.Window]:
+        """Windows that can take a click. The Dock and the client's annotations span the
+        whole display and let clicks through."""
+        display = (0, 0, *self.size)
+        return [w for w in mac_native.windows() if w.box != display and w.name != "OpenSkydive Overlay"]
+
+    def _shell_windows_mac(self, pid: int, include_hud: bool) -> _ShellWindows:
+        """The usual capture leaves the client out, so its windows then concern only pointer input."""
+        in_frame = getattr(self, "_shell_in_frame", False)
+        if not (include_hud or in_frame):
+            return _ShellWindows()
+        width, height = self.size
+        hud, controls = None, []
+        solid = self._solid_windows_mac()
+        for window in solid:
+            box = (max(0, window.box[0]), max(0, window.box[1]), min(width, window.box[2]), min(height, window.box[3]))
+            if window.pid != pid or box[0] >= box[2] or box[1] >= box[3]:
+                continue
+            if window.name == "OpenSkydive HUD" and hud is None:
+                hud = box
+            elif in_frame:
+                controls.append(box)
+        overlay = in_frame and any(w.pid == pid and w not in solid for w in mac_native.windows())
+        return _ShellWindows(hud, tuple(controls), overlay)
+
+    def _shell_covers_mac(self, points: list[tuple[int | float | None, int | float | None]]) -> bool:
+        pid = _shell_pid()
+        points = [(x, y) for x, y in points if x is not None and y is not None]
+        if not pid or not points:
+            return False
+        solid = self._solid_windows_mac()
+        return any(next((w.pid for w in solid if w.contains(x, y)), 0) == pid for x, y in points)
 
     def _linux_environment(self, *, capture: bool = False) -> dict[str, str]:
         # Check the very copy passed to the child. An environment change
@@ -925,7 +1003,8 @@ class RealRuntime(Runtime):
             modifiers = {0x10: "shift", 0x11: "ctrl", 0x12: "alt", 0x5B: "meta"}
             return tuple(modifiers.get(vk, "main") for vk in keys), bool(buttons)
         holds = self._unix_holds()
-        return tuple(k for device, k in holds if device == "key"), any(d != "key" for d, _ in holds)
+        return (tuple(k for device, k in holds if device.endswith("key")),
+                any(not device.endswith("key") for device, _ in holds))
 
     async def release_inputs(self) -> None:
         async with self._input_lock():
@@ -985,7 +1064,8 @@ class RealRuntime(Runtime):
                                          target_guard=target_guard, document_range=document_range,
                                          dispatch_guard=dispatch_guard)
         if IS_MAC:
-            return self._execute_mac(action, cursor_speed, dispatch_guard=dispatch_guard)
+            return self._execute_mac(action, cursor_speed, takeover_guard=takeover_guard,
+                                     target_guard=target_guard, dispatch_guard=dispatch_guard)
         return self._execute_linux(action, cursor_speed, dispatch_guard=dispatch_guard)
 
     def _wait_action(self, action: Action) -> ActionResult:
@@ -1208,14 +1288,34 @@ class RealRuntime(Runtime):
     def cursor_pos(self) -> tuple[int, int] | None:
         if IS_WIN:
             return self._cursor_pos_win()
-        return None
+        return mac_native.cursor() if IS_MAC else None
 
     def mouse_button_down(self) -> bool:
         if IS_WIN:
             return self._mouse_button_down_win()
-        return False
+        # The system also reports a button that this runtime is holding.
+        return IS_MAC and not self.held_inputs()[1] and mac_native.button_down()
+
+    def _pointer_monitor_mac(self) -> mac_native.PointerMonitor | None:
+        lock = getattr(self, "_mouse_hook_lock", None)
+        if lock is None:
+            return None
+        with lock:
+            hook = self._mouse_hook
+            if (hook is None or not hook.active) and time.monotonic() >= self._mouse_hook_retry:
+                # The user can grant access while the client is running.
+                self._mouse_hook_retry = time.monotonic() + 3.0
+                if mac_access()["accessibility"]:
+                    fresh = mac_native.PointerMonitor()
+                    fresh.seq = hook.seq if hook is not None else 0
+                    fresh.start()
+                    self._mouse_hook = hook = fresh
+            return hook
 
     def physical_mouse_seq(self) -> int:
+        if IS_MAC:
+            monitor = self._pointer_monitor_mac()
+            return monitor.seq if monitor is not None and monitor.active else 0
         if not IS_WIN:
             return 0
         # Guard against tests constructing RealRuntime via object.__new__ or patching _user32.
@@ -1246,18 +1346,72 @@ class RealRuntime(Runtime):
             return None
         # The confirmation stays visible until the server acknowledges it. An
         # independently launched daemon has no shell identity and falls back to pause.
-        _, pid = self._window_identity(self._top_window(*hook.last_pos))
-        if not pid or str(pid) != os.environ.get("OPENSKYDIVE_SHELL_PID") or self.mouse_button_down():
+        if IS_MAC:
+            on_shell = self._shell_covers_mac([hook.last_pos])
+        else:
+            _, pid = self._window_identity(self._top_window(*hook.last_pos))
+            on_shell = bool(pid) and str(pid) == os.environ.get("OPENSKYDIVE_SHELL_PID")
+        if not on_shell or self.mouse_button_down():
             return None
         return seq if hook.active and hook.seq == seq else None
 
     def foreground_window_id(self) -> int | None:
         if IS_WIN:
             return int(_user32.GetForegroundWindow() or 0)
+        if IS_MAC:
+            window = self._foreground_identity_mac()
+            return window[0] if window else None
         return None
+
+    @staticmethod
+    def _foreground_identity_mac() -> tuple[int, int] | None:
+        front = mac_native.foreground()
+        # An application without a window still receives keys. Identify it by its process.
+        return (front.window or -front.pid, front.pid) if front.pid else None
+
+    def set_shell_focus(self, focused: bool, *, hand_off: bool = False) -> None:
+        self._shell_focused = focused
+        if hand_off and IS_MAC and _shell_pid() and mac_native.focus_pid() == _shell_pid():
+            # Hiding Settings leaves the client active without a window. Windows would
+            # continue with the next window, so do the same here.
+            others = [w for w in mac_native.windows(desktop=True) if w.pid != _shell_pid()]
+            pid = next((w.pid for w in others if w.layer == 0), 0) or next(
+                (w.pid for w in others if mac_native.app_name(w.pid) == "Finder"), 0)
+            if pid:
+                self._activate_mac(pid)
+
+    @staticmethod
+    def _activate_mac(pid: int) -> bool:
+        if not mac_native.activate(pid):
+            return False
+        for _ in range(12):
+            if mac_native.focus_pid() == pid:
+                return True
+            time.sleep(0.02)
+        return False
+
+    def _shell_has_keyboard_mac(self, pid: int) -> bool:
+        # The orb takes keys without becoming the active application, so it reports that itself.
+        return bool(_shell_pid()) and (pid == _shell_pid() or getattr(self, "_shell_focused", False))
+
+    @staticmethod
+    def _title_mac(front: mac_native.Foreground) -> str:
+        from ..client.documents import client_settings_visible
+
+        # Many applications show only a file name. The caller discards this path and stops.
+        path = unquote(urlsplit(front.document).path) if front.document else ""
+        if client_settings_visible(path):
+            return path
+        # Windows captions usually end with the application's name. Local checks rely on it.
+        name = mac_native.app_name(front.pid)
+        if not front.title or not name or name.casefold() in front.title.casefold():
+            return front.title or name
+        return f"{front.title} — {name}"
 
     def foreground_bounds(self) -> tuple[int, int, int, int] | None:
         """Physical pixels on the captured primary monitor. An uncertain window uses the full screen."""
+        if IS_MAC:
+            return mac_native.foreground().box
         if not IS_WIN:
             return None
         hwnd = self.foreground_window_id()
@@ -1267,6 +1421,9 @@ class RealRuntime(Runtime):
         return rect.left, rect.top, rect.right, rect.bottom
 
     def capture_foreground(self) -> tuple[str, bool | None]:
+        if IS_MAC and _shell_pid():
+            front = mac_native.foreground()
+            return self._title_mac(front), self._shell_has_keyboard_mac(front.pid) if front.pid else None
         shell_pid = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
         if not IS_WIN or not shell_pid.isdecimal() or not int(shell_pid):
             return super().capture_foreground()
@@ -1276,6 +1433,8 @@ class RealRuntime(Runtime):
 
     def restore_window_focus(self, hwnd: int) -> bool:
         """Hand focus back to *hwnd* only if OpenSkydive's own HUD currently owns foreground."""
+        if IS_MAC:
+            return self._restore_focus_mac(hwnd)
         if not IS_WIN or not isinstance(hwnd, int) or hwnd <= 0:
             return False
         _, owned = self.capture_foreground()
@@ -1303,7 +1462,15 @@ class RealRuntime(Runtime):
         except Exception:  # noqa: BLE001
             return False
 
+    def _restore_focus_mac(self, window: int) -> bool:
+        if self.capture_foreground()[1] is not True:
+            return False
+        pid = next((w.pid for w in mac_native.windows() if w.id == window), 0)
+        return bool(pid) and self._activate_mac(pid)
+
     def foreground_window_title(self) -> str:
+        if IS_MAC:
+            return self._title_mac(mac_native.foreground())
         if IS_WIN:
             try:
                 hwnd = _user32.GetForegroundWindow()
@@ -2021,7 +2188,7 @@ class RealRuntime(Runtime):
             return ActionResult(False, f"Input injection failed: {type(exc).__name__}: {exc}")
         return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")
 
-    # ------------------------------------------------------- macOS / Linux
+    # ------------------------------------------------------- macOS / Linux shared
     def _check_input(self) -> None:
         if IS_MAC:
             if not all(mac_access().values()):
@@ -2047,7 +2214,7 @@ class RealRuntime(Runtime):
             self._held_unix: list[tuple[str, str]] = []
         return self._held_unix
 
-    def _release_unix(self, targets: list[tuple[str, str]] | None = None) -> ActionResult:
+    def _release_unix(self, targets: list[tuple[str, str]] | None = None, *, clicks: int = 1) -> ActionResult:
         held = self._unix_holds()
         failed = None
         for entry in reversed(held.copy() if targets is None else targets):
@@ -2057,8 +2224,9 @@ class RealRuntime(Runtime):
             try:
                 # These are releases owed to the original display. A cancelled
                 # task cannot block them, but a display or permission change can.
-                if device == "cliclick":
-                    self._run([self._require("cliclick"), "du:."])
+                if device in {"mac_key", "mac_button"}:
+                    self._check_input()
+                    self._lift_mac(device, value, clicks)
                 else:
                     self._run([self._require("xdotool"), device + "up", value])
                 held.remove(entry)
@@ -2068,190 +2236,310 @@ class RealRuntime(Runtime):
             raise failed
         return ActionResult(True, "Released held inputs.")
 
-    @staticmethod
-    def _applescript_escape(text: str) -> str:
-        return (
-            text.replace("\\", "\\\\")
-            .replace('"', '\\"')
-            .replace("\r\n", "\\n")
-            .replace("\r", "\\n")
-            .replace("\n", "\\n")
-        )
-
     def _require(self, tool: str) -> str:
         exe = shutil.which(tool)
         if not exe:
             raise RuntimeError(f"'{tool}' is required for real desktop control on this platform (install it and retry).")
         return exe
 
-    def _execute_mac(self, action: Action, speed: int, *,
-                       dispatch_guard: Callable[[], bool] | None = None) -> ActionResult:
+    # ------------------------------------------------------- macOS
+    def _events_mac(self) -> mac_native.Events:
+        if getattr(self, "_mac_events", None) is None:
+            self._mac_events = mac_native.Events()
+        return self._mac_events
+
+    def _flags_mac(self) -> int:
+        return sum(mac_native.FLAGS.get(name, 0) for device, name in self._unix_holds() if device == "mac_key")
+
+    def _lift_mac(self, device: str, value: str, clicks: int = 1) -> None:
+        """Post the release that belongs to an earlier press. Forget the press only afterwards."""
+        events = self._events_mac()
+        if device == "mac_button":
+            x, y = mac_native.cursor() or (0, 0)
+            events.button(value, False, x, y, clicks=clicks, flags=self._flags_mac())
+        else:
+            code, extra = mac_native.key_code(value)
+            events.key(code, False, (self._flags_mac() & ~mac_native.FLAGS.get(value, 0)) | extra)
+        time.sleep(0.008)
+
+    def _press_button_mac(self, button: str, x: int, y: int, clicks: int = 1) -> tuple[str, str]:
+        self._events_mac().button(button, True, x, y, clicks=clicks, flags=self._flags_mac())
+        entry = ("mac_button", button)
+        self._unix_holds().append(entry)
+        return entry
+
+    def _glide_mac(self, x: int, y: int, speed: int, check: Callable[..., None]) -> None:
+        """Move at the configured speed so that the user can follow and interrupt the pointer."""
+        events, flags = self._events_mac(), self._flags_mac()
+        held = next((value for device, value in self._unix_holds() if device == "mac_button"), None)
+        start = mac_native.cursor() or (x, y)
+        dx, dy = x - start[0], y - start[1]
+        distance = (dx * dx + dy * dy) ** 0.5
+        duration = max(0.02, min(0.45, distance / speed)) if speed > 0 and distance >= 2 else 0.0
+        steps = max(1, min(60, int(duration / 0.008)))
+        for i in range(1, steps + 1):
+            check(full=i == 1)
+            events.move(round(start[0] + dx * i / steps), round(start[1] + dy * i / steps), held=held, flags=flags)
+            if duration:
+                time.sleep(duration / steps)
+
+    def _drag_mac(self, action: Action, speed: int, check: Callable[..., None]) -> None:
+        points = [(int(p[0]), int(p[1])) for p in action.path or ()]
+        start, end = (int(action.x), int(action.y)), (int(action.to_x), int(action.to_y))
+        if not points or points[0] != start:
+            points.insert(0, start)
+        if points[-1] != end:
+            points.append(end)
+        if not action.path:
+            # Most applications start a drag only after several movements.
+            distance = ((end[0] - start[0]) ** 2 + (end[1] - start[1]) ** 2) ** 0.5
+            steps = max(4, min(60, int(distance / max(speed, 400) / 0.01)))
+            points = [(round(start[0] + (end[0] - start[0]) * i / steps),
+                       round(start[1] + (end[1] - start[1]) * i / steps)) for i in range(steps + 1)]
+        button = action.button or "left"
+        self._glide_mac(*start, speed, check)
+        self._refuse_obscured_mac(action)
+        check()
+        entry = self._press_button_mac(button, *start)
+        try:
+            time.sleep(0.04)
+            for x, y in points[1:]:
+                check(full=False)
+                self._events_mac().move(x, y, held=button, flags=self._flags_mac())
+                time.sleep(0.012)
+            # A drop target needs a moment to accept the item.
+            time.sleep(0.04)
+        finally:
+            self._release_unix([entry])
+
+    def _refuse_obscured_mac(self, action: Action) -> None:
+        if self.input_obscured(action):
+            raise _TargetChangedError("The desktop controller moved over the target.")
+
+    def _keyboard_owner_mac(self) -> int:
+        pid = mac_native.focus_pid()
+        if self._shell_has_keyboard_mac(pid):
+            raise _TargetChangedError("The desktop controller has the keyboard focus.")
+        return pid
+
+    def _type_mac(self, action: Action, check: Callable[..., None], dispatch_guard: Callable[[], bool] | None) -> None:
+        single = action.mode == "keystrokes"
+        delay = max(0.0, float(action.interval_ms or 0)) / 1000.0 if single else 0.008
+        owner = self._keyboard_owner_mac()
+        events = self._events_mac()
+        for chunk in mac_native.text_chunks(action.text or "", 1 if single else 20):
+            check()
+            if self._keyboard_owner_mac() != owner:
+                raise _TargetChangedError("Another application took the keyboard focus while typing.")
+            if chunk in "\n\t":
+                code = mac_native.KEY_CODES["enter" if chunk == "\n" else "tab"]
+                events.key(code, True)
+                events.key(code, False)
+            else:
+                events.text(chunk)
+            _input_delay(delay or 0.004, dispatch_guard)
+
+    def _press_keys_mac(self, names: list[str], check: Callable[..., None]) -> list[tuple[str, str]]:
+        """Press modifiers first. On failure lift only the keys pressed here."""
+        ordered = sorted(names, key=lambda name: name not in mac_native.MODIFIER_CODES)
+        codes = [(name, *mac_native.key_code(name)) for name in ordered]
+        held, pressed = self._unix_holds(), []
+        self._keyboard_owner_mac()
+        try:
+            for name, code, extra in codes:
+                entry = ("mac_key", name)
+                if entry in held:
+                    continue
+                check(full=not pressed)
+                self._events_mac().key(code, True, self._flags_mac() | mac_native.FLAGS.get(name, 0) | extra)
+                held.append(entry)
+                pressed.append(entry)
+                time.sleep(0.008)
+        except Exception:
+            self._release_unix(pressed)
+            raise
+        return pressed
+
+    @staticmethod
+    def _key_names(combo: str) -> list[str]:
+        tokens = [combo.strip()] if combo.strip() == "+" else combo.lower().replace(" ", "+").split("+")
+        return [MODIFIER_ALIASES.get(token, KEY_ALIASES.get(token, token)) for token in tokens if token]
+
+    def _open_app_mac(self, raw: str, dispatch_guard: Callable[[], bool] | None) -> ActionResult:
+        name = " ".join(raw.casefold().split())
+        folder = _MAC_FOLDERS.get(name.removesuffix(" folder"))
+        if raw.lower().startswith(("http://", "https://", "mailto:", "x-apple.systempreferences:")):
+            command = ["open", raw]
+        elif folder and (Path.home() / folder).is_dir():
+            command = ["open", str(Path.home() / folder)]
+        elif name in {"browser", "浏览器"} and (browser := mac_native.default_browser()):
+            command = ["open", browser]
+        else:
+            command = ["open", "-a", _MAC_APPS.get(name, raw)]
+        try:
+            self._run(command, dispatch_guard=dispatch_guard)
+        except subprocess.CalledProcessError:
+            # Launch Services wants the name on disk. Spotlight also knows the name shown in the system language.
+            found = self._find_app_mac(raw, dispatch_guard) if command[1] == "-a" else ""
+            if not found:
+                return ActionResult(False, f"Could not find installed application '{raw}'. Try Spotlight to search for it.")
+            self._run(["open", found], dispatch_guard=dispatch_guard)
+        _input_delay(0.35, dispatch_guard)
+        return ActionResult(True, f"Opened {raw}.")
+
+    def _find_app_mac(self, name: str, dispatch_guard: Callable[[], bool] | None) -> str:
+        if any(c in name for c in '"\\*') or not name.isprintable():
+            return ""
+        query = f'kMDItemContentType == "com.apple.application-bundle" && kMDItemDisplayName == "{name}"cd'
+        found = self._run(["mdfind", query], timeout=3, dispatch_guard=dispatch_guard).stdout
+        paths = [p for p in found.decode("utf-8", "replace").splitlines() if p.endswith(".app")]
+        return min(paths, key=len, default="")
+
+    def _execute_mac(self, action: Action, speed: int, *, takeover_guard: bool = False,
+                     target_guard: Callable[[], bool] | None = None,
+                     dispatch_guard: Callable[[], bool] | None = None) -> ActionResult:
         t = action.type
-        run = partial(self._run, dispatch_guard=dispatch_guard) if dispatch_guard else self._run
         held = self._unix_holds()
+        started = self.physical_mouse_seq() if takeover_guard else 0
+
+        def check(*, full: bool = True) -> None:
+            # The permission preflights take several milliseconds, so skip them between
+            # the small movements of one gesture. Every press and typed chunk runs them.
+            if full:
+                self._check_input()
+            elif mac_size() != self._size:
+                raise _DesktopAccessLost("The main display changed. Observe it again.")
+            _check_dispatch(dispatch_guard)
+            if takeover_guard and self.physical_mouse_seq() > started:
+                raise _MouseTakeoverError("Mouse takeover detected (physical pointer input).")
+
         try:
             self._check_input()
+            rate = int(round(action.speed)) if action.speed else speed
             if t == "open_app":
                 raw = (action.text or "").strip()
-                if not raw:
-                    return ActionResult(False, "Missing app name for open_app.")
-                if raw.lower().startswith(("http://", "https://")):
-                    run(["open", raw])
-                else:
-                    run(["open", "-a", raw])
-                _input_delay(0.35, dispatch_guard)
-                return ActionResult(True, f"Opened {raw}.")
-            if t in {"click", "double_click", "right_click", "middle_click", "mouse_down", "mouse_up"}:
-                cliclick = self._require("cliclick")
-                if t == "mouse_down":
-                    button = action.button or "left"
-                    if button != "left":
-                        return ActionResult(False, f"Mouse-down hold for {button} is unsupported on macOS.", code="unsupported_action")
-                    if ("cliclick", "left") in held:
-                        return ActionResult(False, "Left button is already held.", code="invalid_action")
-                    if action.x is not None and action.y is not None:
-                        run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
-                    run([cliclick, "dd:."])
-                    held.append(("cliclick", "left"))
-                    return ActionResult(True, "Mouse down left.")
-                if t == "mouse_up":
-                    button = action.button or "left"
-                    if button != "left":
-                        return ActionResult(False, f"Mouse-up release for {button} is unsupported on macOS.", code="unsupported_action")
-                    self._release_unix([("cliclick", "left")])
-                    return ActionResult(True, "Mouse up left.")
+                return self._open_app_mac(raw, dispatch_guard) if raw else ActionResult(False, "Missing app name for open_app.")
+            if t in {"click", "double_click", "right_click", "middle_click"}:
                 if action.x is None or action.y is None:
                     return ActionResult(False, "Missing click coordinates.")
-                cp = f"{int(action.x)},{int(action.y)}"
-                count = (action.click_count or 1) if t == "click" else (2 if t == "double_click" else 1)
-                if t == "middle_click" or (t == "click" and action.button == "middle"):
-                    return ActionResult(False, "Middle clicks are unsupported by cliclick.", code="unsupported_action")
-                if t == "right_click" or (t == "click" and action.button == "right"):
-                    cmds = [f"rc:{cp}"] * count
-                else:
-                    # dc and tc already generate complete double and triple clicks.
-                    verb = {1: "c", 2: "dc", 3: "tc"}.get(count)
-                    cmds = [f"{verb}:{cp}"] if verb else [f"c:{cp}"] * max(1, count)
-                run([cliclick, "m:" + cp, *cmds])
+                button = {"right_click": "right", "middle_click": "middle"}.get(t, action.button or "left")
+                if ("mac_button", button) in held:
+                    return ActionResult(False, f"Mouse button '{button}' is already held.", code="invalid_action")
+                count = 2 if t == "double_click" else max(1, int(action.click_count or 1)) if t == "click" else 1
+                x, y = int(action.x), int(action.y)
+                self._glide_mac(x, y, rate, check)
+                time.sleep(0.015)
+                # Look at the target before the first press only. That press can change it.
+                if target_guard is not None and not target_guard():
+                    raise _TargetChangedError("The target changed during pointer movement.")
+                for n in range(1, count + 1):
+                    self._refuse_obscured_mac(action)
+                    check(full=n == 1)
+                    entry = self._press_button_mac(button, x, y, n)
+                    try:
+                        time.sleep(0.015)
+                    finally:
+                        self._release_unix([entry], clicks=n)
+                    if n < count:
+                        _input_delay(0.03, dispatch_guard)
                 return ActionResult(True, f"{t.replace('_', ' ')} at ({action.x}, {action.y}).")
             if t == "move":
-                cliclick = self._require("cliclick")
-                if action.x is None or action.y is None:
-                    if action.dx is not None and action.dy is not None:
-                        return ActionResult(False, "Relative move is unsupported on the macOS backend.", code="unsupported_action")
+                if action.x is not None and action.y is not None:
+                    x, y = int(action.x), int(action.y)
+                elif action.dx is not None and action.dy is not None:
+                    cur, (w, h) = mac_native.cursor() or (0, 0), self.size
+                    x = max(0, min(max(0, w - 1), cur[0] + int(action.dx)))
+                    y = max(0, min(max(0, h - 1), cur[1] + int(action.dy)))
+                else:
                     return ActionResult(False, "Missing move coordinates.")
-                run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
-                return ActionResult(True, f"Moved cursor to ({action.x}, {action.y}).")
+                self._glide_mac(x, y, rate, check)
+                return ActionResult(True, f"Moved cursor to ({x}, {y}).")
             if t == "drag":
-                cliclick = self._require("cliclick")
                 if action.x is None or action.y is None or action.to_x is None or action.to_y is None:
                     return ActionResult(False, "Missing drag coordinates.")
-                if action.button not in {None, "left"}:
-                    return ActionResult(False, f"Drag button '{action.button}' is unsupported on macOS.", code="unsupported_action")
-                if ("cliclick", "left") in held:
-                    return ActionResult(False, "Left button is already held.", code="invalid_action")
-                points = action.path or [[action.x, action.y], [action.to_x, action.to_y]]
-                cmds: list[str] = [f"m:{int(points[0][0])},{int(points[0][1])}", "dd:."]
-                try:
-                    for pt in points[1:]:
-                        cmds.append(f"dm:{int(pt[0])},{int(pt[1])}")
-                    cmds.append("du:.")
-                    run([cliclick, *cmds])
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-                    # The compound helper can fail after emitting its down.
-                    held.append(("cliclick", "left"))
-                    self._release_unix([("cliclick", "left")])
-                    raise
+                if ("mac_button", action.button or "left") in held:
+                    return ActionResult(False, "Button is already held.", code="invalid_action")
+                self._drag_mac(action, rate, check)
                 return ActionResult(True, f"Dragged to ({action.to_x}, {action.to_y}).")
-            if t == "release":
-                return self._release_unix()
-            if t == "scroll":
-                cliclick = self._require("cliclick")
+            if t in {"mouse_down", "mouse_up"}:
+                button = action.button or "left"
+                entry = ("mac_button", button)
+                if t == "mouse_up":
+                    self._release_unix([entry])
+                    return ActionResult(True, f"Mouse up {button}.")
+                if entry in held:
+                    return ActionResult(False, f"Mouse button '{button}' is already held.", code="invalid_action")
+                x, y = mac_native.cursor() or (0, 0)
                 if action.x is not None and action.y is not None:
-                    run([cliclick, f"m:{int(action.x)},{int(action.y)}"])
-                if action.dx is not None or action.dy is not None:
-                    return ActionResult(False, "Pixel scroll is unsupported on the macOS backend.", code="unsupported_action")
-                amount = int(action.amount or 0)
-                if amount == 0:
-                    return ActionResult(True, "Scrolled 0.")
-                if (action.axis or "vertical") == "horizontal":
-                    return ActionResult(False, "Horizontal scroll is not supported by the macOS backend.", code="unsupported_action")
-                fingers = action.fingers if action.fingers is not None else 2
-                if fingers not in (1, 2):
-                    return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.", code="unsupported_action")
-                delta = -int(amount)  # Quartz positive scroll moves up; action.amount positive scrolls down.
-                script = (
-                    'ObjC.import("Quartz"); '
-                    f'var ev = $.CGEventCreateScrollWheelEvent(null, 1, 1, {delta}); '
-                    '$.CGEventPost($.kCGHIDEventTap, ev);'
-                )
-                run(["osascript", "-l", "JavaScript", "-e", script])
-                return ActionResult(True, f"Scrolled {amount:+d}.")
+                    x, y = int(action.x), int(action.y)
+                    self._glide_mac(x, y, rate, check)
+                self._refuse_obscured_mac(action)
+                check()
+                self._press_button_mac(button, x, y)
+                return ActionResult(True, f"Mouse down {button}.")
+            if t == "scroll":
+                return self._scroll_mac(action, rate, check)
             if t == "type":
-                text = action.text or ""
-                if action.mode == "keystrokes":
-                    delay = max(0.0, float(action.interval_ms or 0)) / 1000.0
-                    for ch in text:
-                        escaped = self._applescript_escape(ch)
-                        if ch in {"\n", "\r"}:
-                            run(["osascript", "-e", 'tell application "System Events" to key code 36'])
-                        elif ch == "\t":
-                            run(["osascript", "-e", 'tell application "System Events" to key code 48'])
-                        else:
-                            run(["osascript", "-e", f'tell application "System Events" to keystroke "{escaped}"'])
-                        if delay:
-                            _input_delay(delay, dispatch_guard)
-                else:
-                    escaped = self._applescript_escape(text)
-                    run(["osascript", "-e", f'tell application "System Events" to keystroke "{escaped}"'])
-                return ActionResult(True, f"Typed {len(text)} characters.")
-            if t == "key":
-                if action.hold_ms and action.hold_ms > 0:
-                    return ActionResult(False, "Held key chords are unsupported on the macOS backend.", code="unsupported_action")
-                self._press_chord_mac(action.keys or "", dispatch_guard)
+                self._type_mac(action, check, dispatch_guard)
+                return ActionResult(True, f"Typed {len(action.text or '')} characters.")
+            if t in {"key", "key_down", "key_up"}:
+                names = self._key_names(action.keys or "")
+                if t == "key_up":
+                    self._release_unix([("mac_key", name) for name in names] if names else
+                                       [entry for entry in held if entry[0] == "mac_key"])
+                    return ActionResult(True, f"Released {action.keys or 'all held keys'}.")
+                if not names:
+                    return ActionResult(False, "Invalid key sequence.", code="invalid_action")
+                if len(names) == 1 and names[0] in mac_native.MEDIA_KEYS:
+                    check()
+                    self._events_mac().media(names[0])
+                    return ActionResult(True, f"Pressed {action.keys}.")
+                pressed = self._press_keys_mac(names, check)
+                if t == "key_down":
+                    return ActionResult(True, f"Holding {action.keys}.")
+                try:
+                    _input_delay(min(30.0, (action.hold_ms or 0) / 1000.0) or 0.012, dispatch_guard)
+                finally:
+                    self._release_unix(pressed)
                 return ActionResult(True, f"Pressed {action.keys}.")
-            if t in {"key_down", "key_up"}:
-                return ActionResult(False, f"{t} is unsupported on the macOS backend.", code="unsupported_action")
-        except _TargetChangedError as exc:
+        except (_MouseTakeoverError, _TargetChangedError) as exc:
             return ActionResult(False, str(exc), cancelled=True)
         except _DesktopAccessLost as exc:
             return ActionResult(False, str(exc), cancelled=True, code="permission_denied")
+        except ValueError as exc:
+            return ActionResult(False, str(exc), code="invalid_action")
         except Exception as exc:  # noqa: BLE001
             return ActionResult(False, f"Input injection failed ({type(exc).__name__}).", code="input_failed")
         return ActionResult(False, f"Unsupported action: {t}", code="unsupported_action")
 
-    def _press_chord_mac(self, combo: str, dispatch_guard: Callable[[], bool] | None = None) -> None:
-        tokens = [tok.strip().lower() for tok in combo.replace(" ", "+").split("+") if tok.strip()]
-        mods = {
-            "ctrl": "control down", "control": "control down",
-            "shift": "shift down",
-            "alt": "option down", "option": "option down",
-            "cmd": "command down", "command": "command down",
-            "meta": "command down", "win": "command down", "super": "command down",
-        }
-        using = [mods[tok] for tok in tokens[:-1] if tok in mods]
-        key = tokens[-1] if tokens else ""
-        special = {
-            "enter": "return", "return": "return", "esc": "escape", "escape": "escape",
-            "tab": "tab", "space": "space", "delete": "delete", "backspace": "delete",
-            "forwarddelete": "forwarddelete", "home": "home", "end": "end",
-            "pageup": "pageup", "page_up": "pageup", "pagedown": "pagedown", "page_down": "pagedown",
-            "up": "up arrow", "down": "down arrow", "left": "left arrow", "right": "right arrow",
-        }
-        key_map = {
-            "up arrow": 126, "down arrow": 125, "left arrow": 123, "right arrow": 124,
-            "return": 36, "escape": 53, "tab": 48, "space": 49, "delete": 51,
-            "forwarddelete": 117, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
-            "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97,
-            "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
-        }
-        key_name = special.get(key, key)
-        if key_name in key_map:
-            script = f'tell application "System Events" to key code {key_map[key_name]}' + (f" using {{{', '.join(using)}}}" if using else "")
+    def _scroll_mac(self, action: Action, speed: int, check: Callable[..., None]) -> ActionResult:
+        fingers = action.fingers if action.fingers is not None else 2
+        if fingers not in (1, 2):
+            return ActionResult(False, f"Unsupported {fingers}-finger scroll gesture on this backend.", code="unsupported_action")
+        pixels = action.dx is not None or action.dy is not None
+        if pixels and (action.amount is not None or action.axis is not None or action.fingers is not None):
+            return ActionResult(False, "Pixel scroll cannot mix notch fields.", code="invalid_action")
+        if pixels:
+            dx, dy = int(action.dx or 0), int(action.dy or 0)
+            done = f"Scrolled pixels dx={dx:+d}, dy={dy:+d}."
         else:
-            escaped_key = self._applescript_escape(key_name)
-            script = f'tell application "System Events" to keystroke "{escaped_key}"' + (f" using {{{', '.join(using)}}}" if using else "")
-        self._run(["osascript", "-e", script], dispatch_guard=dispatch_guard)
+            # One wheel notch is 100 pixels, as on the other systems.
+            amount = int(action.amount or 0)
+            sideways = action.axis == "horizontal"
+            dx, dy = (amount * 100, 0) if sideways else (0, amount * 100)
+            done = f"Scrolled {'horizontally ' if sideways else ''}{amount:+d}."
+        if action.x is not None and action.y is not None:
+            self._glide_mac(int(action.x), int(action.y), speed, check)
+        self._refuse_obscured_mac(action)
+        steps = -(-max(abs(dx), abs(dy)) // 100)
+        sent_x = sent_y = 0
+        for i in range(1, steps + 1):
+            check(full=i == 1)
+            next_x, next_y = round(dx * i / steps), round(dy * i / steps)
+            self._events_mac().scroll(next_x - sent_x, next_y - sent_y, flags=self._flags_mac())
+            sent_x, sent_y = next_x, next_y
+            time.sleep(0.012)
+        return ActionResult(True, done)
 
     @staticmethod
     def _linux_button(button: str | None) -> int:
@@ -2473,6 +2761,10 @@ class RealRuntime(Runtime):
 
     def metadata(self) -> dict[str, Any]:
         info: dict[str, Any] = {"mode": "real"}
+        if IS_MAC:
+            title = self.foreground_window_title()
+            if title:
+                info["active_window"] = title
         if IS_WIN:
             try:
                 hwnd = _user32.GetForegroundWindow()
@@ -2566,7 +2858,12 @@ class RealRuntime(Runtime):
 
     def start_esc_watcher(self, callback: Callable[[], None]) -> Callable[[], None]:
         """Call *callback* (from a watcher thread) when Esc is pressed twice within 1s."""
-        if not IS_WIN:
+        if IS_WIN:
+            def escape_down() -> bool:
+                return bool(_user32.GetAsyncKeyState(0x1B) & 0x8000)
+        elif IS_MAC:
+            escape_down = mac_native.escape_down
+        else:
             return lambda: None
         stop = threading.Event()
 
@@ -2575,7 +2872,7 @@ class RealRuntime(Runtime):
             prev_down = False
             while not stop.wait(0.03):
                 try:
-                    down = bool(_user32.GetAsyncKeyState(0x1B) & 0x8000)
+                    down = escape_down()
                 except Exception:  # noqa: BLE001
                     return
                 if down and not prev_down:
@@ -2615,6 +2912,8 @@ class RealRuntime(Runtime):
         if hook is not None:
             hook.close()
             self._mouse_hook = None
+        if getattr(self, "_grabber", None) is not None:
+            self._grabber.close()
         if self._overlay is not None:
             self._overlay.close()
             self._overlay = None

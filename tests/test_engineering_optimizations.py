@@ -1079,7 +1079,7 @@ def test_local_commands_media_and_site_aliases():
     from openskydive.local_commands import LocalCommandRouter
 
     router = LocalCommandRouter()
-    pause_key = "media_play_pause" if sys.platform == "win32" else "space"
+    pause_key = "media_play_pause" if sys.platform in {"win32", "darwin"} else "space"
     for phrase, expected_key in (
         ("暂停视频", pause_key),
         ("快进", "right"),

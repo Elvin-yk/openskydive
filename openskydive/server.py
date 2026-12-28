@@ -1272,6 +1272,11 @@ def create_app(
         if mtype == "audio_end":
             await engine.end_audio()
             return
+        if mtype == "shell_focus":
+            # On macOS the orb takes keys while another application stays active.
+            await asyncio.to_thread(engine.runtime.set_shell_focus, _parse_bool(msg.get("focused", False), False),
+                                    hand_off=_parse_bool(msg.get("hand_off", False), False))
+            return
         client.enqueue({"type": "error", "message": f"Unknown message type: {mtype}"})
 
     async def _handle_ws_audio(data: bytes) -> None:

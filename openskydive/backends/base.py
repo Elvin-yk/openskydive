@@ -213,6 +213,9 @@ class Runtime(ABC):
         """Return the local title and whether the launching desktop client owns the window."""
         return self.foreground_window_title(), None
 
+    def set_shell_focus(self, focused: bool, *, hand_off: bool = False) -> None:
+        """The launching client reports when its input box receives the keyboard or gives it back."""
+
     def metadata(self) -> dict:
         """Extra state handed to the planner (virtual desktop state, targets...)."""
         return {}

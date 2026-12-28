@@ -55,7 +55,7 @@ def test_key_risk_aliases_and_rm_flag_variants():
     policy = SafetyPolicy("balanced")
     assert policy.assess(Action(type="key", keys="ctrl+alt+del")).decision == "confirm"
     assert policy.assess(Action(type="key", keys="control + alt + delete")).decision == "confirm"
-    assert policy.assess(Action(type="key", keys="win+r")).decision == "confirm"
+    assert policy.assess(Action(type="key", keys="win+q")).decision == "confirm"
     assert policy.assess(Action(type="key", keys="ctrl+s")).decision == "allow"
 
     assert policy.assess(Action(type="type", text="rm -r -f /")).decision == "block"

@@ -18,13 +18,8 @@ from scripts import release  # noqa: E402
 RUNTIME = ("https://github.com/astral-sh/python-build-standalone/releases/download/20261215/"
            "cpython-3.13.18%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz")
 RUNTIME_SHA256 = "d48c41b0e03bb060c3a87e18b00e4b1947671fb0286fa6c9066e1637f40c82c8"
-# The desktop runtime moves and clicks the pointer through this BSD-3-Clause tool.
-CLICLICK = "https://github.com/BlueM/cliclick/archive/refs/tags/5.1.tar.gz"
-CLICLICK_SHA256 = "58bb36bca90fdb91b620290ba9cc0f885b80716cb7309b9ff4ad18edc96ce639"
-MINIMUM_MACOS = "13.0"  # Electron's own minimum
 IDENTIFIER = "io.github.wr-web.openskydive"
 MICROPHONE = "OpenSkydive listens only while the microphone is on, so you can speak instructions."
-KEYBOARD = "OpenSkydive types text and presses keys through System Events for the tasks you start."
 # Unused by the client. The interpreter runs without them.
 UNUSED = ("ensurepip", "idlelib", "lib2to3", "pydoc_data", "tkinter", "turtledemo", "site-packages/pip")
 
@@ -46,18 +41,6 @@ def install_python(work: Path, resources: Path, wheel: Path) -> Path:
     release.run(python, "-m", "compileall", "-q", "--invalidation-mode", "unchecked-hash", library,
                 stdout=subprocess.DEVNULL)
     return python
-
-
-def install_cliclick(work: Path, resources: Path, licenses: Path) -> None:
-    archive = release.download(CLICLICK, CLICLICK_SHA256, work)
-    release.run("tar", "-xzf", archive, "-C", work)
-    source = work / "cliclick-5.1"
-    release.run("make", cwd=source, env={**os.environ, "MACOSX_DEPLOYMENT_TARGET": MINIMUM_MACOS},
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    tools = resources / "bin"
-    tools.mkdir()
-    shutil.copy2(source / "cliclick", tools)
-    shutil.copy2(source / "LICENSE", licenses / "LICENSE-cliclick.txt")
 
 
 def install_icon(work: Path, destination: Path) -> None:
@@ -90,7 +73,7 @@ def build_app(work: Path, wheel: Path, version: str) -> Path:
     plist.update(CFBundleName="OpenSkydive", CFBundleDisplayName="OpenSkydive", CFBundleExecutable="OpenSkydive",
                  CFBundleIdentifier=IDENTIFIER, CFBundleIconFile="OpenSkydive.icns",
                  CFBundleShortVersionString=version, CFBundleVersion=version.split("-")[0],
-                 NSMicrophoneUsageDescription=MICROPHONE, NSAppleEventsUsageDescription=KEYBOARD)
+                 NSMicrophoneUsageDescription=MICROPHONE)
     info.write_bytes(plistlib.dumps(plist))
     release.install_client(resources / "app")
     licenses = resources / "licenses"
@@ -98,7 +81,6 @@ def build_app(work: Path, wheel: Path, version: str) -> Path:
     release.install_licenses(licenses)
     for name in ("LICENSE", "LICENSES.chromium.html"):
         shutil.copy2(work / "electron" / name, licenses / f"electron-{name}")
-    install_cliclick(work, resources, licenses)
     install_python(work, resources, wheel)
     # Ad hoc: Apple silicon requires a signature. This does not identify the publisher.
     release.run("codesign", "--force", "--deep", "--sign", "-", app)
@@ -114,7 +96,8 @@ def smoke(work: Path, app: Path, python_version: str) -> None:
                     env={**os.environ, "ELECTRON_RUN_AS_NODE": "1"}, cwd=work, timeout=60)
     python = resources / "python/bin/python3"
     release.run(python, "-I", "-c", "import aiohttp, mss, numpy, PIL, sherpa_onnx, openskydive.server", cwd=work)
-    release.run(resources / "bin/cliclick", "-V", cwd=work, stdout=subprocess.DEVNULL)
+    # Loads the system frameworks and lists windows. Needs no permission and sends no input.
+    release.run(python, "-I", "-c", "from openskydive.backends import mac_native; mac_native.windows()", cwd=work)
     release.smoke_cli(work, [python, "-m", "openskydive"], python_version)
     release.smoke_daemon(work, python, python_version)
     release.run("codesign", "--verify", "--deep", "--strict", app)

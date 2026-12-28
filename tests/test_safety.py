@@ -1,8 +1,10 @@
 import asyncio
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from openskydive import safety
 from openskydive.actions import Action
 from openskydive.monitor import TwoTierSafety
 from openskydive.safety import SafetyPolicy
@@ -13,13 +15,31 @@ from openskydive.safety import SafetyPolicy
     "meta+l", "meta+q", "meta+r", "Win + R", "command+q", "super+l", "option F4",
     "Alt F4", "ctrl+alt+delete", "Alt + Control + Del", "ctrl+shift+meta+l", "alt+f4+x",
 ])
-def test_system_keys_have_the_same_review_for_protocol_and_local_spellings(kind, chord):
+def test_system_keys_have_the_same_review_for_protocol_and_local_spellings(kind, chord, monkeypatch):
+    monkeypatch.setattr(safety, "sys", SimpleNamespace(platform="win32"))
     action = Action(kind, keys=chord)
     for policy in ("balanced", "strict"):
         verdict = SafetyPolicy(policy).assess(action)
         assert (verdict.decision, verdict.category) == ("confirm", "system")
         assert chord in verdict.reason
     assert SafetyPolicy("permissive").assess(action).decision == "allow"
+
+
+@pytest.mark.parametrize("chord,decision", [
+    ("cmd+q", "confirm"), ("ctrl+cmd+q", "confirm"), ("cmd+option+esc", "confirm"), ("cmd+shift+delete", "confirm"),
+    ("cmd+l", "allow"), ("cmd+r", "allow"), ("cmd+delete", "allow"), ("cmd+shift+t", "allow"),
+])
+def test_mac_reviews_the_command_keys_that_leave_an_application(chord, decision, monkeypatch):
+    monkeypatch.setattr(safety, "sys", SimpleNamespace(platform="darwin"))
+    assert SafetyPolicy("balanced").assess(Action("key", keys=chord)).decision == decision
+
+
+@pytest.mark.parametrize("keys,window,decision", [
+    ("cmd+w", "zsh — Terminal", "confirm"), ("cmd+w", "~ — Ghostty", "confirm"), ("cmd+w", "Docs — Safari", "allow"),
+    ("enter", "Ana — Messages", "confirm"), ("enter", "飞书 — Feishu", "confirm"), ("enter", "a.txt — TextEdit", "allow"),
+])
+def test_mac_window_titles_reach_the_enter_and_close_review(keys, window, decision):
+    assert SafetyPolicy("balanced").assess(Action("key", keys=keys), active_window=window).decision == decision
 
 
 @pytest.mark.parametrize("chord", ["ctrl+a", "shift+left", "meta+right", "ctrl+l", "v", "alt+tab"])

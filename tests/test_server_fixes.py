@@ -275,6 +275,22 @@ def test_hud_can_skip_cached_preview_and_subscribe_later(tmp_path):
     asyncio.run(main())
 
 
+def test_the_shell_reports_its_keyboard_focus_before_the_next_message(tmp_path):
+    async def main():
+        app, _, _ = make_app(tmp_path, runtime=(rt := VirtualRuntime()))
+        seen = []
+        rt.set_shell_focus = lambda focused, *, hand_off=False: seen.append((focused, hand_off))
+        async with TestClient(TestServer(app)) as client, client.ws_connect("/ws?frames=0") as hud:
+            assert (await hud.receive_json(timeout=5))["type"] == "snapshot"
+            for message in ({"focused": True}, {"focused": False, "hand_off": True}, {"focused": "maybe"}):
+                await hud.send_json({"type": "shell_focus", **message})
+            await hud.send_json({"type": "ping"})
+            assert (await hud.receive_json(timeout=5))["type"] == "pong"
+        assert seen == [(True, False), (False, True), (False, False)]
+
+    asyncio.run(main())
+
+
 def test_settings_preview_suppresses_cached_and_in_flight_frames(tmp_path):
     async def main():
         from PIL import Image

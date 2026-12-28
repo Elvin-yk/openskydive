@@ -17,7 +17,7 @@ const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
 const noop = () => {};
 
 // Exercise the actual IPC handlers without starting Electron or capturing pixels.
-function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [], focus, spawned = false } = {}) {
+function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [], focus, spawned = false, platform = "win32" } = {}) {
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => { ipcMain[name] = handler; };
   class Window extends EventEmitter {
@@ -25,11 +25,13 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     visible = false;
     focused = false;
     protected = false;
+    constructor(options) { super(); this.options = options; }
     removeMenu = noop;
     setIgnoreMouseEvents = noop;
     setVisibleOnAllWorkspaces = noop;
-    setAlwaysOnTop = noop;
-    isAlwaysOnTop = () => true;
+    level = "floating";
+    setAlwaysOnTop = (on, level) => { this.level = on && level; };
+    isAlwaysOnTop = () => Boolean(this.level);
     isDestroyed = () => false;
     isVisible = () => this.visible;
     isMinimized = () => false;
@@ -38,8 +40,8 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     blur = () => { this.focused = false; this.emit("blur"); };
     focus = () => { this.focused = true; };
     show = () => { this.visible = true; };
-    showInactive = this.show;
-    hide = () => { this.focused = this.visible = false; };
+    showInactive = () => { this.visible = true; this.emit("show"); };
+    hide = () => { this.focused = this.visible = false; this.emit("hide"); };
     setContentProtection = (value) => { this.protected = value; };
     isContentProtected = () => this.protected;
     setBounds = (value) => { this.bounds = value; };
@@ -47,7 +49,9 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
   }
   const menus = [];
   const errors = [];
+  const tray = { menu: null };
   const electron = {
+    Tray: class { setToolTip = (tip) => { tray.tip = tip; }; on = noop; setContextMenu = () => { tray.menu = menus.at(-1); }; },
     dialog: { showErrorBox: (_title, message) => errors.push(message) },
     Menu: { buildFromTemplate: (template) => { menus.push(template); return { popup: noop }; } },
     app: { isPackaged: packaged, requestSingleInstanceLock: () => false, quit: noop },
@@ -65,10 +69,10 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     configureCaptureVisibility();
     createOverlayWindow(uiBaseUrl);
     createHudWindow(uiBaseUrl);
-    ({ buildTrayMenu, hudWin, overlayWin, openWelcomeWindow, get welcomeWin() { return welcomeWin; }, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
+    ({ buildTrayMenu, createSystemTray, hudWin, overlayWin, openWelcomeWindow, get welcomeWin() { return welcomeWin; }, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
        get settingsWin() { return settingsWin; } });
   `, {
-    process: { platform: "win32", pid: 77, resourcesPath: "App Files", env }, Buffer, __dirname: join(desktopDir, "electron"), setTimeout, clearTimeout,
+    process: { platform, pid: 77, resourcesPath: "App Files", env }, Buffer, __dirname: join(desktopDir, "electron"), setTimeout, clearTimeout,
     require: (name) => {
       if (name === "electron") return electron;
       if (name === "node:child_process") return {
@@ -99,7 +103,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     onSnapshot: noop, onStatusPatch: noop, onConfirmRequest: noop,
   });
   const event = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
-  return { windows, ipcMain, client, event, timeline, env, menus, errors, screen: electron.screen };
+  return { windows, ipcMain, client, event, timeline, env, menus, errors, screen: electron.screen, tray };
 }
 
 test("focus handoff restores a recorded target best-effort and never blocks desktop submits", async () => {
@@ -131,6 +135,42 @@ test("focus handoff restores a recorded target best-effort and never blocks desk
   ipcMain.emit("hud:release-focus", { sender });
   assert.equal(windows.hudWin.isFocused(), false);
 })
+
+test("macOS covers the whole display, keeps the user's app active and shows a current menu", async () => {
+  const { windows, ipcMain, tray } = desktop(null, "1", { platform: "darwin" });
+  const { hudWin, overlayWin } = windows;
+  assert.equal(hudWin.options.type, "panel");
+  assert.ok(overlayWin.options.enableLargerThanScreen);
+  assert.deepEqual({ ...overlayWin.bounds }, bounds);
+  assert.equal(overlayWin.level, "screen-saver");
+  windows.createSystemTray();
+  assert.equal(tray.tip, "OpenSkydive");
+  const item = (label) => tray.menu.find((entry) => entry.label === label);
+  item("Hide the orb").click();
+  assert.ok(!hudWin.visible && !item("Hide the orb"));
+  item("Show the orb").click();
+  assert.ok(hudWin.visible && item("Hide the orb"));
+  item("Keep the orb on top").click();
+  assert.equal(item("Keep the orb on top").checked, false);
+  const share = "Show the orb, annotations and Settings on remote desktop";
+  item(share).click();
+  assert.ok(item(share).checked && !hudWin.protected && !overlayWin.protected);
+  windows.openWelcomeWindow();
+  assert.ok(windows.welcomeWin.protected && !item("Also show the setup guide").checked);
+  hudWin.focus();
+  assert.ok(await ipcMain["hud:yield-focus"]({ sender: hudWin.webContents }));
+  assert.ok(hudWin.visible && !hudWin.focused && !windows.welcomeWin.visible);
+  assert.equal(desktop(null, null).windows.hudWin.options.type, undefined);
+});
+
+test("the client reports its keyboard focus and a hand-off to the service", () => {
+  const { client } = desktop();
+  const sent = [];
+  client.send = (message) => sent.push(message);
+  client.setShellFocus(true);
+  client.setShellFocus(false, true);
+  assert.deepEqual(sent, [{ type: "shell_focus", focused: true }, { type: "shell_focus", focused: false, hand_off: true }]);
+});
 
 test("the orb and tray menus mirror the permission and hand a click back to the HUD", () => {
   const { windows, ipcMain, menus } = desktop();

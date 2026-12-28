@@ -79,7 +79,9 @@ const hudFlag = process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE;
 let shareHud = RUN_MODE === "real" && (hudFlag === "1" || (remoteLaunch && hudFlag === undefined));
 let shareOverlay = process.env.OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE === "1";
 let shareSettings = shareHud && process.env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE === "1";
-let shareSetup = process.platform !== "win32" && shareSettings;
+// The tray offers the setup guide separately where it has a switch.
+const REMOTE_SWITCH = ["win32", "darwin"].includes(process.platform);
+let shareSetup = !REMOTE_SWITCH && shareSettings;
 const ORB_COLLAPSED_SIZE = 92;
 
 let hudWin = null;
@@ -369,10 +371,6 @@ async function ensureDaemonRunning() {
     delete childEnv.PYTHONHOME;
     childEnv.PYTHONNOUSERSITE = childEnv.PYTHONDONTWRITEBYTECODE = "1";
   }
-  if (app.isPackaged && process.platform === "darwin") {
-    // Finder launches have a minimal PATH. The bundled pointer tool must win over other copies.
-    childEnv.PATH = [path.join(process.resourcesPath, "bin"), process.env.PATH].filter(Boolean).join(path.delimiter);
-  }
   if (RUN_MODE === "demo") {
     delete childEnv.OPENSKYDIVE_GATEWAY_URL;
     delete childEnv.OPENSKYDIVE_GATEWAY_TOKEN;
@@ -480,6 +478,8 @@ function createOverlayWindow(baseUrl) {
     focusable: false,
     skipTaskbar: true,
     hasShadow: false,
+    // Otherwise macOS moves the window below the menu bar and shortens it.
+    enableLargerThanScreen: true,
     alwaysOnTop: true,
     show: false,
     backgroundColor: "#00000000",
@@ -494,9 +494,9 @@ function createOverlayWindow(baseUrl) {
   overlayWin.removeMenu();
   hardenWebContents(overlayWin, baseUrl);
   overlayWin.setIgnoreMouseEvents(true, { forward: true });
-  // Annotations are mapped to the full display, including the Windows taskbar.
-  overlayWin.setAlwaysOnTop(true, process.platform === "win32" ? "screen-saver" : "floating");
-  if (process.platform === "win32") setOverlayBounds(overlayWin, display.bounds);
+  // Annotations are mapped to the full display, including the taskbar, the Dock and the menu bar.
+  overlayWin.setAlwaysOnTop(true, REMOTE_SWITCH ? "screen-saver" : "floating");
+  if (REMOTE_SWITCH) setOverlayBounds(overlayWin, display.bounds);
   overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   if (!shareOverlay) {
     try {
@@ -522,7 +522,7 @@ function showOverlayWindow() {
   if (!overlayWin || overlayWin.isDestroyed()) return;
   if (!overlayWin.isVisible()) {
     overlayWin.showInactive();
-    if (process.platform === "win32") {
+    if (REMOTE_SWITCH) {
       setOverlayBounds(overlayWin, screen.getPrimaryDisplay().bounds);
     }
   }
@@ -636,6 +636,8 @@ function createHudWindow(baseUrl) {
 
   hudWin = new BrowserWindow({
     title: "OpenSkydive HUD",
+    // A panel takes keys while the user's application stays active, and gives them back on blur.
+    ...(process.platform === "darwin" ? { type: "panel" } : {}),
     icon: createOrbIcon(64),
     x,
     y,
@@ -705,6 +707,8 @@ function createHudWindow(baseUrl) {
 
   hudWin.loadURL(`${baseUrl}/hud.html`);
   hudWin.on("blur", () => { keyboardTarget = null; });
+  hudWin.on("show", refreshTrayMenu);
+  hudWin.on("hide", refreshTrayMenu);
   hudWin.on("closed", () => {
     keyboardTarget = reviewTarget = null;
     hudWin = null;
@@ -1016,11 +1020,9 @@ function applyLanguage(value) {
   const prev = language;
   fs.writeFileSync(languageFile(), `${value}\n`);
   loadLanguage();
-  if (tray && process.platform === "darwin") tray.setContextMenu(buildTrayMenu());
+  refreshTrayMenu();
   if (language === prev) return false;
-  if (tray) {
-    tray.setToolTip(t("OpenSkydive · Click to type · Right-click for the menu"));
-  }
+  if (tray) tray.setToolTip(trayTip());
   if (settingsWin && !settingsWin.isDestroyed()) settingsWin.setTitle?.(t("OpenSkydive Settings"));
   if (welcomeWin && !welcomeWin.isDestroyed()) welcomeWin.setTitle?.(t("Welcome to OpenSkydive"));
   let deferred = false;
@@ -1092,6 +1094,7 @@ function setRemoteVisibility(visible, setup = false) {
   }
   shareHud = shareOverlay = shareSettings = visible;
   shareSetup = setup;
+  refreshTrayMenu();
   for (const win of [hudWin, settingsWin]) {
     if (win && !win.isDestroyed()) {
       win.webContents.send("skydive:sharing", visible);
@@ -1100,7 +1103,7 @@ function setRemoteVisibility(visible, setup = false) {
 }
 
 function remoteVisibilityItems() {
-  if (RUN_MODE !== "real" || process.platform !== "win32") return [];
+  if (RUN_MODE !== "real" || !REMOTE_SWITCH) return [];
   const visible = shareHud && shareOverlay && shareSettings;
   const items = [{
     label: t("Show the orb, annotations and Settings on remote desktop"),
@@ -1116,6 +1119,21 @@ function remoteVisibilityItems() {
   });
   return items;
 }
+
+function togglePin() {
+  const next = !hudWin.isAlwaysOnTop();
+  hudWin.setAlwaysOnTop(next, next ? "pop-up-menu" : "normal");
+  hudWin.webContents.send("hud:pin-changed", next);
+  refreshTrayMenu();
+}
+
+// macOS shows one stored menu on every click. Other systems build a new one for each right click.
+function refreshTrayMenu() {
+  if (tray && process.platform === "darwin") tray.setContextMenu(buildTrayMenu());
+}
+
+const trayTip = () => (process.platform === "darwin"
+  ? "OpenSkydive" : t("OpenSkydive · Click to type · Right-click for the menu"));
 
 function buildTrayMenu() {
   const visible = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isVisible());
@@ -1170,9 +1188,7 @@ function buildTrayMenu() {
       checked: pinned,
       click: () => {
         if (!hudWin || hudWin.isDestroyed()) return;
-        const next = !hudWin.isAlwaysOnTop();
-        hudWin.setAlwaysOnTop(next, next ? "pop-up-menu" : "normal");
-        hudWin.webContents.send("hud:pin-changed", next);
+        togglePin();
       },
     },
     ...remoteVisibilityItems(),
@@ -1208,16 +1224,14 @@ function createSystemTray() {
   if (tray) return;
   // macOS menu bar items are 18 points tall.
   tray = new Tray(process.platform === "darwin" ? createOrbIcon(36, 2) : createOrbIcon(32));
-  tray.setToolTip(t("OpenSkydive · Click to type · Right-click for the menu"));
+  tray.setToolTip(trayTip());
   tray.on("click", () => {
     showAndFocusInput();
   });
   tray.on("right-click", () => {
     tray.popUpContextMenu(buildTrayMenu());
   });
-  if (process.platform === "darwin") {
-    tray.setContextMenu(buildTrayMenu());
-  }
+  refreshTrayMenu();
 }
 
 // ------------------------------------------------------------------ Global Shortcuts & IPC
@@ -1339,8 +1353,7 @@ function setupIpc() {
   ipcMain.on("hud:policy-menu", (event, menu) => {
     if (!hudWin || hudWin.isDestroyed() || event.sender !== hudWin.webContents) return;
     policyMenu = Array.isArray(menu?.items) ? menu : null;
-    // macOS keeps one menu. Other systems build a new one for each click.
-    if (tray && process.platform === "darwin") tray.setContextMenu(buildTrayMenu());
+    refreshTrayMenu();
   });
 
   ipcMain.on("hud:context-menu", (_event, state) => {
@@ -1400,9 +1413,7 @@ function setupIpc() {
         checked: Boolean(hudWin.isAlwaysOnTop()),
         click: () => {
           if (!hudWin || hudWin.isDestroyed()) return;
-          const next = !hudWin.isAlwaysOnTop();
-          hudWin.setAlwaysOnTop(next, next ? "pop-up-menu" : "normal");
-          hudWin.webContents.send("hud:pin-changed", next);
+          togglePin();
         },
       },
       {
@@ -1532,10 +1543,7 @@ function setupIpc() {
   });
 
   ipcMain.on("hud:toggle-pin", () => {
-    if (!hudWin || hudWin.isDestroyed()) return;
-    const next = !hudWin.isAlwaysOnTop();
-    hudWin.setAlwaysOnTop(next, next ? "pop-up-menu" : "normal");
-    hudWin.webContents.send("hud:pin-changed", next);
+    if (hudWin && !hudWin.isDestroyed()) togglePin();
   });
 
   ipcMain.on("hud:open-inspector", () => {

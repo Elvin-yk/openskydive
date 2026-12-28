@@ -1,7 +1,7 @@
 # Include Settings in the Windows remote visibility switch
 
 - **Date** 2026-12-27
-- **Status** Accepted
+- **Status** Accepted, and [extended to macOS](2026-12-27-control-macos-through-system-frameworks.md)
 - **Supersedes** The separate Settings opt-in in [the tray visibility decision](2026-12-27-toggle-remote-visibility.md)
 
 ## Context and evidence

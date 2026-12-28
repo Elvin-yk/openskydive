@@ -30,7 +30,7 @@ The downloads include Python and need no terminal. They do not include a model. 
 
 OpenSkydive is a desktop assistant that can run on a personal GPU or a server shared by a small team. Give it a goal by voice or text. The desktop client shows proposals, requests confirmation, and executes approved actions. This independent, open-source alternative to Skydive has no affiliation with OpenAI.
 
-**Development preview.** Windows has the most complete desktop support. macOS and Linux still have gaps in input, permissions, and takeover detection. Start with the virtual desktop. **A. Turn-based inference** supports existing vision APIs and a local 4B model behind a gateway. **B. Continuous sessions** are experimental.
+**Development preview.** Windows has the most complete desktop support. macOS input and control matching need more testing on real devices. Linux still has gaps in input, permissions, and takeover detection. Start with the virtual desktop. **A. Turn-based inference** supports existing vision APIs and a local 4B model behind a gateway. **B. Continuous sessions** are experimental.
 
 Run `python -m openskydive doctor` before enabling real input. On macOS,
 check Screen Recording and Accessibility for the launching application.

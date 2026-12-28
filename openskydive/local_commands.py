@@ -159,10 +159,10 @@ _SHORTCUT_MAP: dict[str, tuple[str, str]] = {
     "snap left": ("win+left", "Snap window left"),
     "snap right": ("win+right", "Snap window right"),
     "show desktop": ("win+d", "Show desktop"),
-    "pause video": ("media_play_pause" if sys.platform == "win32" else "space", "Pause video"),
-    "pause the video": ("media_play_pause" if sys.platform == "win32" else "space", "Pause video"),
-    "resume video": ("media_play_pause" if sys.platform == "win32" else "space", "Resume video"),
-    "play video": ("media_play_pause" if sys.platform == "win32" else "space", "Play video"),
+    "pause video": ("media_play_pause" if sys.platform in {"win32", "darwin"} else "space", "Pause video"),
+    "pause the video": ("media_play_pause" if sys.platform in {"win32", "darwin"} else "space", "Pause video"),
+    "resume video": ("media_play_pause" if sys.platform in {"win32", "darwin"} else "space", "Resume video"),
+    "play video": ("media_play_pause" if sys.platform in {"win32", "darwin"} else "space", "Play video"),
     "fast forward": ("right", "Fast forward"),
     "rewind": ("left", "Rewind"),
     "fullscreen": ("f", "Toggle fullscreen"),
@@ -179,8 +179,8 @@ _SHORTCUT_MAP: dict[str, tuple[str, str]] = {
     "新建标签页": (f"{_PRIMARY}+t", "新建标签页"),
     "新标签页": (f"{_PRIMARY}+t", "新建标签页"),
     "关闭标签页": (f"{_PRIMARY}+w", "关闭标签页"),
-    "关闭窗口": ("cmd+q" if sys.platform == "darwin" else "alt+f4", "关闭当前窗口"),
-    "关闭当前窗口": ("cmd+q" if sys.platform == "darwin" else "alt+f4", "关闭当前窗口"),
+    "关闭窗口": ("cmd+w" if sys.platform == "darwin" else "alt+f4", "关闭当前窗口"),
+    "关闭当前窗口": ("cmd+w" if sys.platform == "darwin" else "alt+f4", "关闭当前窗口"),
     "下一个标签页": ("ctrl+tab", "下一个标签页"),
     "上一个标签页": ("ctrl+shift+tab", "上一个标签页"),
     "刷新": (f"{_PRIMARY}+r", "刷新"),
@@ -206,11 +206,11 @@ _SHORTCUT_MAP: dict[str, tuple[str, str]] = {
     "窗口靠左": ("win+left", "窗口靠左"),
     "窗口靠右": ("win+right", "窗口靠右"),
     "显示桌面": ("win+d", "显示桌面"),
-    "暂停视频": ("media_play_pause" if sys.platform == "win32" else "space", "暂停视频"),
-    "暂停播放": ("media_play_pause" if sys.platform == "win32" else "space", "暂停播放"),
-    "继续播放": ("media_play_pause" if sys.platform == "win32" else "space", "继续播放"),
-    "播放视频": ("media_play_pause" if sys.platform == "win32" else "space", "播放视频"),
-    "暂停或播放": ("media_play_pause" if sys.platform == "win32" else "space", "暂停或播放"),
+    "暂停视频": ("media_play_pause" if sys.platform in {"win32", "darwin"} else "space", "暂停视频"),
+    "暂停播放": ("media_play_pause" if sys.platform in {"win32", "darwin"} else "space", "暂停播放"),
+    "继续播放": ("media_play_pause" if sys.platform in {"win32", "darwin"} else "space", "继续播放"),
+    "播放视频": ("media_play_pause" if sys.platform in {"win32", "darwin"} else "space", "播放视频"),
+    "暂停或播放": ("media_play_pause" if sys.platform in {"win32", "darwin"} else "space", "暂停或播放"),
     "快进": ("right", "快进"),
     "快进快进": ("right", "快进"),
     "往后快进": ("right", "快进"),
@@ -222,6 +222,15 @@ _SHORTCUT_MAP: dict[str, tuple[str, str]] = {
     "静音": ("m", "静音"),
     "取消静音": ("m", "取消静音"),
 }
+if sys.platform == "darwin":
+    # The Windows key and Command are the same key here, and Command with an arrow or D opens,
+    # leaves or copies files. Leave window placement without a standard shortcut to the model.
+    _SHORTCUT_MAP = {
+        phrase: ("cmd+m" if phrase in {"minimize window", "最小化窗口", "最小化"} else "f11", label)
+        if keys in {"win+d", "win+down"} else (keys, label)
+        for phrase, (keys, label) in _SHORTCUT_MAP.items()
+        if keys not in {"win+up", "win+left", "win+right"} and phrase != "restore window"
+    }
 
 _PREFIX_STRIP_RE = re.compile(
     r"^(?:(?:hey\s+)?(?:openskydive|opensky|canopy)[,，\s]+|(?:please|can you|could you|ok|okay|alright|好[的]?|行|嗯|啊|呃|哦|唉|那个|那|现在|帮我|请帮我|麻烦|请|给我|去)[,，\s]*)+",

@@ -13,7 +13,7 @@ Download the archive for your platform and **SHA256SUMS** from the same release.
 | `openskydive-<version>-py3-none-any.whl` | In a clean Python 3.10+ environment, run `python -m pip install <wheel>` and `openskydive doctor --demo`. |
 | `openskydive-<version>.tar.gz` | Install with `python -m pip install <source-archive>` to build from the published Python sources. |
 
-The ZIP and the disk image include Electron, the compiled HUD, overlay, settings and first-run windows, an isolated Python runtime and the core wheel dependencies, including the offline voice engine. Its model is not included. The user downloads it once in Settings. The macOS app also includes `cliclick` for pointer input. Its ad hoc signature needs no Apple Developer account, for the maintainer or the user. macOS ties permissions to the signature. After an update, it can ask for Screen Recording and Accessibility again. Local model inference and browser automation require additional dependencies. For an existing configured environment, set `OPENSKYDIVE_PYTHON` to its Python executable with a matching OpenSkydive version. No credentials, training data or model weights belong in these files.
+The ZIP and the disk image include Electron, the compiled HUD, overlay, settings and first-run windows, an isolated Python runtime and the core wheel dependencies, including the offline voice engine. Its model is not included. The user downloads it once in Settings. The macOS app's ad hoc signature needs no Apple Developer account, for the maintainer or the user. macOS ties permissions to the signature. After an update, it can ask for Screen Recording and Accessibility again. Local model inference and browser automation require additional dependencies. For an existing configured environment, set `OPENSKYDIVE_PYTHON` to its Python executable with a matching OpenSkydive version. No credentials, training data or model weights belong in these files.
 
 ## Test installation without publishing
 
@@ -163,7 +163,7 @@ python -m pip install build==1.6.1
 python scripts/release_macos.py --out dist/release-macos
 ```
 
-[The builder](../scripts/release_macos.py) checks the [standalone CPython build](https://github.com/astral-sh/python-build-standalone), [cliclick](https://github.com/BlueM/cliclick) and Electron against pinned SHA-256 digests and installs only the wheels in [the macOS lock](../scripts/macos-runtime.txt). It mounts the finished image read-only, then runs the packaged CLI and virtual daemon from it. This does not test Gatekeeper, permission prompts or real input. If Python reports a missing certificate, set `SSL_CERT_FILE=/etc/ssl/cert.pem` for this command. See the [decision record](decisions/2026-12-24-publish-a-self-contained-macos-app.md).
+[The builder](../scripts/release_macos.py) checks the [standalone CPython build](https://github.com/astral-sh/python-build-standalone) and Electron against pinned SHA-256 digests and installs only the wheels in [the macOS lock](../scripts/macos-runtime.txt). It mounts the finished image read-only, then runs the packaged CLI and virtual daemon from it. This does not test Gatekeeper, permission prompts or real input. If Python reports a missing certificate, set `SSL_CERT_FILE=/etc/ssl/cert.pem` for this command. See the [decision record](decisions/2026-12-24-publish-a-self-contained-macos-app.md).
 
 ## Reproduce the Windows package job
 

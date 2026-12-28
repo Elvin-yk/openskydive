@@ -7,6 +7,7 @@ import platform
 import shutil
 import sys
 
+from . import mac_native
 from .base import Runtime
 from .permissions import linux_session, mac_access
 from .virtual import VirtualRuntime
@@ -43,16 +44,16 @@ def runtime_capabilities(mode: str = "real") -> dict:
             details["notes"].append("Optional: `pip install mss` for lower-latency screen capture on Windows.")
     elif plat == "darwin":
         rights = details["permissions"] = mac_access()
-        capture = rights["screen"] and shutil.which("screencapture")
-        tools = shutil.which("cliclick") and shutil.which("osascript")
-        details["capture"] = "screencapture CLI" if capture else None
-        details["input"] = "cliclick + osascript" if tools and all(rights.values()) else None
+        native = mac_native.ScreenGrabber().available
+        capture = "ScreenCaptureKit" if native else "screencapture CLI" if shutil.which("screencapture") else None
+        details["capture"] = capture if rights["screen"] else None
+        details["input"] = "Core Graphics events (native ctypes)" if all(rights.values()) else None
+        details["overlay"] = "desktop app window"
+        details["hotkeys"] = "global Esc×2 stop watcher"
         details["available"] = bool(details["capture"] and details["input"])
         if not all(rights.values()):
             details["notes"].append("Check Screen Recording and Accessibility for the launching app. "
                                     "A missing or unknown grant prevents control.")
-        if not tools:
-            details["notes"].append("Install cliclick (`brew install cliclick`) for pointer/keyboard control.")
     else:
         session = linux_session()
         details["session"] = session.kind

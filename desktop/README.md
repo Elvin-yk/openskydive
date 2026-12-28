@@ -75,9 +75,11 @@ A standalone launch such as “open the browser” can use L0 when enabled. A re
 
 Open the HUD history to check the selected planner and its first proposed action for each task or correction. A local shortcut shows L0. The next entries identify a rejected target, a request for approval or an attempted action. A proposal alone cannot establish that an application received input.
 
-Windows control hints have a separate switch. Save the action connection first and check Data destinations before enabling sharing. Up to 48 filtered foreground names, roles and centers can accompany an action request. Changing the recipient or enabling Vision only clears consent. See the [Windows trial and recovery options](../QUICKSTART.md#windows-control-assistance).
+Control hints on Windows and macOS have a separate switch. Save the action connection first and check Data destinations before enabling sharing. Up to 48 filtered foreground names, roles and centers can accompany an action request. Changing the recipient or enabling Vision only clears consent. See the [Windows trial and recovery options](../QUICKSTART.md#windows-control-assistance).
 
 With a Windows real desktop and a daemon started by this shell, **remote viewers and recordings can see the orb, task text, approvals, annotations and visible Settings fields by default**. Right-click the tray icon and uncheck **Show the orb, annotations and Settings on remote desktop** to enable window-wide capture protection. The switch updates open windows and Settings opened later. The setup guide stays protected unless you also check **Also show the setup guide**. Restarting restores startup preferences. Protection depends on the capture tool.
+
+On macOS these windows are protected by default. Click the menu bar icon to find the same switch. Recent macOS versions can show them to screen sharing even while they are protected. The local daemon leaves the client's windows out of the model's screenshots there.
 
 The local Windows daemon filters its own screenshots separately. It masks the launching shell's shared controls before returning an image. Move the orb or close Settings if a target is covered. These masks cannot recover hidden desktop pixels. A separately started service has no shell identity and retains private startup defaults. Explicitly sharing with such a service may also expose client controls to the model.
 

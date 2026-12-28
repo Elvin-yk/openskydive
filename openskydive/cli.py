@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import os
+import select
 import sys
 import webbrowser
 from pathlib import Path
@@ -638,7 +639,7 @@ async def _run_gateway(args: argparse.Namespace) -> int:
 
 
 async def _wait_for_desktop_exit() -> None:
-    """On Windows a crashed Electron shell cannot run its normal child cleanup."""
+    """A crashed Electron shell cannot run its normal child cleanup."""
     shell = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
     if sys.platform == "win32" and shell.isdecimal() and 0 < int(shell) < 2**32:
         import _winapi
@@ -655,6 +656,19 @@ async def _wait_for_desktop_exit() -> None:
             finally:
                 _winapi.CloseHandle(handle)
             return
+    if sys.platform == "darwin" and shell.isdecimal() and 0 < int(shell) < 2**31:
+        queue = select.kqueue()
+        try:
+            queue.control([select.kevent(int(shell), select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 0)
+            while not queue.control(None, 1, 0):
+                await asyncio.sleep(0.5)
+            return
+        except ProcessLookupError:  # The shell exited before the daemon was ready.
+            return
+        except OSError:
+            pass
+        finally:
+            queue.close()
     # A standalone or separately managed daemon has no Electron owner.
     await asyncio.Event().wait()
 

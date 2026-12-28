@@ -18,6 +18,7 @@ cursor (virtual desktop) and well-known risky verbs in English and Chinese.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass
 
 from .actions import Action
@@ -107,11 +108,16 @@ def shortcut_keys(chord: str | None) -> set[str]:
 
 
 def system_shortcut(keys: set[str]) -> bool:
-    return (
-        {"alt", "f4"} <= keys
-        or {"ctrl", "alt", "delete"} <= keys
-        or ("meta" in keys and not keys.isdisjoint({"l", "q", "r"}))
-    )
+    if {"alt", "f4"} <= keys or {"ctrl", "alt", "delete"} <= keys:
+        return True
+    if "meta" not in keys:
+        return False
+    if sys.platform == "darwin":
+        # Command+L and Command+R select the address and reload a page. Command+Q quits an
+        # application, locks the screen or logs out. The others force quit or empty the Trash.
+        return ("q" in keys or {"alt", "esc"} <= keys
+                or ("shift" in keys and not keys.isdisjoint({"delete", "backspace"})))
+    return not keys.isdisjoint({"l", "q", "r"})
 
 
 NEVER_ASK = {
@@ -128,11 +134,14 @@ _READONLY_NAV_ROLES = frozenset({
 })
 _ENTER_CONFIRM_WINDOWS = re.compile(
     r"weixin|wechat|slack|discord|teams|telegram|whatsapp|outlook|thunderbird|mail|gmail|"
-    r"terminal|powershell|cmd\.exe|command prompt|windows terminal|mobaxterm|putty|iterm|bash|zsh",
+    r"feishu|lark|dingtalk|signal|— messages$|"
+    r"terminal|powershell|cmd\.exe|command prompt|windows terminal|mobaxterm|putty|iterm|bash|zsh|"
+    r"— (?:warp|kitty|ghostty|alacritty|wezterm)$",
     re.I,
 )
 _TERMINAL_WINDOWS = re.compile(
-    r"terminal|powershell|cmd\.exe|command prompt|windows terminal|mobaxterm|iterm",
+    r"terminal|powershell|cmd\.exe|command prompt|windows terminal|mobaxterm|iterm|"
+    r"— (?:warp|kitty|ghostty|alacritty|wezterm)$",
     re.I,
 )
 GUIDE_BLOCKED_INPUTS = {
@@ -416,11 +425,11 @@ class SafetyPolicy:
                         "external",
                         "Pressing Enter in a messaging, email, or terminal window needs confirmation.",
                     )
-                if keys == {"ctrl", "w"} and _TERMINAL_WINDOWS.search(active_window):
+                if keys in ({"ctrl", "w"}, {"meta", "w"}) and _TERMINAL_WINDOWS.search(active_window):
                     return Verdict(
                         "confirm",
                         "system",
-                        "Closing a terminal tab with ctrl+w needs confirmation.",
+                        f"Closing a terminal tab with {action.keys} needs confirmation.",
                     )
             if self.policy == "strict":
                 return Verdict("confirm", "strict", "Strict policy: every key press needs confirmation.")

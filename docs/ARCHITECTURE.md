@@ -309,9 +309,9 @@ capacity for monitoring. These are independent of GPU batch sizing.
 
 [ContinuousTurns](../openskydive/client/continuous.py) owns the frame pump. The [agent](../openskydive/agent.py) owns task scope, approvals, corrections and dispatch for both architectures. A typed request or final transcript can withdraw an action and ask for a marker in one utterance. [Task scope](../openskydive/client/scope.py) retains the original request for display and safety checks while directing the planner to the explicit read-only replacement. A listening session may outlive several goals. No session is opened by merely saving settings. A connection test negotiates capabilities with an empty session and sends no pixels or PCM.
 
-When the Windows desktop launches its own real runtime, [ordinary startup](../desktop/README.md#ordinary-desktop-startup) and the [remote launchers](decisions/2026-12-28-remote-launchers.md) allow remote viewers and recording tools to see the orb, annotations and Settings. The setup guide needs separate consent. The [tray](decisions/2026-12-27-include-settings-in-remote-visibility.md) switches window-wide protection for the current launch. [Explicit launch flags](VLLM.md#remote-desktop-visibility) select individual windows. Attaching to an existing daemon retains private defaults.
+When the Windows desktop launches its own real runtime, [ordinary startup](../desktop/README.md#ordinary-desktop-startup) and the [remote launchers](decisions/2026-12-28-remote-launchers.md) allow remote viewers and recording tools to see the orb, annotations and Settings. The setup guide needs separate consent. The [tray](decisions/2026-12-27-include-settings-in-remote-visibility.md) switches window-wide protection for the current launch. [Explicit launch flags](VLLM.md#remote-desktop-visibility) select individual windows. Attaching to an existing daemon retains private defaults. macOS offers the same switch in its menu bar item and starts private.
 
-The [local capture filter](decisions/2026-12-27-isolate-model-frames.md) samples the launching process's visible top-level windows before and after a fresh grab. It masks the physical bounds of capturable client controls, including the orb and background dialogs, before either driver, preview or recorder gets pixels. If those bounds change during capture, it discards the frame and retries up to twice, retaining the earlier masks. Persistent movement stops capture. A window that appears and disappears entirely between samples can escape detection. The click-through overlay is the only drawing surface. Unknown protection is treated as shared. Unavailable geometry fails closed. Pointer targets covered at observation or dispatch are blocked. The [live pointer check](decisions/2026-12-28-separate-pointer-and-capture-visibility.md) also checks for shell windows that Windows leaves out of screenshots. The orb can move for a fresh observation. The client never toggles mouse transparency to click through it. Window motion and occlusion can mask more than the visible client. A separately launched daemon lacks the shell process identity. Foreground checks still protect settings, documents and custom blocked titles.
+The [local capture filter](decisions/2026-12-27-isolate-model-frames.md) samples the launching process's visible top-level windows before and after a fresh grab. It masks the physical bounds of capturable client controls, including the orb and background dialogs, before either driver, preview or recorder gets pixels. If those bounds change during capture, it discards the frame and retries up to twice, retaining the earlier masks. Persistent movement stops capture. A window that appears and disappears entirely between samples can escape detection. The click-through overlay is the only drawing surface. Unknown protection is treated as shared. Unavailable geometry fails closed. Pointer targets covered at observation or dispatch are blocked. The [live pointer check](decisions/2026-12-28-separate-pointer-and-capture-visibility.md) also checks for shell windows that Windows leaves out of screenshots. The orb can move for a fresh observation. The client never toggles mouse transparency to click through it. Window motion and occlusion can mask more than the visible client. On macOS the capture leaves the client's process out, so its windows matter only to pointer input. A separately launched daemon lacks the shell process identity. Foreground checks still protect settings, documents and custom blocked titles.
 
 Before sending a typed task, the HUD hides the settings window without saving, releases focus and waits for the desktop to settle. The foreground guard can still reject the task. The HUD keeps blocked text for manual retry. Guide markers remain visible for their requested lifetime after success. Stop, errors, explicit clear and the next task dismiss them.
 
@@ -555,7 +555,7 @@ The other supported host, `RichEditD2DPT`, keeps its exact size check.
 | Platform | Available | Gaps and failure handling |
 | --- | --- | --- |
 | Windows | Primary-monitor capture, Win32 input, foreground UIA matching and recheck, opt-in native activation, physical mouse takeover | Validate physical mixed-DPI setups, additional displays, elevated windows and real application behavior. |
-| macOS | Passive screen, AX and event preflights, main display capture, external input tools | Verify actual app controls, focus and takeover on target devices. Native app grants and helper permissions can differ. |
+| macOS | Passive screen, AX and event preflights, main display capture without the client's windows, Core Graphics input, focused window identity, pointer takeover, double Escape | Verify input, focus and takeover on target devices. An active Chinese or Japanese input method can capture typed letters. |
 | Linux | Session-bound X11 input, compositor-specific read-only capture on Wayland | Treat mixed Wayland/X11 sessions as read-only. Keep AT-SPI and any future portal grant separate from capture. |
 
 Linux display bindings include the runtime directory, session identity,
@@ -572,9 +572,14 @@ one establishes permission to inspect or operate a user's desktop.
 
 [D113](DECISIONS.md#d113--2026-12-22--check-non-windows-input-permissions-independently-of-capture)
 separates the permissions for observing and acting on a desktop. The
-macOS adapter sends one native double- or triple-click command. Unsupported
-middle clicks fail before moving the pointer. The macOS and Linux adapters
-exclude utility arguments from failure feedback.
+macOS adapter marks its events, so its pointer monitor counts any other
+pointer input as the user. The macOS and Linux adapters exclude typed text
+and utility arguments from failure feedback.
+
+On macOS the orb is a panel. It takes keys while the user's application stays
+active, so the page reports its focus to the daemon with `shell_focus`. The
+daemon refuses to type while the client has the keyboard. After Settings
+closes for a task, it activates the window behind it.
 
 The runtime does not capture pixels to initialize display geometry.
 On Windows a private [layout](../openskydive/backends/windows_display.py)
@@ -584,8 +589,8 @@ rechecks that binding without sending it to providers. Changed layouts
 retire cached capture sources and invalidate old inputs. A mismatched
 frame size stops observation ([D139](DECISIONS.md#d139--2026-12-23--bind-windows-observations-to-the-primary-display-and-scale)).
 On macOS the current main display bounds and passive OS checks gate
-capture and external helpers. Each macOS helper needs the screen,
-accessibility and post-event checks to pass. On Linux the runtime pins
+capture and input. Each press, scroll and piece of typed text needs the
+screen, accessibility and post-event checks to pass. On Linux the runtime pins
 the local session type and display binding. A changed session invalidates
 subsequent helpers. A helper already running may complete. Reject input
 when permission is absent or unknown. Do not redirect it to XWayland.
@@ -596,7 +601,9 @@ display and permission checks before releasing it
 
 System shortcuts and selection scope compare the set of keys in a
 proposal using the protocol alias tables. Canonical Meta, Windows and
-Command spellings receive the same checks. Extra modifiers cannot
+Command spellings receive the same checks. The restricted keys follow
+the client's platform, because Command and the Windows key do different
+things. Extra modifiers cannot
 conceal a restricted shortcut. The original action remains visible
 for review ([D141](DECISIONS.md#d141--2026-12-23--review-equivalent-keyboard-shortcuts-consistently)).
 The runtime reports its own held keys and buttons locally. Before review

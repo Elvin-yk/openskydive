@@ -1,7 +1,7 @@
 # Publish a self-contained macOS app
 
 - **Date:** 2026-12-24
-- **Status:** Accepted
+- **Status:** Accepted, without `cliclick` since [native macOS control](2026-12-27-control-macos-through-system-frameworks.md)
 
 ## Context and evidence
 

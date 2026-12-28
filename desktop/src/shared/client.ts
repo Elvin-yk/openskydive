@@ -367,6 +367,12 @@ export class DaemonClient {
     return this.send({ type: "recording", enabled });
   }
 
+  /** The macOS orb takes keys while another application stays active, so only the page can tell.
+   *  A hand-off also asks the service to bring the application behind Settings to the front. */
+  setShellFocus(focused: boolean, handOff = false): void {
+    this.send({ type: "shell_focus", focused, ...(handOff && { hand_off: true }) });
+  }
+
   clearAnnotations(): void {
     this.send({ type: "clear_annotations" });
   }

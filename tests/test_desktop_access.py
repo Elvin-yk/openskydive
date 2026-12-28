@@ -7,7 +7,7 @@ import pytest
 from PIL import Image
 
 from openskydive.actions import Action
-from openskydive.backends import factory, permissions, real
+from openskydive.backends import factory, mac_native, permissions, real
 
 ALLOWED = {"screen": True, "accessibility": True, "post_events": True}
 
@@ -40,8 +40,20 @@ def host(monkeypatch):
     return process
 
 
+@pytest.fixture
+def mac_events(host, monkeypatch):
+    """A Mac with access, whose events go to a mock."""
+    monkeypatch.setattr(real, "IS_MAC", True)
+    monkeypatch.setattr(mac_native, "cursor", lambda: (0, 0))
+    monkeypatch.setattr(mac_native, "focus_pid", lambda: 42)
+    monkeypatch.setattr(mac_native, "windows", lambda desktop=False: [])
+    events = Mock()
+    monkeypatch.setattr(mac_native, "Events", lambda: events)
+    return events
+
+
 @pytest.mark.parametrize("mac", [True, False])
-def test_release_sends_no_generic_key_or_button_events(host, monkeypatch, mac):
+def test_release_sends_no_generic_key_or_button_events(host, mac_events, monkeypatch, mac):
     import asyncio
 
     monkeypatch.setattr(real, "IS_MAC", mac)
@@ -53,31 +65,34 @@ def test_release_sends_no_generic_key_or_button_events(host, monkeypatch, mac):
         await rt.release_inputs()
         assert (await rt.execute(Action("release"))).ok
         assert (await rt.execute(Action("mouse_up", button="left"))).ok
-        if not mac:
-            assert (await rt.execute(Action("key_up", keys="shift"))).ok
-        assert not host.mock_calls
+        assert (await rt.execute(Action("key_up", keys="shift"))).ok
+        assert not host.mock_calls and not mac_events.mock_calls
         assert (await rt.execute(Action("mouse_down", button="left"))).ok
         await rt.release_inputs()
         await rt.release_inputs()
-        calls = [c.args[0] for c in host.run.call_args_list]
-        assert calls == ([["cliclick", "dd:."], ["cliclick", "du:."]] if mac else
-                         [["xdotool", "mousedown", "1"], ["xdotool", "mouseup", "1"]])
+        if mac:
+            assert [c.args[:2] for c in mac_events.button.call_args_list] == [("left", True), ("left", False)]
+            assert not host.mock_calls
+        else:
+            assert [c.args[0] for c in host.run.call_args_list] == [
+                ["xdotool", "mousedown", "1"], ["xdotool", "mouseup", "1"]]
 
     asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("mac", [True, False])
-def test_stop_after_first_character_interrupts_helper_sequence(host, monkeypatch, mac):
+def test_stop_after_first_character_interrupts_the_rest(host, mac_events, monkeypatch, mac):
     import asyncio
 
     monkeypatch.setattr(real, "IS_MAC", mac)
     monkeypatch.setenv("DISPLAY", ":99")
     rt = real.RealRuntime()
     action = Action("type", text="abc", mode="keystrokes", interval_ms=5000)
-    result = asyncio.run(asyncio.wait_for(rt.execute(action, dispatch_guard=lambda: not host.run.called), 2))
+    sent = mac_events.text if mac else host.run
+    result = asyncio.run(asyncio.wait_for(rt.execute(action, dispatch_guard=lambda: not sent.called), 2))
     assert result.cancelled and not result.ok
-    host.run.assert_called_once()
-    assert "abc" not in str(host.run.call_args.args[0])
+    sent.assert_called_once()
+    assert "abc" not in str(sent.call_args.args[0])
 
 
 def test_x11_owned_holds_cannot_transfer_to_another_display(host, monkeypatch):
@@ -278,16 +293,15 @@ def test_mac_input_is_denied_if_the_grant_is_missing_or_unknown(host, monkeypatc
     assert not host.mock_calls
 
 
-def test_mac_revocation_prevents_the_second_character(host, monkeypatch):
-    monkeypatch.setattr(real, "IS_MAC", True)
+def test_mac_revocation_prevents_the_second_character(host, mac_events, monkeypatch):
     rt = real.RealRuntime()
     grants = ALLOWED.copy()
     monkeypatch.setattr(real, "mac_access", lambda: grants)
-    host.run.side_effect = lambda *a, **kw: grants.update(accessibility=False)
+    mac_events.text.side_effect = lambda chunk: grants.update(accessibility=False)
     result = rt._execute_mac(Action("type", text="XY", mode="keystrokes"), 0)
     assert result.cancelled and result.code == "permission_denied"
-    host.run.assert_called_once()
-    assert 'keystroke "X"' in host.run.call_args.args[0][-1]
+    mac_events.text.assert_called_once_with("X")
+    assert not host.mock_calls
 
 
 @pytest.mark.parametrize("case", ["retina", "combined", "revoked", "resized"])
