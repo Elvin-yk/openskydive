@@ -56,7 +56,7 @@ The tray switch lets you open Settings over UU with no extra step. To open and s
 .\examples\holo.ps1 -Engine Sglang -Action Real -Remote -ShareSettings
 ```
 
-The HUD and shared settings window show a sharing indicator. **Remote viewers and screen recordings may include task text, transcripts, approvals, annotations and visible configuration fields.** The [local Windows filter](../desktop/README.md#ordinary-desktop-startup) masks shared client controls in model frames when the desktop launches its own daemon. Keep sensitive information off screen. If the foreground window is protected, switch to the intended application and retry the retained text manually.
+The HUD and shared settings window show a sharing indicator. **Remote viewers and screen recordings may include task text, transcripts, approvals, annotations and visible configuration fields.** The [local Windows filter](../desktop/README.md#ordinary-desktop-startup) excludes the shell's windows when the desktop launches its own daemon. Model frames can show applications underneath those windows. Keep sensitive information off screen. If the foreground window is protected, switch to the intended application and retry the retained text manually.
 
 Quit from the tray and omit `-ShareSettings` to protect settings again. Omit both switches for local use. If the orb is hidden, press `Ctrl+Shift+Space` or use the tray menu to move it back to the lower-right corner of the primary display.
 

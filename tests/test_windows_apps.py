@@ -1142,8 +1142,13 @@ async def _exercise_private_shell_filter(desktop):
     rt = RealRuntime.__new__(RealRuntime)
     rt._detect_size = lambda: SIZE
     rt.display_layout = lambda: SimpleNamespace(size=SIZE)
-    rt._bind_capture = lambda layout: None
-    rt._capture_windows = lambda: Image.new("RGB", SIZE, "white")
+    exclusions = []
+
+    def grab(layout, pid, handles):
+        exclusions.append(handles)
+        return Image.new("RGB", layout.size, "white")
+
+    rt._isolated = SimpleNamespace(grab=grab)
     try:
         orb = show("OpenSkydive HUD", 40)
         settings = show("OpenSkydive 设置", 240)
@@ -1151,15 +1156,18 @@ async def _exercise_private_shell_filter(desktop):
         with patch.dict(os.environ, OPENSKYDIVE_SHELL_PID=str(os.getpid())):
             frame = rt._capture_sync()
             assert rt.hud_bounds() == (40, 40, 180, 130)
-            assert frame.info["_client_overlay_visible"]
-            assert frame.getpixel((80, 80)) == frame.getpixel((280, 80)) == (40, 40, 40)
+            assert exclusions == [tuple(sorted(windows))]
+            assert "_client_overlay_visible" not in frame.info and "_client_masks" not in frame.info
+            assert set(frame.info["_client_obstructions"]) == {(40, 40, 180, 130), (240, 40, 380, 130)}
+            assert frame.getpixel((80, 80)) == frame.getpixel((280, 80)) == (255, 255, 255)
             assert frame.getpixel((480, 80)) == (255, 255, 255)
             assert rt._top_window(80, 80) == orb and rt._top_window(280, 80) == settings
             # The private desktop may have no compositor. Vary only capture
             # eligibility, leaving enumeration and pointer hit-testing native.
             with patch.object(rt, "_capture_visible", return_value=False):
                 private = rt._capture_sync()
-                assert "_client_masks" not in private.info
+                assert exclusions[-1] == tuple(sorted(windows))
+                assert private.info == {"_client_obstructions": ()}
                 assert rt.hud_bounds() is None and rt.hud_bounds(for_input=True) == (40, 40, 180, 130)
                 for x in (80, 280):
                     assert rt.input_obscured(Action("click", x=x, y=80), private)
@@ -1167,7 +1175,8 @@ async def _exercise_private_shell_filter(desktop):
             assert rt.hud_bounds() is None
             assert rt.input_obscured(Action("click", x=80, y=80), frame)
         with patch.dict(os.environ, OPENSKYDIVE_SHELL_PID=str(os.getpid() + 1)):
-            assert not rt._capture_sync().info
+            assert rt._capture_sync().info == {"_client_obstructions": ()}
+            assert exclusions[-1] == ()
             assert not rt.input_obscured(Action("click", x=280, y=80))
     finally:
         for hwnd in reversed(windows):
