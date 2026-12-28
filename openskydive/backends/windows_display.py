@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Callable
 
 
 class DisplayUnavailable(RuntimeError):
+    code = "display_unavailable"
+    message = "The primary display or its scaling could not be verified. Check the display layout."
+
     def __init__(self, *, client_moving: bool = False) -> None:
-        self.code = "client_obscured" if client_moving else "display_unavailable"
-        super().__init__(
-            "A client window kept moving during capture. Wait for it to stop and try again."
-            if client_moving else "The primary display or its scaling could not be verified. Check the display layout."
-        )
+        if client_moving:
+            self.code = "client_obscured"
+            self.message = "A client window kept moving during capture. Wait for it to stop and try again."
+        super().__init__(self.message)
 
 
 @dataclass(frozen=True, order=True)
@@ -28,6 +31,31 @@ class Monitor:
 class Layout:
     size: tuple[int, int]
     monitors: tuple[Monitor, ...] = field(repr=False)
+
+
+def enable_dpi_awareness() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        fn = ctypes.windll.user32.SetProcessDpiAwarenessContext
+        fn.argtypes = [ctypes.c_void_p]
+        fn.restype = ctypes.c_int
+        if fn(ctypes.c_void_p(-4)):
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        fn = ctypes.windll.shcore.SetProcessDpiAwareness
+        fn.argtypes = [ctypes.c_int]
+        fn.restype = ctypes.c_int
+        if fn(2) == 0:
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def checked_layout(size: tuple[int, int], count: int, awareness: int, monitors: list[Monitor]) -> Layout:

@@ -4,8 +4,10 @@ import threading
 import types
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from PIL import Image
 
 from openskydive.actions import Action
 from openskydive.backends import real
@@ -37,22 +39,25 @@ def make_runtime():
     return real.RealRuntime.__new__(real.RealRuntime)
 
 
-def test_shared_hud_masks_the_observed_and_moved_window_without_rescaling(monkeypatch):
-    from PIL import Image
+def test_shared_hud_keeps_clean_pixels_and_blocks_observed_and_current_targets(monkeypatch):
     rt = make_runtime()
-    rt._capture_windows = lambda: Image.new("RGB", (3840, 2160), "white")
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
+    rt._isolated = SimpleNamespace(grab=lambda layout, pid, handles: Image.new("RGB", layout.size, "white"))
+    rt._top_window = lambda x, y: 1
+    rt._window_identity = lambda hwnd: (hwnd, 123)
     rt.display_layout = lambda: SimpleNamespace(size=(3840, 2160))
-    rt._bind_capture = lambda layout: None
-    positions = iter([(3200, 1650, 3800, 2030), (3400, 1750, 3800, 2050)])
-    rt._shell_windows = lambda: real._ShellWindows(hud=next(positions, None))
+    original = (3200, 1650, 3800, 2030)
+    rt._shell_windows = lambda: real._ShellWindows(hud=original, handles=(2,))
     frame = rt._capture_sync()
-    assert frame.size == (3840, 2160)
+    assert frame.size == (3840, 2160) and frame.info == {"_client_obstructions": (original,)}
+    rt._shell_windows = lambda: real._ShellWindows(hud=(3400, 1750, 3800, 2050), handles=(2,))
     for x, y in [(3200, 1650), (3705, 1781), (3705, 1910), (3799, 2049)]:
-        assert frame.getpixel((x, y)) == (40, 40, 40)
+        assert frame.getpixel((x, y)) == (255, 255, 255)
         assert rt.input_obscured(Action("click", x=x, y=y), frame)
     assert frame.getpixel((3100, 1850)) == (255, 255, 255)
     assert not rt.input_obscured(Action("click", x=3705, y=2112), frame)
     assert rt.input_obscured(Action("drag", x=100, y=100, to_x=3705, to_y=1800), frame)
+    rt._shell_windows = lambda: real._ShellWindows()
     assert not rt.input_obscured(Action("click", x=3705, y=1800))
     rt._shell_windows = lambda: real._ShellWindows(hud=(50, 80, 150, 180))
     rt._move_to_win = lambda *args, **kwargs: pytest.fail("must stop before a real pointer move")
@@ -61,13 +66,19 @@ def test_shared_hud_masks_the_observed_and_moved_window_without_rescaling(monkey
 
 
 def shell_runtime(monkeypatch):
-    from PIL import Image
-
     rt = make_runtime()
     monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
     rt.display_layout = lambda: SimpleNamespace(size=(320, 200))
     rt._bind_capture = lambda layout: None
-    rt._capture_windows = lambda: Image.new("RGB", (320, 200), "white")
+    rt._capture_windows = lambda: pytest.fail("a shell must never take a raw desktop frame")
+    rt._isolated = SimpleNamespace(exclusions=[])
+
+    def grab(layout, pid, handles):
+        assert pid == 91
+        rt._isolated.exclusions.append(handles)
+        return Image.new("RGB", layout.size, "white")
+
+    rt._isolated.grab = grab
     rt._detect_size = lambda: (320, 200)
     rt._window_identity = lambda hwnd: (hwnd, 123 if hwnd == 1 else 91)
     rt._top_window = lambda x, y: 1
@@ -103,16 +114,18 @@ def test_only_the_launching_shell_is_filtered_regardless_of_language_and_startup
     rt, affinity, bounds = shell_runtime(monkeypatch)
     monkeypatch.setenv("OPENSKYDIVE_HUD_ALLOW_CAPTURE", "0")
     frame = rt._capture_sync()
-    assert set(frame.info["_client_masks"]) == {(260, 140, 320, 200), (0, 100, 125, 180)}
-    assert frame.info["_client_overlay_visible"]
-    assert frame.getpixel((40, 110)) == (40, 40, 40)
+    assert rt._isolated.exclusions == [(2, 3, 4, 5, 6)]
+    assert set(frame.info["_client_obstructions"]) == {(260, 140, 320, 200), (0, 100, 125, 180)}
+    assert "_client_masks" not in frame.info and "_client_overlay_visible" not in frame.info
+    assert frame.getpixel((40, 110)) == (255, 255, 255)
     assert frame.getpixel((155, 80)) == (255, 255, 255)
     # The tray changes affinity without changing the daemon environment.
     affinity.update({2: 0x11, 3: 0x11, 4: None, 5: 0})
     assert rt.hud_bounds() is None
     after = rt._capture_sync()
     assert "_client_overlay_visible" not in after.info
-    assert set(after.info["_client_masks"]) == {(0, 100, 125, 180), (145, 50, 225, 130)}
+    assert rt._isolated.exclusions[-1] == (2, 3, 4, 5, 6)
+    assert set(after.info["_client_obstructions"]) == {(0, 100, 125, 180), (145, 50, 225, 130)}
     assert rt.input_obscured(Action("click", x=40, y=110))
     assert rt.input_obscured(Action("click", x=270, y=150), frame)
     assert not rt.input_obscured(Action("click", x=270, y=150), after)
@@ -121,6 +134,7 @@ def test_only_the_launching_shell_is_filtered_regardless_of_language_and_startup
     affinity[2] = None
     assert rt.hud_bounds() == (260, 140, 320, 200)
     monkeypatch.delenv("OPENSKYDIVE_SHELL_PID")
+    rt._capture_windows = lambda: Image.new("RGB", (320, 200), "white")
     assert not rt._capture_sync().info
 
 
@@ -198,7 +212,8 @@ def test_orb_appearing_during_pointer_movement_or_double_click_stops_input(monke
     assert rt._held_state() == ([], [])
 
 
-def test_shell_capture_avoids_reusing_a_previously_buffered_desktop(monkeypatch):
+@pytest.mark.parametrize("pid", ["91", "", "0", "broken", "-1", "4294967296", pytest.param("1" * 5000, id="oversized")])
+def test_a_shell_never_reads_raw_or_previously_buffered_dxgi_frames(monkeypatch, pid):
     calls = []
     rt = make_runtime()
     rt._dxcam_lock = threading.Lock()
@@ -207,19 +222,26 @@ def test_shell_capture_avoids_reusing_a_previously_buffered_desktop(monkeypatch)
     monkeypatch.setenv("OPENSKYDIVE_CAPTURE_BACKEND", "dxgi")
     monkeypatch.delenv("OPENSKYDIVE_SHELL_PID", raising=False)
     assert rt._capture_windows_dxgi() is None
-    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
-    assert rt._capture_windows_dxgi() is None
-    assert calls == [False, True]
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", pid)
+    with pytest.raises(real.CaptureUnavailable):
+        rt._capture_windows()
+    rt.display_layout = lambda: SimpleNamespace(size=(320, 200))
+    rt._shell_windows = real._ShellWindows
+    rt._isolated = SimpleNamespace(grab=Mock(side_effect=real.CaptureUnavailable))
+    with pytest.raises(real.CaptureUnavailable):
+        rt._capture_sync()
+    assert rt._isolated.grab.called == (pid == "91")
+    assert calls == [False]
 
 
 def test_capture_checks_both_sides_of_a_tray_or_settings_transition(monkeypatch):
     rt, affinity, bounds = shell_runtime(monkeypatch)
     affinity[3] = 0x11
-    original = rt._capture_windows
+    original = rt._isolated.grab
     grabs = []
 
-    def moving():
-        frame = original()
+    def moving(*args):
+        frame = original(*args)
         if not grabs:
             # The first frame caught Settings between the two sampled bounds.
             frame.putpixel((140, 145), (255, 0, 0))
@@ -228,25 +250,26 @@ def test_capture_checks_both_sides_of_a_tray_or_settings_transition(monkeypatch)
         grabs.append(frame)
         return frame
 
-    rt._capture_windows = moving
+    rt._isolated.grab = moving
     frame = rt._capture_sync()
     assert len(grabs) == 2 and frame is grabs[1]
-    assert frame.info["_client_overlay_visible"]
-    assert frame.getpixel((70, 145)) == frame.getpixel((201, 145)) == (40, 40, 40)
+    assert "_client_overlay_visible" not in frame.info
+    assert (150, 130, 222, 200) in frame.info["_client_obstructions"]
+    assert frame.getpixel((70, 145)) == frame.getpixel((201, 145)) == (255, 255, 255)
     assert frame.getpixel((140, 145)) == (255, 255, 255)
 
 
 def test_continuous_client_movement_never_returns_an_intermediate_frame(monkeypatch):
     rt, _, bounds = shell_runtime(monkeypatch)
-    original = rt._capture_windows
+    original = rt._isolated.grab
     grabs = []
 
-    def moving():
+    def moving(*args):
         grabs.append(True)
         bounds[4] = (len(grabs), 80, 125, 160)
-        return original()
+        return original(*args)
 
-    rt._capture_windows = moving
+    rt._isolated.grab = moving
     with pytest.raises(real.DisplayUnavailable) as stopped:
         rt._capture_sync()
     assert stopped.value.code == "client_obscured" and len(grabs) == 3
@@ -254,19 +277,11 @@ def test_continuous_client_movement_never_returns_an_intermediate_frame(monkeypa
 
 def test_stable_client_rectangles_need_one_grab_even_if_z_order_changes(monkeypatch):
     rt, _, _ = shell_runtime(monkeypatch)
-    original = rt._capture_windows
     boxes = ((10, 10, 50, 50), (100, 100, 150, 150))
     observations = iter((boxes, boxes[::-1]))
     rt._shell_windows = lambda: real._ShellWindows(controls=next(observations))
-    calls = []
-
-    def capture():
-        calls.append(True)
-        return original()
-
-    rt._capture_windows = capture
-    assert rt._capture_sync().info["_client_masks"] == boxes
-    assert len(calls) == 1
+    assert set(rt._capture_sync().info["_client_obstructions"]) == set(boxes)
+    assert len(rt._isolated.exclusions) == 1
 
 
 def test_unverifiable_client_bounds_stop_capture_and_block_input(monkeypatch):

@@ -726,7 +726,47 @@ def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native)
     asyncio.run(run())
 
 
-def test_continuous_mark_requires_the_target_to_be_visible_in_the_original_observation():
+def test_continuous_excluded_shell_uses_live_pixels_under_translucent_ink():
+    class Probe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            assert "diagonal stripes" not in kwargs["instructions"]
+            if len(self.goals) == 1:
+                return "circle 500 500 70 fill=#ff000080", 10, 5, 0
+            return "done Finished", 10, 4, 0
+
+    async def run():
+        probe = Probe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "off", takeover_guard=False, ui_settle=False, max_steps=4,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.mode = "real"
+
+            async def capture():
+                frame = Image.new("RGB", runtime.size, "blue" if probe.goals else "white")
+                frame.info["_client_obstructions"] = ((0, 0, 64, 64),)
+                return frame
+
+            runtime.capture = capture
+            result = await asyncio.wait_for(engine.run_task("Draw a red circle in the center"), 6)
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert len(probe.goals) == 2
+            with Image.open(io.BytesIO(probe.goals[0][2])) as first:
+                assert first.getpixel((10, 10)) == pytest.approx((255, 255, 255), abs=4)
+            with Image.open(io.BytesIO(probe.goals[1][2])) as next_frame:
+                assert next_frame.getpixel((10, 10)) == pytest.approx((0, 0, 255), abs=4)
+                point = next_frame.width // 2, next_frame.height // 2
+                assert next_frame.getpixel(point) == pytest.approx((128, 0, 127), abs=4)
+            runtime.execute.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("obstruction_key", ["_client_masks", "_client_obstructions"])
+def test_continuous_mark_requires_the_target_to_be_visible_in_the_original_observation(obstruction_key):
     from openskydive.backends.real import RealRuntime, _ShellWindows
 
     class CoveredProbe(ProbeRuntime):
@@ -748,7 +788,7 @@ def test_continuous_mark_requires_the_target_to_be_visible_in_the_original_obser
             runtime.execute = AsyncMock(wraps=runtime.execute)
             # The controller moved away after the grab, before inference returned.
             first = Image.new("RGB", runtime.size, "blue")
-            first.info["_client_masks"] = ((500, 300, 800, 500),)
+            first.info[obstruction_key] = ((500, 300, 800, 500),)
             runtime.capture = AsyncMock(side_effect=lambda: first if not probe.goals else Image.new("RGB", runtime.size))
             runtime._shell_windows = _ShellWindows
             runtime.input_obscured = RealRuntime.input_obscured.__get__(runtime)
@@ -1106,6 +1146,23 @@ def test_continuous_step_abstention_is_handled_as_regular_question():
                 e["data"].get("code") not in {"step_abstained", "unverified_result"}
                 for e in result["events"] if e["type"] == "error"
             )
+
+    asyncio.run(run())
+
+
+def test_continuous_capture_failure_stops_media_before_prefill_and_reports_the_filter():
+    from openskydive.backends.windows_capture import CaptureUnavailable
+
+    async def run():
+        async with deployment() as (url, probe, gateway), daemon(url) as (engine, ws, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(side_effect=CaptureUnavailable(hresult=-2147024891))
+            await state(ws, "listening")
+            event = await receive_type(ws, "error")
+            assert event == {"type": "error", "code": "capture_unavailable", "message": CaptureUnavailable.message}
+            await wait_until(lambda: not gateway.sessions and not engine.status()["continuous"])
+            assert not probe.frames and not probe.goals and not engine.active
+            runtime.execute.assert_not_awaited()
 
     asyncio.run(run())
 

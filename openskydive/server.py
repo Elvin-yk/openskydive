@@ -307,7 +307,7 @@ def create_app(
     async def broadcast_engine_event(event: dict[str, Any]) -> None:
         if event.get("type") == "media_failed":
             await stop_input("media_failed")
-            await hub.publish({"type": "error", "message": event["data"]["message"]})
+            await hub.publish({"type": "error", **event["data"]})
             return
         await hub.publish({"type": "event", "event": event})
 

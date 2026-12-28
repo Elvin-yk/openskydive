@@ -882,7 +882,10 @@ class AgentEngine:
             return
         await self.stop("media_failed")
         if self._continuous is None and self.broadcaster:
-            await self.broadcaster({"type": "media_failed", "data": {"message": reason}, "ts": time.time()})
+            data = {"message": reason}
+            if link.failure_code:
+                data["code"] = link.failure_code
+            await self.broadcaster({"type": "media_failed", "data": data, "ts": time.time()})
 
     async def close_media(self) -> None:
         live, self._continuous = self._continuous, None
@@ -1655,7 +1658,7 @@ class AgentEngine:
             resume = session.resume_surface == (window_id, layout, size)
             if session.drawing_overlay is None and not resume and not session.scope.multi_location:
                 # Give a new free sketch a clear center before planning the layout.
-                # The capture still masks all visible controls if the orb cannot move.
+                # Check the physical obstruction even when the model sees through the orb.
                 await self._move_hud(session, session.step + 1, size[0] // 2, size[1] // 2)
                 if self._cancel.is_set() or revision != session.revision or self._suspend_capture():
                     return None
@@ -1703,9 +1706,8 @@ class AgentEngine:
             if window_id is not None and self._foreground_id() != window_id:
                 raise self._observation_error()
             reference = session.drawing_background
-            if reference is None and self.runtime.mode == "real":
-                # This frame has already passed capture protection. The reference
-                # never leaves this task, including explicit follow-up tasks.
+            if reference is None and self.runtime.mode == "real" and "_client_obstructions" not in frame.info:
+                # Only a capture that may include the overlay needs an earlier background.
                 session.drawing_background = frame
             projection_start = time.perf_counter()
             frame = await asyncio.to_thread(overlay.drawing_frame, frame, reference=reference)
@@ -1761,6 +1763,9 @@ class AgentEngine:
         if not session.scope.drawing and self.settings.show_last_pointer_marker and session.last_pointer_xy is not None:
             meta["show_last_pointer_marker"] = True
             meta["last_pointer_xy"] = session.last_pointer_xy
+        instructions = session.scope.instructions(self.settings.custom_instructions)
+        if session.scope.drawing and frame.info.get("_client_masks"):
+            instructions += "\nAvoid the unavailable areas marked with gray diagonal stripes."
         ctx = PlanContext(
             task=session.planning_task,
             step=session.step + 1,
@@ -1769,7 +1774,7 @@ class AgentEngine:
             action_frame_size=model_screen_size(frame.size),
             history=self._planner_history(session.history),
             corrections=list(session.corrections),
-            instructions=session.scope.instructions(self.settings.custom_instructions),
+            instructions=instructions,
             memories=self.store.list_memories_text() if self.settings.memory_enabled else [],
             metadata=meta,
             action_speed=self._speed_name(),
@@ -3852,7 +3857,8 @@ class AgentEngine:
                         turn.nav_burst_sent += 1
                 if session.scope.drawing and action.type in {"ink", "annotate"}:
                     self._drawing_overlay(session)
-                    if session.drawing_background is None and turn and self.runtime.mode == "real":
+                    if (session.drawing_background is None and turn and self.runtime.mode == "real"
+                            and "_client_obstructions" not in turn.context.screen.info):
                         # Native audio can enter annotation mode on its first mark.
                         session.drawing_background = turn.context.screen
                 if action.type == "annotate" and turn is not None:

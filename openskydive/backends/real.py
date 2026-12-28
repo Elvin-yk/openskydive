@@ -1,9 +1,8 @@
 """Real desktop runtime.
 
-Windows is first-class: capture uses ``mss`` when installed (fast DXGI/GDI
-grab) with Pillow ``ImageGrab`` as fallback; input uses Win32 ``SendInput`` /
-``SetCursorPos`` through ctypes; annotations use a click-through Tk overlay; a
-background thread watches for a global double-Esc stop gesture.
+The Windows shell uses isolated monitor capture. Standalone desktop capture
+uses DXGI or GDI. Input uses Win32 SendInput and SetCursorPos. A background
+thread watches for a global double-Esc stop gesture.
 
 macOS uses the system frameworks through :mod:`.mac_native`: marked Core Graphics
 events, accessibility focus, a listen-only pointer monitor and ScreenCaptureKit.
@@ -21,7 +20,7 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -39,7 +38,9 @@ from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay import ScreenOverlay
 from .overlay_engine import OverlayEngine
 from .permissions import linux_session, mac_access, mac_capture, mac_size
+from .windows_capture import CaptureUnavailable, WindowsCapture
 from .windows_display import DisplayUnavailable, Layout, current_layout
+from .windows_display import enable_dpi_awareness as _enable_dpi_awareness
 from .windows_text import NotepadRange, notepad_range, short_document_text
 
 IS_WIN = sys.platform == "win32"
@@ -51,16 +52,20 @@ _Box = tuple[int, int, int, int]
 
 def _shell_pid() -> int:
     owner = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
-    return int(owner) if (IS_WIN or IS_MAC) and owner.isdecimal() else 0
+    if (IS_WIN or IS_MAC) and len(owner) <= 10 and owner.isascii() and owner.isdecimal():
+        value = int(owner)
+        return value if value <= 0xFFFFFFFF else 0
+    return 0
 
 
 @dataclass(frozen=True)
 class _ShellWindows:
-    """Local physical rectangles only. No titles or process IDs leave the capture path."""
+    """Physical obstructions and local exclusion handles. Never send identities to a model."""
 
     hud: _Box | None = None
     controls: tuple[_Box, ...] = ()
     overlay_visible: bool = False
+    handles: tuple[int, ...] = field(default=(), repr=False)
 
     @property
     def masks(self) -> tuple[_Box, ...]:
@@ -360,31 +365,6 @@ if IS_WIN:
             raise OSError(f"SetCursorPos({int(x)}, {int(y)}) failed")
 
 
-def _enable_dpi_awareness() -> None:
-    if not IS_WIN:
-        return
-    try:
-        fn = ctypes.windll.user32.SetProcessDpiAwarenessContext
-        fn.argtypes = [ctypes.c_void_p]
-        fn.restype = ctypes.c_int
-        if fn(ctypes.c_void_p(-4)):
-            return
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        fn = ctypes.windll.shcore.SetProcessDpiAwareness
-        fn.argtypes = [ctypes.c_int]
-        fn.restype = ctypes.c_int
-        if fn(2) == 0:
-            return
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        ctypes.windll.user32.SetProcessDPIAware()
-    except Exception:  # noqa: BLE001
-        pass
-
-
 class _MouseTakeoverError(RuntimeError):
     """Raised when the physical user moves or presses the mouse during injection."""
 
@@ -552,6 +532,7 @@ class RealRuntime(Runtime):
         self._dxcam_lock = threading.Lock()
         if IS_WIN:
             from .windows_uia import WindowsControls
+            self._isolated = WindowsCapture()
             self.controls = WindowsControls(self._foreground_identity, self._top_window, self._taskbar_identity,
                                             keyboard_focus=self._keyboard_focus)
         elif IS_MAC:
@@ -588,37 +569,18 @@ class RealRuntime(Runtime):
 
     def _capture_sync(self) -> Image.Image:
         if IS_WIN:
-            # Filter once here, before any model, recorder or local preview.
-            # A resize or a tray switch can span the grab.
             layout = self.display_layout()
             if layout is None:
                 raise DisplayUnavailable()
+            pid = _shell_pid()
+            if pid:
+                return self._capture_shell(layout, pid)
+            if "OPENSKYDIVE_SHELL_PID" in os.environ:
+                raise CaptureUnavailable()
             self._bind_capture(layout)
-            before = self._shell_windows()
-            masks = list(before.masks)
-            overlay_visible = before.overlay_visible
-            for _ in range(3):
-                image = self._capture_windows()
-                after = self._shell_windows()
-                if image.size != layout.size or self.display_layout() != layout:
-                    raise DisplayUnavailable()
-                masks.extend(after.masks)
-                overlay_visible |= after.overlay_visible
-                if set(before.masks) == set(after.masks):
-                    break
-                # The grab might contain a window between the sampled bounds.
-                # Discard it and retain the old masks in case presentation lags.
-                del image
-                before = after
-            else:
-                raise DisplayUnavailable(client_moving=True)
-            if overlay_visible:
-                image.info["_client_overlay_visible"] = True
-            regions = tuple(dict.fromkeys(masks))
-            if regions:
-                for box in regions:
-                    image.paste((40, 40, 40), box)
-                image.info["_client_masks"] = regions
+            image = self._capture_windows()
+            if image.size != layout.size or self.display_layout() != layout:
+                raise DisplayUnavailable()
             return image
         if IS_MAC:
             return self._capture_mac()
@@ -629,6 +591,24 @@ class RealRuntime(Runtime):
             raise RuntimeError("Display session changed during capture.")
         self._size = image.size
         return image
+
+    def _capture_shell(self, layout: Layout, pid: int) -> Image.Image:
+        """Keep the same exclusion boundary for models, local previews and recorders."""
+        before = self._shell_windows()
+        for _ in range(3):
+            image = self._isolated.grab(layout, pid, before.handles)
+            after = self._shell_windows()
+            if (_shell_pid() != pid or self.display_layout() != layout
+                    or (image is not None and image.size != layout.size)):
+                raise DisplayUnavailable()
+            if (image is not None and before.handles == after.handles
+                    and set(before.masks) == set(after.masks) and before.overlay_visible == after.overlay_visible):
+                # The key distinguishes an isolated capture even with an empty list.
+                # A visible pixel can still be covered for physical pointer input.
+                image.info["_client_obstructions"] = after.masks
+                return image
+            before = after
+        raise DisplayUnavailable(client_moving=True)
 
     @staticmethod
     def _capture_visible(hwnd: int) -> bool:
@@ -648,6 +628,7 @@ class RealRuntime(Runtime):
             return self._shell_windows_mac(pid, include_protected_hud)
         width, height = self.size
         controls: list[_Box] = []
+        handles: list[int] = []
         hud = None
         overlay_visible = False
 
@@ -657,8 +638,10 @@ class RealRuntime(Runtime):
                 if (not _user32.IsWindowVisible(hwnd) or _user32.IsIconic(hwnd)
                         or self._window_identity(hwnd)[1] != pid):
                     return True
-                # Only the click-through renderer is a drawing surface. Mask
-                # unknown windows, dialogs and translated titles by default.
+                # Include every visible shell window, even the click-through renderer,
+                # private dialogs and windows outside the primary display. Titles and
+                # affinity affect local obstruction checks only.
+                handles.append(hwnd)
                 title = self._window_title_win(hwnd)
                 if not (include_protected_hud and title == "OpenSkydive HUD") and not self._capture_visible(hwnd):
                     return True
@@ -683,7 +666,7 @@ class RealRuntime(Runtime):
 
         if not _user32.EnumWindows(_ENUMWINDOWSPROC(inspect), 0):
             raise DisplayUnavailable()
-        return _ShellWindows(hud, tuple(controls), overlay_visible)
+        return _ShellWindows(hud, tuple(controls), overlay_visible, tuple(sorted(handles)))
 
     def hud_bounds(self, *, for_input: bool = False) -> _Box | None:
         return self._shell_windows(include_protected_hud=for_input).hud
@@ -713,7 +696,8 @@ class RealRuntime(Runtime):
             for pt in action.path:
                 if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                     points.append((pt[0], pt[1]))
-        recorded = frame.info.get("_client_masks", ()) if frame is not None else ()
+        info = frame.info if frame is not None else {}
+        recorded = info.get("_client_obstructions", info.get("_client_masks", ()))
         try:
             current = self._shell_windows().masks
         except DisplayUnavailable:
@@ -780,10 +764,7 @@ class RealRuntime(Runtime):
                         self._dxcam_failed = True
                         return None
                     self._dxcam = cam
-                # A cached DXGI frame can still contain a client window that
-                # moved or closed before the first geometry sample.
-                fresh = bool(os.environ.get("OPENSKYDIVE_SHELL_PID"))
-                frame = self._dxcam.grab(new_frame_only=fresh)
+                frame = self._dxcam.grab(new_frame_only=False)
                 if frame is None:
                     return None
                 h, w = int(frame.shape[0]), int(frame.shape[1])
@@ -802,6 +783,9 @@ class RealRuntime(Runtime):
                 return None
 
     def _capture_windows(self) -> Image.Image:
+        # Raw desktop capture is only available to a standalone runtime.
+        if "OPENSKYDIVE_SHELL_PID" in os.environ:
+            raise CaptureUnavailable()
         # The Win32 input origin and the overlay are bound to the primary
         # monitor. DXGI output zero and the first enumerated MSS display can
         # both be secondary monitors, including ones at negative origins.
@@ -2908,6 +2892,9 @@ class RealRuntime(Runtime):
                 self._release_unix()
         except Exception:  # noqa: BLE001
             pass
+        # Release held input before waiting for a native observation to finish.
+        if getattr(self, "_isolated", None) is not None:
+            self._isolated.close()
         if getattr(self, "controls", None) is not None:
             self.controls.close()
         if self._esc_stop is not None:

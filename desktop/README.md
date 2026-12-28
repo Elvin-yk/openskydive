@@ -81,7 +81,7 @@ With a Windows real desktop and a daemon started by this shell, **remote viewers
 
 On macOS these windows are protected by default. Click the menu bar icon to find the same switch. Recent macOS versions can show them to screen sharing even while they are protected. The local daemon leaves the client's windows out of the model's screenshots there.
 
-The local Windows daemon filters its own screenshots separately. It masks the launching shell's shared controls before returning an image. Move the orb or close Settings if a target is covered. These masks cannot recover hidden desktop pixels. A separately started service has no shell identity and retains private startup defaults. Explicitly sharing with such a service may also expose client controls to the model.
+The local Windows daemon [excludes its own windows](../docs/decisions/2026-12-28-exclude-windows-from-desktop-capture.md) when preparing images for both model drivers, local previews and recordings. **The model can see the desktop behind the orb and Settings.** Keep sensitive content off screen. On build 26100 and later the daemon checks for native Windows Graphics Capture exclusion. Older systems and systems without the interface use Magnification. If the daemon cannot verify an image, it withholds that frame. Unlock the desktop and try again. Keep physical targets clear of the orb and dialogs. A separately started service has no shell identity and retains private startup defaults. Explicitly sharing with such a service may expose client controls to the model.
 
 For local development, plain `npm start` can read an untracked `desktop/.env.local`. Use these entries for private startup.
 

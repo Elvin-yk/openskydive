@@ -7,6 +7,7 @@ import time
 from typing import Any, Callable
 
 from ..backends.base import Runtime
+from ..backends.windows_display import DisplayUnavailable
 from ..config import Settings
 from ..protocol import now_ms
 from ..routing import ConnectionPlan
@@ -22,6 +23,7 @@ class ContinuousTurns(GatewayTurns):
         self.listening = self.speaking = self.bound = self.closing = False
         self.capture_paused = False
         self.failure = ""
+        self.failure_code = ""
         self.created: dict[str, Any] = {}
 
     async def start(
@@ -98,7 +100,10 @@ class ContinuousTurns(GatewayTurns):
             raise
         except Exception as exc:
             if not self.closing:
-                self.failure = f"Continuous perception stopped ({type(exc).__name__}). Reopen the session."
+                if isinstance(exc, DisplayUnavailable):
+                    self.failure_code, self.failure = exc.code, exc.message
+                else:
+                    self.failure = f"Continuous perception stopped ({type(exc).__name__}). Reopen the session."
                 failed(self.failure)
 
     def revoke(self) -> None:

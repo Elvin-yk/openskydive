@@ -36,6 +36,20 @@ full redraw for five simulated paint states, two resolutions, two input
 formats and both brush styles. It exercises image delivery only. No model
 or remote desktop is involved.
 
+Run `python -m pytest tests/test_windows_capture.py` for the build gate,
+failure paths, exclusion readback and frame validation. These tests use
+synthetic inputs. To validate [native exclusion](decisions/2026-12-28-exclude-windows-from-desktop-capture.md)
+on an authorized, non-sensitive Windows desktop, record the build, scale
+and actual backend from the daemon log (`backend=wgc` or
+`backend=magnification`). A build number alone cannot
+establish that WGC supports the interface. Place an asymmetric color
+pattern behind the orb and a background dialog. Change the pattern,
+move the orb and hide and reopen the dialog. Compare each returned
+image with the current pattern, including the first frame after each
+transition. Check for retained windows, gray blocks, channel swaps,
+double blending and stale pixels. Verify remote visibility separately.
+Record a Magnification selection as such even on a recent Windows build.
+
 The local session events at `/api/sessions/{session_id}` provide timing
 without recording frames. Group by revision and `obs_seq` within one session.
 These fields apply to drawing tasks. A single-target hint can follow a
@@ -44,9 +58,11 @@ different path.
 - `observation.drawing_stats.capture_ms` includes frame preparation and
   any initial orb move. `projection_ms` is the part spent composing the
   held scene. `held_marks` counts the current scene before inference.
-- `mask_count` counts client rectangles and `center_masked` checks the
-  frame center. `shared_overlay` means the overlay was eligible for
-  capture. It cannot establish which marks the remote viewer saw.
+- `mask_count` counts painted masks and `center_masked` checks the
+  frame center. `shared_overlay` means the local capture may include the
+  overlay. On isolated Windows frames these are zero, false and false
+  even with remote sharing on. They do not establish what a remote
+  viewer sees or whether a pointer can reach the target.
 - The first `action` of a drawing response has `proposal_ms`, measured
   from requesting that turn until its first plan reaches the controller.
   This can include encoding, transport, generation and validation. Count

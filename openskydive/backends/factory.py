@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import platform
 import shutil
 import sys
@@ -36,12 +37,17 @@ def runtime_capabilities(mode: str = "real") -> dict:
     details: dict = {"available": False, "capture": None, "input": None, "overlay": "tkinter", "notes": []}
     if plat == "win32":
         details["available"] = True
-        details["capture"] = "mss (fast)" if importlib.util.find_spec("mss") else "Pillow ImageGrab (fallback)"
+        if "OPENSKYDIVE_SHELL_PID" in os.environ:
+            details["capture"] = "Windows Graphics Capture or Magnification with shell exclusion"
+            details["overlay"] = "desktop app window"
+            details["notes"].append("The first observation checks the available window filter.")
+        else:
+            details["capture"] = "mss (fast)" if importlib.util.find_spec("mss") else "Pillow ImageGrab (fallback)"
+            details["overlay"] = "Tk layered click-through overlay"
+            if not importlib.util.find_spec("mss"):
+                details["notes"].append("Optional: `pip install mss` for lower-latency screen capture on Windows.")
         details["input"] = "Win32 SendInput / SetCursorPos (native ctypes)"
-        details["overlay"] = "Tk layered click-through overlay"
         details["hotkeys"] = "global Esc×2 stop watcher"
-        if not importlib.util.find_spec("mss"):
-            details["notes"].append("Optional: `pip install mss` for lower-latency screen capture on Windows.")
     elif plat == "darwin":
         rights = details["permissions"] = mac_access()
         native = mac_native.ScreenGrabber().available
