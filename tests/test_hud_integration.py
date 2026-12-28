@@ -70,6 +70,19 @@ def test_compiled_overlay_paints_the_held_scene_and_expires_it_together(units, s
                     assert await page.evaluate("p => rig.pixel(...p)", point) == [*color, 255]
                 assert await page.evaluate("rig.pixel(1920, 720)[3]") == 0
 
+            # The pen passes through many sampled points. Each mark only
+            # contributes its requested opacity once in both renderers.
+            assert engine.apply(Action(type="ink", tool="pen", color="#1484c060", width=42,
+                                       points=[[420, 320], [720, 320], [1020, 320]])).ok
+            assert engine.apply(Action(type="ink", tool="pen", color="#1484c000", width=42,
+                                       points=[[420, 520], [720, 520], [1020, 520]])).ok
+            await publish()
+            alpha = await page.evaluate("rig.pixel(720, 320)[3]")
+            assert alpha == 96 and await page.evaluate("rig.pixel(720, 520)[3]") == 0
+            reference = engine.drawing_frame(Image.new("RGB", size, "white"))
+            assert reference.getpixel((720, 320)) == (167, 209, 231)
+            assert reference.getpixel((720, 520)) == (255, 255, 255)
+
             await page.set_viewport_size({"width": 960, "height": 540})
             await page.evaluate("rig.nextPaint()")
             assert await page.evaluate("rig.pixel(1560, 1080)") == [255, 0, 0, 255]
@@ -79,6 +92,52 @@ def test_compiled_overlay_paints_the_held_scene_and_expires_it_together(units, s
             assert await page.evaluate("rig.pixel(1560, 1080)[3]") == 255
             await page.wait_for_function("rig.pixel(1560, 1080)[3] === 0 && rig.pixel(1920, 1080)[3] === 0")
             engine.close()
+
+    asyncio.run(scenario())
+
+
+def test_compiled_overlay_reveals_a_burst_and_drops_unpainted_marks_on_clear():
+    from aiohttp import web
+
+    async def scenario():
+        async with isolated_renderer(web.Application(), "overlay", 640, 480) as (page, _):
+            await page.wait_for_function("typeof rig.overlay === 'function'")
+            await page.emulate_media(reduced_motion="no-preference")
+            # Cold GPU readback can take longer than the entire reveal budget.
+            await page.clock.set_fixed_time(1_700_000_000)
+            frames = await page.evaluate("""async () => {
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                const ctx = document.querySelector('canvas').getContext('2d');
+                const items = [80, 180, 280, 380].map((x, i) => ({
+                    id: String(i), kind: 'annotation', shape: 'circle', x, y: 90,
+                    radius: 24, fill: '#ff0000', expires_at_epoch: null,
+                }));
+                const burst = () => items.forEach((_, i) => rig.overlay({
+                    kind: 'overlay_snapshot', step: i + 1,
+                    snapshot: {screen: [640, 480], items: items.slice(0, i + 1)},
+                }));
+                // Drive refreshes synchronously to check every intermediate canvas.
+                const real = window.requestAnimationFrame;
+                const pending = [];
+                window.requestAnimationFrame = cb => pending.push(cb);
+                const frame = () => {
+                    pending.shift()(performance.now());
+                    return items.filter(p => ctx.getImageData(p.x, p.y, 1, 1).data[3]).map(p => p.id).join('');
+                };
+                try {
+                    burst();
+                    const order = [frame(), frame(), frame(), frame(), pending.length];
+                    rig.overlay({kind: 'clear'});
+                    burst();
+                    order.push(frame());
+                    rig.overlay({kind: 'clear'});
+                    order.push(frame(), pending.length);
+                    return order;
+                } finally {
+                    window.requestAnimationFrame = real;
+                }
+            }""")
+            assert frames == ["0", "01", "012", "0123", 0, "0", "", 0]
 
     asyncio.run(scenario())
 

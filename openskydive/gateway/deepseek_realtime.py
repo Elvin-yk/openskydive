@@ -25,7 +25,7 @@ import aiohttp
 from PIL import Image
 
 from ..control_hints import control_context
-from ..drawing import JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_instructions
+from ..drawing import JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_instructions, drawing_sequence
 from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
@@ -37,7 +37,7 @@ from ..protocol import (
     FramePacket,
     ProtocolError,
 )
-from ..protocol.client_v2 import build_profile, parse_response_v2
+from ..protocol.client_v2 import DEFAULT_MAX_ACTIONS, build_profile, parse_response_v2
 from ..providers.action_schema import INK_GUIDE, V3_GUIDE
 from ..providers.catalog import is_official_flash
 from ..providers.base import ActionEnvelopeError, DIRECT_FRAME_MAX_WIDTH, history_feedback
@@ -214,10 +214,12 @@ async def _iter_json_events(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple
         yield _parse_candidate(joined), joined
 
 
-def _extract_norm_plans(obj_text: str, frame_size: tuple[int, int]) -> list[tuple[str, str, dict[str, Any]]]:
+def _extract_norm_plans(
+    obj_text: str, frame_size: tuple[int, int], max_actions: int = DEFAULT_MAX_ACTIONS,
+) -> list[tuple[str, str, dict[str, Any]]]:
     """Validate the entire screenshot-pixel response before emitting v3 actions."""
     frame = {"width": frame_size[0], "height": frame_size[1]}
-    profile = build_profile(format="json", coord_space="pixel", frame=frame, confidence=True)
+    profile = build_profile(format="json", coord_space="pixel", frame=frame, confidence=True, max_actions=max_actions)
     result = parse_response_v2(obj_text, profile)
     return [
         (result.thought if i == 0 else "", result.message if i == 0 else "", action)
@@ -347,7 +349,10 @@ class _DeepSeekRealtimeSession(AdapterSession):
             for mem in req.memories[-10:]:
                 lines.append(f"- {mem}")
 
-        lines.append("Return the next screenshot-pixel JSON action object now.")
+        if req.metadata.get("drawing") is True:
+            lines.append("Return the ordered screenshot-pixel marks in one JSON object.")
+        else:
+            lines.append("Return the next screenshot-pixel JSON action object now.")
         return "\n".join(lines)
 
     def _build_vision_content(self, req: TurnRequest, user_text: str) -> list[dict[str, Any]]:
@@ -384,6 +389,7 @@ class _DeepSeekRealtimeSession(AdapterSession):
 
         system_prompt = DEEPSEEK_PIXEL_SYSTEM_PROMPT
         drawing = req.metadata.get("drawing") is True
+        limit = req.limit_drawing(MAX_DRAWING_ACTIONS) if drawing else DEFAULT_MAX_ACTIONS
         if drawing:
             system_prompt = (
                 JSON_DRAWING_GUIDE + ' Use integer screenshot pixels. '
@@ -439,9 +445,15 @@ class _DeepSeekRealtimeSession(AdapterSession):
                 if terminated:
                     break
                 try:
-                    plans = _extract_norm_plans(obj_text, (req.frame.width, req.frame.height))
+                    plans = _extract_norm_plans(obj_text, (req.frame.width, req.frame.height), limit)
+                except ProtocolError as exc:
+                    if drawing:
+                        return [AdapterEvent("error", ActionEnvelopeError.drawing_error(exc))]
+                    continue
                 except Exception:  # noqa: BLE001
                     continue
+                if drawing and len(plans) > 1 and not drawing_sequence([p[2] for p in plans], limit):
+                    return [AdapterEvent("error", ProtocolError(INVALID_ACTION, "Invalid overlay group").to_error_dict())]
                 for thought, message, norm_action in plans:
                     if terminated:
                         break
@@ -560,6 +572,8 @@ class _DeepSeekRealtimeSession(AdapterSession):
         if action_count == 0 and buffer.strip():
             for ev in _drain_objects([buffer]):
                 yield ev
+                if ev.kind == "error":
+                    return
 
         if usage_payload:
             yield AdapterEvent("usage", usage_payload)

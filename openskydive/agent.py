@@ -43,8 +43,8 @@ from .config import Settings
 from .control_hints import observation_metadata
 from .diagnostics import redact
 from .drawing import (
-    DRAWING_FEEDBACK, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, drawing_action_limit,
-    drawing_sequence, ellipse_rotation, mark_anchor, stroke_key,
+    DRAWING_FEEDBACK, DRAWING_REPAIRS, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, drawing_action_limit,
+    drawing_sequence, ellipse_rotation, mark_anchor, polyline_key, similar_outlines, stroke_key,
 )
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
@@ -136,6 +136,7 @@ class SessionInfo:
     drawing_marks: int = 0
     last_stroke: tuple[tuple[int, int], ...] = field(default=(), repr=False)
     drawing_feedback: str = ""
+    drawing_review_marks: int | None = None
     guide_markers: list[GuideMarker] = field(default_factory=list, repr=False)
     input_tokens: int = 0
     output_tokens: int = 0
@@ -565,6 +566,7 @@ class AgentEngine:
         session.guide_markers.clear()
         session.last_stroke = ()
         session.drawing_feedback = ""
+        session.drawing_review_marks = None
         self.last_tier = None
 
     async def _publish_revision(self, session: SessionInfo) -> None:
@@ -1421,8 +1423,7 @@ class AgentEngine:
         seen_revision = -1
         stale_retries = 0
         transient_retries = 0
-        format_retry: tuple[int, int] | None = None
-        truncated_retry = False
+        format_retry: tuple[int, int, str] | None = None
         while not self._cancel.is_set():
             if not self._speech_waiting.is_set():
                 try:
@@ -1461,10 +1462,16 @@ class AgentEngine:
                 if outcome == "replan":
                     continue
                 return outcome
-            if format_retry == (session.step, revision):
+            if format_retry and format_retry[:2] != (session.step, revision):
+                format_retry = None
+                self._last_format_error = ""
+            if format_retry:
                 turn.context.metadata["retry_envelope"] = True
-                if truncated_retry:
+                rejection = format_retry[2]
+                if rejection == "truncated":
                     turn.context.metadata["retry_truncated"] = True
+                elif turn.context.drawing and rejection in DRAWING_REPAIRS:
+                    turn.context.metadata["drawing_rejection"] = rejection
             self._turn = turn
             outcome = "error"
             retry_transient: ProviderError | None = None
@@ -1507,9 +1514,11 @@ class AgentEngine:
             if outcome in {"invalid_envelope", "premature_done", "read_only"}:
                 if self._cancel.is_set() or session.revision != revision:
                     continue
-                drawing_retry = (
-                    (session.scope.drawing or session.spoken) and outcome == "invalid_envelope"
-                    and turn.context.metadata.get("rejection") == "truncated"
+                reason = turn.context.metadata.get("rejection")
+                rejection = reason if isinstance(reason, str) else ""
+                drawing_retry = outcome == "invalid_envelope" and (
+                    (session.scope.drawing or session.spoken) and rejection == "truncated"
+                    or turn.context.drawing and rejection in DRAWING_REPAIRS
                 )
                 if (format_retry is not None or turn.sent_input or session.step != step_before
                         or session.step + 1 >= self.settings.max_steps
@@ -1529,8 +1538,9 @@ class AgentEngine:
                     self._last_format_error = ""
                     return "error"
                 session.step += 1
-                format_retry = (session.step, revision)
-                truncated_retry = turn.context.metadata.get("rejection") == "truncated"
+                format_retry = (session.step, revision, rejection)
+                if link is not None and drawing_retry:
+                    session.corrections[:0] = turn.context.corrections
                 self._prev_frame = None
                 await self._emit("reobserve", {
                     "reason": outcome, "step": session.step,
@@ -1549,7 +1559,6 @@ class AgentEngine:
             stale_retries = 0
             transient_retries = 0
             format_retry = None
-            truncated_retry = False
             self._last_format_error = ""
             if session.step > step_before:
                 self._hud_dodged_turn = None
@@ -1727,6 +1736,13 @@ class AgentEngine:
                 drawing_feedback=session.drawing_feedback,
                 drawing_action_limit=min(MAX_DRAWING_ACTIONS, self.settings.max_steps - session.step),
             )
+            if not session.spoken:
+                meta["drawing_targets"] = session.scope.multi_location
+            if self.settings.active_loop_guard and not session.scope.multi_location and not session.drawing_feedback:
+                if session.drawing_review_marks == session.drawing_marks:
+                    meta["drawing_feedback"] = "covered_detail"
+                elif session.drawing_marks >= 2 and similar_outlines(session.history):
+                    meta["drawing_feedback"] = "similar_outlines"
         elif session.pending_inspect_crop is not None:
             crop_box = session.pending_inspect_crop
             session.pending_inspect_crop = None
@@ -1870,8 +1886,10 @@ class AgentEngine:
             outcome = exc.outcome
         except ActionError as exc:
             if (self._turn is None or not self._turn.sent_input) and session.step == ctx.step - 1:
-                self._last_format_error = str(exc)
-                await self._emit("model_format", {"reason": "action_error", "step": ctx.step})
+                if ctx.drawing:
+                    ctx.metadata["rejection"] = "invalid_step"
+                self._last_format_error = DRAWING_REPAIRS["invalid_step"] if ctx.drawing else str(exc)
+                await self._emit("model_format", {"reason": ctx.metadata.get("rejection", "action_error"), "step": ctx.step})
                 outcome = "invalid_envelope"
             else:
                 await self._emit("error", {"message": f"Could not parse the model action: {exc}", "hint": "Retry or use a stronger vision model."})
@@ -3170,13 +3188,13 @@ class AgentEngine:
                     reason = "obscured_mark"
                 elif self.settings.active_loop_guard and action.type == "annotate" and not preview_only:
                     surface = (turn.window_id, turn.context.screen_size) if turn else (self.runtime.size,)
-                    surface += (action.radius, ellipse_rotation(action), action.start_degrees, action.end_degrees,
-                                tuple(map(tuple, action.points or [])))
+                    path = polyline_key(action) if action.shape == "polyline" else tuple(map(tuple, action.points or []))
+                    surface += (action.radius, ellipse_rotation(action), action.start_degrees, action.end_degrees, path)
                     drawing_marker = GuideMarker.from_action(action, surface)
                     previous = next((m for m in reversed(session.guide_markers) if m.matches(drawing_marker)), None)
                     if previous and not (session.drawing_overlay and
                                          session.drawing_overlay.drawing_occluded(previous.item_id)):
-                        reason = "repeated_shape"
+                        reason = "repeated_path" if action.shape == "polyline" else "repeated_shape"
                 if not reason and bracketed_style(action):
                     reason = "bracketed_style"
                 elif not reason and self.settings.active_loop_guard and stroke and stroke == session.last_stroke:
@@ -3324,6 +3342,19 @@ class AgentEngine:
                     return await refuse("missing_drawing", "The drawing changed before completion.")
                 await self._emit("drawing_checked", {"step": step_no, "marks": expected, "drawing_stats": stats})
                 if self._interrupted(session):
+                    return "replan"
+                # The model has not yet seen the marks in a terminal group.
+                # One optional review allows a hidden detail to be restored
+                # without reordering any user-requested layers on the client.
+                if (self.settings.active_loop_guard and not session.scope.multi_location
+                        and session.drawing_review_marks is None and self.settings.max_steps - session.step >= 2
+                        and session.drawing_overlay and session.drawing_overlay.covered_drawing_detail(expected)):
+                    session.drawing_review_marks = session.drawing_marks
+                    await self._report_gateway_result(
+                        gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
+                        ok=False, detail=DRAWING_FEEDBACK["covered_detail"],
+                    )
+                    await self._emit("reobserve", {"step": step_no, "reason": "covered_detail"})
                     return "replan"
             if self._should_verify_done(session, ctx):
                 session.system2_checks += 1

@@ -52,6 +52,7 @@ from PIL import Image
 from ..actions import ActionError
 from ..drawing import (
     DRAWING_GUIDE, JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_action_limit, drawing_budget, drawing_instructions,
+    drawing_sequence,
 )
 from ..compact_v2 import compact_system_prompt
 from ..control_hints import control_context
@@ -1410,7 +1411,8 @@ class _LocalOmniSession(AdapterSession):
         if drawing:
             instructions = drawing_instructions(instructions, compact=self.runtime.compact)
         elif spoken_start:
-            instructions += ("\nFor free drawing start with one exact shape or short pen stroke. "
+            instructions += ("\nFor free drawing plan the whole silhouette. Start with one background outline "
+                             "or a short smooth pen stroke, leaving foreground details for later. "
                              "Later images show the desktop with your overlay marks. To point at a desktop target, "
                              "use a circle with a label and no radius. Only open a drawing app if requested.")
             if req.metadata.get("retry_truncated"):
@@ -1544,7 +1546,11 @@ class _LocalOmniSession(AdapterSession):
         if not streamed_lines:
             try:
                 parsed = parse_response_v2(raw_text, profile, frame=frame_size)
-            except ProtocolError:
+            except ProtocolError as exc:
+                yield AdapterEvent("error", ActionEnvelopeError.drawing_error(exc)) if drawing else _invalid_reply()
+                return
+            if drawing and len(parsed.actions) > 1 and not drawing_sequence(parsed.actions, profile["max_actions"]):
+                # A terminal action must never hide trailing input.
                 yield _invalid_reply()
                 return
 

@@ -510,7 +510,7 @@ def _draw_polyline(
     *,
     closed: bool = False,
 ) -> None:
-    if not pts:
+    if not pts or color[3] == 0:
         return
     seq = [(float(pt[0]), float(pt[1])) for pt in pts]
     wf = max(1.0, float(width))
@@ -529,6 +529,36 @@ def _draw_polyline(
     if r >= 0.5:
         for x, y in line_pts:
             draw.ellipse((x - r, y - r, x + r, y + r), fill=color)
+
+
+def _draw_pen_core(
+    draw: ImageDraw.ImageDraw, points: Sequence[Sequence[float]], color: tuple[int, int, int, int], width: float,
+) -> None:
+    """Lift a solid brush over the last two widths, retaining the exact endpoint."""
+    if len(points) < 3 or points[0] == points[-1] or width < 4:
+        _draw_polyline(draw, points, color, width)
+        return
+    length = _polyline_length(points)
+    if length < width * 4:
+        _draw_polyline(draw, points, color, width)
+        return
+    # Each inner stroke stops a little earlier. Round caps soften the join.
+    lift = min(2 * width, length / 4)
+    _draw_polyline(draw, points, color, width * 0.4)
+    i, trimmed = len(points) - 1, 0.0
+    for band in range(1, 5):
+        cut = lift * band / 4
+        while i > 0:
+            x, y = points[i]
+            u, v = points[i - 1]
+            segment = math.hypot(u - x, v - y)
+            if trimmed + segment >= cut and segment > 0:
+                t = (cut - trimmed) / segment
+                tip = (x + t * (u - x), y + t * (v - y))
+                _draw_polyline(draw, [*points[:i], tip], color, width * (0.4 + 0.15 * band))
+                break
+            trimmed += segment
+            i -= 1
 
 
 def _draw_dashed_polyline(
@@ -715,6 +745,23 @@ def _ellipse_axes(item: dict[str, Any]) -> tuple[float, float, float, float, flo
     return x0 + rx, y0 + ry, rx * c, rx * s, -ry * s, ry * c
 
 
+def _detail_probes(item: dict[str, Any]) -> list[tuple[float, float]]:
+    """Sample the center and eight interior positions in the rotated oval."""
+    if item["shape"] == "circle":
+        cx, cy, ux, vy = item["x"], item["y"], item["radius"], item["radius"]
+        uy = vx = 0
+    else:
+        cx, cy, ux, uy, vx, vy = _ellipse_axes(item)
+    if min(math.hypot(ux, uy), math.hypot(vx, vy)) < 3:
+        return []
+    probes = [(cx, cy)]
+    for i in range(8):
+        angle = (i + 0.5) * math.tau / 8
+        a, b = math.cos(angle) * 0.7, math.sin(angle) * 0.7
+        probes.append((cx + a * ux + b * vx, cy + a * uy + b * vy))
+    return probes
+
+
 def _ellipse_points(item: dict[str, Any]) -> list[tuple[float, float]]:
     """Sample for the raster overlay and hit tests only. The action retains its box."""
     cx, cy, ux, uy, vx, vy = _ellipse_axes(item)
@@ -831,7 +878,7 @@ def _offset_polyline(
     return out
 
 
-def _polyline_length(seq: Sequence[tuple[float, float]], closed: bool = False) -> float:
+def _polyline_length(seq: Sequence[Sequence[float]], closed: bool = False) -> float:
     if len(seq) < 2:
         return 0.0
     total = 0.0
@@ -1365,6 +1412,35 @@ class OverlayEngine:
                     return True
             return False
 
+    def covered_drawing_detail(self, count: int) -> bool:
+        """Check the just-delivered group only. Preserve intentional paint order."""
+        with self._lock:
+            if count < 2 or not self._drawing_items:
+                return False
+            group = self._canvases[self._active_canvas].items[-count:]
+            fills = [
+                item for item in group
+                if id(item) in self._drawing_items and item.get("kind") == "annotation"
+                and item.get("shape") in {"circle", "ellipse", "rect"}
+                and item.get("fill") and _rgba(item["fill"])[3] == 255
+            ]
+            for index, item in enumerate(fills[:-1]):
+                if item["shape"] == "rect" or item.get("text"):
+                    continue
+                probes = _detail_probes(item)
+                if not probes:
+                    continue
+                # Only the topmost solid fill at each point matters. Matching
+                # paint or any exposed sample makes the evidence inconclusive.
+                later = fills[index + 1:]
+                for point in probes:
+                    top = next((cover for cover in reversed(later) if self._item_erased_by(cover, [point], 0)), None)
+                    if top is None or top["fill"] == item["fill"]:
+                        break
+                else:
+                    return True
+            return False
+
     def finish_drawing(self, ttl_ms: int, *, now: float | None = None) -> None:
         """Start the normal display timeout together for the remaining marks."""
         with self._lock:
@@ -1378,6 +1454,43 @@ class OverlayEngine:
                 for item in canvas.items:
                     if id(item) in held:
                         item["expires_at"] = expires
+
+    def _project_marks(self, result: Image.Image, items: list[dict[str, Any]]) -> None:
+        """Composite each translucent path once, independent of its sampling density."""
+        draw = ImageDraw.Draw(result, "RGBA")
+        for item in items:
+            color = item.get("stroke") or item.get("color")
+            path = item["kind"] == "ink" or item.get("shape") in {"polyline", "line", "arrow", "ellipse"}
+            if not path or not color or _rgba(color)[3] == 255:
+                self._draw_item(item, draw)
+                continue
+            # Drawing round joins directly on RGB blends every overlapping dot.
+            # Rasterize the stroke on a bounded transparent patch first. Keep
+            # the fill underneath it independent of the outline's alpha.
+            if item.get("fill") and item.get("shape") in {"ellipse", "polyline"}:
+                self._draw_item({**item, "stroke": None, "color": None, "text": None}, draw)
+            # A caption can extend outside the geometric bounds.
+            bounds = (0, 0, result.width, result.height) if item.get("text") else self._item_bbox(item)
+            if not bounds or (_rgba(color)[3] == 0 and not item.get("text")):
+                continue
+            pad = math.ceil((item.get("width") or DEFAULT_STROKE_WIDTH) / 2) + 2
+            if item.get("shape") == "arrow":
+                pad += 60
+            x = max(0, math.floor(bounds[0]) - pad)
+            y = max(0, math.floor(bounds[1]) - pad)
+            right = min(result.width, math.ceil(bounds[2]) + pad)
+            bottom = min(result.height, math.ceil(bounds[3]) + pad)
+            if right <= x or bottom <= y:
+                continue
+            stroke = {**item, "fill": None}
+            for key, offset in (("x", x), ("y", y), ("to_x", x), ("to_y", y)):
+                if item.get(key) is not None:
+                    stroke[key] -= offset
+            if item.get("points"):
+                stroke["points"] = [[u - x, v - y] for u, v in item["points"]]
+            layer = Image.new("RGBA", (right - x, bottom - y))
+            self._draw_item(stroke, ImageDraw.Draw(layer))
+            result.paste(layer, (x, y), layer)
 
     def drawing_frame(
         self, background: Image.Image, *, reference: Image.Image | None = None,
@@ -1407,9 +1520,7 @@ class OverlayEngine:
                 pen.line((x, h, x + h, 0), fill=(79, 79, 79), width=max(2, spacing // 5))
             result.paste(hatch, (left, top))
         if not items or reference is None or not background.info.get("_client_overlay_visible"):
-            draw = ImageDraw.Draw(result, "RGBA")
-            for item in items:
-                self._draw_item(item, draw)
+            self._project_marks(result, items)
             return result
 
         # A shared capture can contain any prefix of the last paint. Reuse
@@ -1446,9 +1557,7 @@ class OverlayEngine:
         result.paste(reference.crop(box), box, mask)
         if patch:
             result.paste(patch.pixels, patch.box, patch.mask)
-        draw = ImageDraw.Draw(result, "RGBA")
-        for item in pending:
-            self._draw_item(item, draw)
+        self._project_marks(result, pending)
         if not masked:
             pixels = Image.new("RGB", mask.size)
             pixels.paste(result.crop(box), (0, 0), mask)
@@ -3035,6 +3144,9 @@ class OverlayEngine:
         width = item.get("width")
         glass = self.render_style == "glass_brush"
         seed = _item_seed(item)
+        # A translucent stroke is a single wash. A solid backing or frost
+        # under it would obscure the desktop and change the requested alpha.
+        solid = _rgba(stroke or color or ACCENT)[3] == 255
 
         if shape == "circle":
             cx = float(item.get("x") or 0.0)
@@ -3045,21 +3157,22 @@ class OverlayEngine:
                 if r > 0:
                     fill_rgba = _rgba(fill)
                     d.ellipse(box, fill=fill_rgba)
-                    if glass:
+                    if glass and fill_rgba[3] == 255:
                         _draw_circle_sheen(d, cx, cy, r, fill_rgba, _int_width(width, DEFAULT_STROKE_WIDTH))
             outline = stroke or color
             if outline is None and fill is None:
                 outline = ACCENT
             if r <= 0:
                 dot_color = _rgba(fill or outline or ACCENT)
-                if glass:
+                if glass and dot_color[3] == 255:
                     _draw_glass_stroke(d, [(cx, cy)], dot_color, 2.0, seed=seed)
                 d.ellipse((cx - 1, cy - 1, cx + 1, cy + 1), fill=dot_color)
             elif outline is not None:
                 w = _int_width(width, DEFAULT_STROKE_WIDTH)
                 halo_box = (cx - r - 2, cy - r - 2, cx + r + 2, cy + r + 2)
-                _draw_ellipse_outline(d, halo_box, _rgba(HALO), w + 4)
-                if glass:
+                if solid:
+                    _draw_ellipse_outline(d, halo_box, _rgba(HALO), w + 4)
+                if glass and solid:
                     _draw_glass_stroke(d, _circle_points(cx, cy, r), _rgba(outline), w, closed=True, seed=seed)
                 _draw_ellipse_outline(d, box, _rgba(outline), w)
         elif shape in ("rect", "highlight"):
@@ -3088,8 +3201,9 @@ class OverlayEngine:
                 if outline is not None:
                     w = _int_width(width, DEFAULT_STROKE_WIDTH)
                     halo = (box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2)
-                    _draw_rounded(d, halo, 12.0, outline=_rgba(HALO), width=w + 4)
-                    if glass:
+                    if solid:
+                        _draw_rounded(d, halo, 12.0, outline=_rgba(HALO), width=w + 4)
+                    if glass and solid:
                         _draw_glass_box(d, box, 10.0, _rgba(outline), w, seed=seed)
                     _draw_rounded(d, box, 10.0, outline=_rgba(outline), width=w)
         elif shape in ("line", "arrow"):
@@ -3101,8 +3215,9 @@ class OverlayEngine:
             halo = _rgba(HALO)
             w = _int_width(width, DEFAULT_STROKE_WIDTH)
             seg = [(x1, y1), (x2, y2)]
-            _draw_polyline(d, seg, halo, w + 4)
-            if glass:
+            if solid:
+                _draw_polyline(d, seg, halo, w + 4)
+            if glass and solid:
                 _draw_glass_stroke(d, seg, col, w, seed=seed)
             _draw_polyline(d, seg, col, w)
             if shape == "arrow":
@@ -3115,8 +3230,9 @@ class OverlayEngine:
                         hx = x2 + head * math.cos(ang + delta)
                         hy = y2 + head * math.sin(ang + delta)
                         barb = [(x2, y2), (hx, hy)]
-                        _draw_polyline(d, barb, halo, w + 4)
-                        if glass:
+                        if solid:
+                            _draw_polyline(d, barb, halo, w + 4)
+                        if glass and solid:
                             _draw_glass_stroke(d, barb, col, w, seed=seed ^ ((idx + 1) * 0x85EBCA6B))
                         _draw_polyline(d, barb, col, w)
         elif shape == "arc":
@@ -3129,15 +3245,16 @@ class OverlayEngine:
             w = _int_width(width, DEFAULT_STROKE_WIDTH)
             if r > 0:
                 box = (cx - r, cy - r, cx + r, cy + r)
-                _draw_arc(d, (cx - r - 2, cy - r - 2, cx + r + 2, cy + r + 2), start, end, _rgba(HALO), w + 4)
-                if glass:
+                if solid:
+                    _draw_arc(d, (cx - r - 2, cy - r - 2, cx + r + 2, cy + r + 2), start, end, _rgba(HALO), w + 4)
+                if glass and solid:
                     _draw_glass_stroke(
                         d, _circle_points(cx, cy, r, start, end), col, w,
                         closed=(end - start) >= 360.0, seed=seed,
                     )
                 _draw_arc(d, box, start, end, col, w)
             else:
-                if glass:
+                if glass and solid:
                     _draw_glass_stroke(d, [(cx, cy)], col, 2.0, seed=seed)
                 d.ellipse((cx - 1, cy - 1, cx + 1, cy + 1), fill=col)
         elif shape in ("ellipse", "polyline"):
@@ -3152,8 +3269,9 @@ class OverlayEngine:
                 if outline is not None:
                     col = _rgba(outline)
                     w = _int_width(width, DEFAULT_STROKE_WIDTH)
-                    _draw_polyline(d, pts, _rgba(HALO), w + 4, closed=closed)
-                    if glass:
+                    if solid:
+                        _draw_polyline(d, pts, _rgba(HALO), w + 4, closed=closed)
+                    if glass and solid:
                         _draw_glass_stroke(d, pts, col, w, seed=seed, closed=closed)
                     _draw_polyline(d, pts, col, w, closed=closed)
         elif shape == "text":
@@ -3230,9 +3348,11 @@ class OverlayEngine:
             return
         col = _rgba(item.get("color") or ACCENT)
         w = float(item.get("width") or DEFAULT_PEN_WIDTH)
-        if self.render_style == "glass_brush":
+        if self.render_style == "glass_brush" and col[3] == 255:
             _draw_glass_stroke(d, pts, col, max(1.0, w), seed=_item_seed(item))
-        _draw_polyline(d, pts, col, max(1.0, w))
+            _draw_pen_core(d, pts, col, max(1.0, w))
+        else:
+            _draw_polyline(d, pts, col, max(1.0, w))
 
     def _render_selection(self, d: ImageDraw.ImageDraw, item: dict[str, Any]) -> None:
         pts = item.get("points") or []

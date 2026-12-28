@@ -7,14 +7,13 @@ import {
   legacyVisualFromOverlayAction,
   normalizeEpochMs,
   normalizeSnapshot,
+  OverlayPaintSequence,
   renderSnapshot,
   type LegacyVisual,
-  type OverlaySnapshot,
 } from "../shared/overlayScene";
 
 export function OverlayApp() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const snapshotRef = useRef<OverlaySnapshot | null>(null);
   const legacyRef = useRef<LegacyVisual[]>([]);
   const fallbackRef = useRef<LegacyVisual[]>([]);
   const snapshotSeenRef = useRef(false);
@@ -24,6 +23,8 @@ export function OverlayApp() {
   useEffect(() => {
     let raf = 0;
     let expiryTimer: number | null = null;
+    const paint = new OverlayPaintSequence();
+    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
     const clearExpiry = () => {
       if (expiryTimer !== null) {
@@ -43,13 +44,9 @@ export function OverlayApp() {
       const now = Date.now();
       legacyRef.current = legacyRef.current.filter((v) => v.expiresAtMs > now);
       fallbackRef.current = fallbackRef.current.filter((v) => v.expiresAtMs > now);
-      let activeSnapshotItemsList: ReturnType<typeof activeSnapshotItems> = [];
-      if (snapshotRef.current) {
-        activeSnapshotItemsList = activeSnapshotItems(snapshotRef.current, now);
-        if (activeSnapshotItemsList.length === 0) {
-          snapshotRef.current = null;
-        }
-      }
+      const active = activeSnapshotItems(paint.snapshot, now);
+      if (paint.snapshot && !active.length) paint.update(null, undefined, now);
+      const snapshot = paint.frame(now, reducedMotion.matches || active.length !== paint.snapshot?.items.length);
       if (canvas) {
         const dpr = window.devicePixelRatio || 1;
         const w = window.innerWidth;
@@ -61,18 +58,17 @@ export function OverlayApp() {
         const ctx = canvas.getContext("2d");
         if (ctx) {
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          const snapshot = snapshotRef.current;
           const legacy = [...legacyRef.current, ...fallbackRef.current];
           const style = snapshot?.render_style === "classic" ? "classic" : undefined;
           renderSnapshot(ctx, snapshot, w, h, now, { clear: true, legacy, style });
         }
       }
-      // Keep 60fps rAF running only for time-animated legacy/fallback visuals.
-      if (legacyRef.current.length > 0 || fallbackRef.current.length > 0) {
+      // A prefix needs another frame. A complete static scene only needs its expiry timer.
+      if (snapshot !== paint.snapshot || legacyRef.current.length > 0 || fallbackRef.current.length > 0) {
         raf = requestAnimationFrame(render);
-      } else if (activeSnapshotItemsList.length > 0) {
+      } else if (active.length > 0) {
         let nextExpiry = Infinity;
-        for (const item of activeSnapshotItemsList) {
+        for (const item of active) {
           const exp = normalizeEpochMs(item.expires_at_epoch);
           if (exp !== null && exp > now && exp < nextExpiry) nextExpiry = exp;
         }
@@ -96,7 +92,7 @@ export function OverlayApp() {
         return;
       }
       if (msg.kind === "clear") {
-        snapshotRef.current = null;
+        paint.update(null, undefined, now);
         legacyRef.current = [];
         fallbackRef.current = [];
         scheduleRender();
@@ -108,7 +104,7 @@ export function OverlayApp() {
         snapshotSeenRef.current = true;
         screenRef.current = normalized.screen;
         fallbackRef.current = [];
-        snapshotRef.current = activeSnapshotItems(normalized, now).length > 0 ? normalized : null;
+        paint.update(normalized, msg.step, now);
         scheduleRender();
         return;
       }

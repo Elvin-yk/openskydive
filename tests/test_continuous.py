@@ -23,6 +23,7 @@ from openskydive.backends.virtual import VirtualRuntime
 from openskydive.backends.windows_uia import WindowsControls
 from openskydive.client.gateway_client import GatewayClient, GatewayConnectionError
 from openskydive.config import Settings
+from openskydive.drawing import SKETCH_GUIDE, TARGET_GUIDE
 from openskydive.gateway import AdapterRegistry, create_gateway_app
 from openskydive.gateway.continuous import ContinuousInput
 from openskydive.gateway.local_omni import LocalOmniAdapter, TurnCancelledError, _LocalOmniRuntime
@@ -707,6 +708,9 @@ def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native)
             assert probe.budgets == [384, 768, 384, 384]
             assert "already drawn" in probe.observations[-1]
             assert "1 drawing action" in probe.observations[-1]
+            assert SKETCH_GUIDE in probe.observations[-1]
+            assert (TARGET_GUIDE in probe.observations[-1]) == native
+            assert "(cx-rx,cy-ry)" in probe.instructions[-1]
             assert "bare name=value" in probe.instructions[-1]
             runtime.execute.assert_awaited_once()
             stroke = runtime.execute.await_args.args[0]
@@ -787,6 +791,80 @@ def test_continuous_compact_uses_the_negotiated_eight_mark_limit():
     asyncio.run(run())
 
 
+def test_continuous_can_restore_only_a_hidden_detail_after_grouped_done():
+    class LayerProbe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            center = "circle 500 500 42 fill=#522211"
+            if len(self.goals) == 1:
+                return (f"{center}\nellipse 380 380 500 620 fill=#ffd54f\n"
+                        "ellipse 500 380 620 620 fill=#ffd54f\ndone Done"), 10, 7, 0
+            return f"{center}\ndone Done", 10, 5, 0
+
+    async def run():
+        probe = LayerProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "off", takeover_guard=False, max_steps=6, ui_settle=False,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
+            runtime.execute = AsyncMock(wraps=runtime.execute)
+            result = await asyncio.wait_for(engine.run_task("Draw a badge"), 6)
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert len(probe.goals) == 2 and "restore only" in probe.observations[1]
+            sent = [call.args[0] for call in runtime.execute.await_args_list]
+            assert [a.shape for a in sent] == ["circle", "ellipse", "ellipse", "circle"]
+            assert sent[0].to_dict() == sent[-1].to_dict()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["bounds", "decimal_radius", "limit", "syntax", "twice"])
+def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case):
+    class RepairProbe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            if len(self.goals) == 1:
+                return "line 100 300 100 600", 10, 4, 0
+            if len(self.goals) == 2 or case == "twice":
+                bad = {
+                    "bounds": "pen 0,0 1001,500",
+                    "decimal_radius": "circle 250 300 20.0",
+                    "limit": "circle 230 200 20\n" * 4,
+                    "syntax": "oops_untrusted 1",
+                    "twice": "oops_untrusted 1",
+                }[case]
+                return "circle 200 200 20\n" + bad, 10, 6, 0
+            return "circle 300 300 20\ncircle 400 400 20\ndone Finished", 10, 6, 0
+
+    async def run():
+        probe = RepairProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "off", takeover_guard=False, max_steps=5, ui_settle=False,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
+            runtime.execute = AsyncMock(wraps=runtime.execute)
+            result = await asyncio.wait_for(engine.run_task("Draw a shape with two rings"), 6)
+            assert len(probe.goals) == 3, [e["data"] for e in result["events"] if e["type"] == "error"]
+            text = probe.observations[-1]
+            assert "Completed 1 drawing action" in text and "at most 3 commands" in text
+            assert "oops_untrusted" not in text and "rejected before execution" in text
+            if case == "limit":
+                assert "exceeded the command limit" in text
+            if case in {"bounds", "decimal_radius"}:
+                assert "out of bounds" in text and "integers without decimal points" in text
+            xs = [call.args[0].x for call in runtime.execute.await_args_list]
+            assert (result["status"] == "done") == (case != "twice")
+            assert xs == ([128] if case == "twice" else [128, 384, 512])
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("case", ["marks", "mixed", "finish", "early_done"])
 def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(case):
     class GroupProbe(ProbeRuntime):
@@ -805,7 +883,7 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(c
             history = "\n".join(kwargs["history_lines"])
             # Report the delivered points. On an 800-pixel screen, y=400
             # maps to pixel 320 and back to 401 in inclusive norm1000.
-            assert "ellipse box=200,200..400,401 center=300,300" in history
+            assert "ellipse box=200,200..400,401 center=300,300.5 radii=100,100.5" in history
             assert "pen 100,501..900,501" in history
             assert "1151,400" not in history
             return "done Finished", 10, 4, 0

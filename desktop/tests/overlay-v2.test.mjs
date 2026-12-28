@@ -19,6 +19,7 @@ import {
   legacyVisualFromOverlayAction,
   normalizeEpochMs,
   normalizeSnapshot,
+  OverlayPaintSequence,
   parseColor,
   parseColorOrNull,
   renderSnapshot,
@@ -272,6 +273,75 @@ test("DaemonClient forwards overlay snapshots/actions and skips snapshot-managed
 // ---------------------------------------------------------------------------
 // Normalization / expiry
 // ---------------------------------------------------------------------------
+
+function heldSnapshot(count) {
+  return normalizeSnapshot({
+    screen: [800, 600], active_canvas: "default",
+    items: Array.from({ length: count }, (_, i) => ({
+      id: String(i), expires_at_epoch: null,
+      ...(i % 2 ? { kind: "ink", tool: "pen" } : { kind: "annotation", shape: "ellipse" }),
+    })),
+  });
+}
+
+test("coalesced marks appear in order and use the final expiry without delaying isolated marks", () => {
+  const paint = new OverlayPaintSequence();
+  const now = 1_700_000_000_000;
+  paint.update(heldSnapshot(1), 1, now);
+  assert.equal(paint.frame(now), paint.snapshot);
+  for (let i = 2; i <= 5; i++) paint.update(heldSnapshot(i), i, now + 50);
+  const final = heldSnapshot(5);
+  for (const item of final.items) item.expires_at_epoch = now + 4000;
+  paint.update(final, 6, now + 51);
+  for (let i = 2; i <= 5; i++) {
+    const frame = paint.frame(now + 20 * i + 15);
+    assert.deepEqual(frame.items, final.items.slice(0, i));
+    assert.equal(paint.snapshot, final);
+    assert.equal(frame === final, i === 5);
+  }
+  assert.equal(paint.frame(now + 200), final);
+});
+
+test("a blocked renderer catches up within the bound and never replays cleared or superseded marks", () => {
+  const paint = new OverlayPaintSequence();
+  const burst = () => {
+    paint.update(null, undefined, 0);
+    for (let n = 1; n <= 8; n++) paint.update(heldSnapshot(n), n, n);
+    assert.equal(paint.frame(12).items.length, 1);
+  };
+  burst();
+  assert.equal(paint.frame(121), paint.snapshot);
+  burst();
+  assert.equal(paint.frame(13, true), paint.snapshot); // reduced motion or an expired item
+  burst();
+  paint.update(null, undefined, 13);
+  assert.equal(paint.frame(14), null);
+  assert.equal(paint.frame(15), null);
+  for (const [step, scene] of [
+    [9, heldSnapshot(4)], [9, heldSnapshot(8)], [11, heldSnapshot(9)], [undefined, heldSnapshot(9)],
+    [9, { ...heldSnapshot(9), active_canvas: "new" }], [9, { ...heldSnapshot(9), screen: [900, 600] }],
+    [9, { ...heldSnapshot(9), items: heldSnapshot(9).items.reverse() }],
+  ]) {
+    burst();
+    paint.update(scene, step, 13);
+    assert.equal(paint.frame(14), scene);
+  }
+});
+
+test("initial snapshots, timed annotations, text and classic style paint immediately", () => {
+  const paint = new OverlayPaintSequence();
+  paint.update(heldSnapshot(6), 6, 0);
+  assert.equal(paint.frame(1), paint.snapshot);
+  for (const change of [s => { s.render_style = "classic"; }, s => { s.items.at(-1).text = "label"; },
+    s => { s.items.at(-1).expires_at_epoch = 1_700_000_004_000; }]) {
+    for (let n = 1; n <= 3; n++) {
+      const scene = heldSnapshot(n);
+      change(scene);
+      paint.update(scene, n, n);
+    }
+    assert.equal(paint.frame(4), paint.snapshot);
+  }
+});
 
 test("snapshot normalization, expiry filtering and persistent items", () => {
   const now = 1_700_000_000_000;
@@ -914,6 +984,37 @@ test("Electron overlay handles snapshot-managed annotations and standalone overl
 // ---------------------------------------------------------------------------
 // Frosted-glass / rough-brush default style and pointer-move playback
 // ---------------------------------------------------------------------------
+
+test("explicit washes have a single alpha layer with no frosted backing", () => {
+  const items = [
+    { kind: "ink", tool: "pen", points: [[10, 20], [60, 30], [100, 80]] },
+    { kind: "annotation", shape: "ellipse", x: 40, y: 30, to_x: 180, to_y: 90, rotation_degrees: 37 },
+    { kind: "annotation", shape: "line", x: 40, y: 30, to_x: 180, to_y: 90 },
+    { kind: "annotation", shape: "circle", x: 70, y: 30, radius: 15 },
+    { kind: "annotation", shape: "polyline", points: [[10, 20], [60, 30], [100, 80]] },
+  ];
+  for (const item of items) {
+    const ctx = renderItems([{ ...item, width: 12, color: "#1484c060" }]);
+    const strokes = opsOf(ctx, "stroke");
+    assert.equal(strokes.length, 1);
+    assert.equal(strokes[0].strokeStyle, "rgba(20, 132, 192, 0.376)");
+    assert.equal(opsOf(ctx, "fill").length, 0);
+  }
+});
+
+test("a solid freehand brush lifts at the endpoint without tapering loops", () => {
+  const pen = { kind: "ink", tool: "pen", color: "#c23131", width: 10 };
+  for (const closed of [false, true]) {
+    const points = [[10, 20], [100, 20], [180, 20]];
+    if (closed) points.push(points[0]);
+    const cores = opsOf(renderItems([{ ...pen, points }]), "stroke")
+      .filter(op => op.strokeStyle === "rgba(194, 49, 49, 1)");
+    assert.equal(cores.at(-1).lineWidth, 10);
+    assert.equal(cores[0].lineWidth, closed ? 10 : 4);
+    assert.ok(cores[0].path.some(p => p.type === "lineTo" && p.x === 180));
+    assert.equal(cores.at(-1).path.some(p => p.type === "lineTo" && p.x === 180), closed);
+  }
+});
 
 test("glass_brush is default, deterministic and adds frosted layers around core strokes", () => {
   assert.equal(DEFAULT_OVERLAY_STYLE, "glass_brush");

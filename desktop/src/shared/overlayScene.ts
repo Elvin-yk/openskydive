@@ -368,14 +368,68 @@ export function normalizeSnapshot(raw: unknown): OverlaySnapshot | null {
   } as OverlaySnapshot;
 }
 
+/** Filter a normalized scene without copying its point arrays on each refresh. */
 export function activeSnapshotItems(snapshot: OverlaySnapshot | null | undefined, nowMs = Date.now()): OverlayItem[] {
   if (!snapshot) return [];
-  const normalized = normalizeSnapshot(snapshot);
-  if (!normalized) return [];
-  return normalized.items.filter((item) => {
+  return snapshot.items.filter((item) => {
     const expiresAt = itemExpiresAtMs(item);
     return expiresAt === null || expiresAt > nowMs;
   });
+}
+
+const MAX_REVEAL_MS = 120;
+
+/**
+ * Preserve paint order when several validated marks arrive before one refresh.
+ * Only retain the newest normalized scene. A pending count can reveal a prefix
+ * of that scene, so a removed or replaced mark never comes back from a queue.
+ */
+export class OverlayPaintSequence {
+  snapshot: OverlaySnapshot | null = null;
+  private step?: number;
+  private pending = 0;
+  private deadline = 0;
+
+  update(next: OverlaySnapshot | null, step: number | undefined, nowMs: number) {
+    const prev = this.snapshot;
+    const prevStep = this.step;
+    this.snapshot = next;
+    this.step = step;
+    const last = next?.items.at(-1);
+    if (!next || !last?.id || !Number.isSafeInteger(step) || next.render_style === "classic") {
+      this.pending = 0;
+      return;
+    }
+    const consecutive = prevStep !== undefined && step === prevStep + 1;
+    const sameSurface = prev && prev.active_canvas === next.active_canvas
+      && prev.render_style === next.render_style
+      && prev.screen[0] === next.screen[0] && prev.screen[1] === next.screen[1];
+    const samePrefix = sameSurface && prev.items.every((item, i) => item.id && item.id === next.items[i]?.id);
+    // Finishing the drawing gives the same marks a common expiry, sometimes
+    // before the first paint. Keep the reveal only while there is time for it.
+    if (this.pending && samePrefix && (consecutive || step === prevStep)
+        && next.items.length === prev.items.length && prev.items.at(-1)?.expires_at_epoch === null
+        && (itemExpiresAtMs(last) ?? 0) > this.deadline) return;
+
+    const held = last.expires_at_epoch === null && !last.text && (last.kind === "annotation"
+      || (last.kind === "ink" && PEN_TOOLS.includes(last.tool ?? "")));
+    const appended = consecutive && samePrefix && next.items.length === prev.items.length + 1;
+    if (!held || (!appended && next.items.length !== 1)) {
+      this.pending = 0;
+      return;
+    }
+    if (!appended || !this.pending) this.deadline = nowMs + MAX_REVEAL_MS;
+    this.pending = appended ? Math.min(8, this.pending + 1) : 1;
+  }
+
+  frame(nowMs: number, immediate = false): OverlaySnapshot | null {
+    if (this.snapshot && !immediate && this.pending > 1 && nowMs < this.deadline) {
+      this.pending -= 1;
+      return { ...this.snapshot, items: this.snapshot.items.slice(0, -this.pending) };
+    }
+    this.pending = 0;
+    return this.snapshot;
+  }
 }
 
 export function snapshotExpiryInfo(snapshot: OverlaySnapshot | null | undefined, nowMs = Date.now()): OverlayExpiryInfo {
@@ -1508,6 +1562,9 @@ function renderAnnotationItem(
   const fill = colorField(item, "fill");
   const tint = colorField(item, "tint");
   const widthRaw = asNumber(item.width);
+  // Explicit alpha is a single wash. Opaque halos and layered frost would
+  // change it even when the requested color is fully transparent.
+  const solid = ((stroke ?? color)?.a ?? 255) === 255;
 
   if (shape === "circle") {
     const { cx, cy, r } = circleCanvas(item, mapper);
@@ -1516,7 +1573,7 @@ function renderAnnotationItem(
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fillStyle = rgbaColor(fill);
       ctx.fill();
-      if (glass) {
+      if (glass && fill.a === 255) {
         const lw = scaledWidth(mapper, widthRaw, DEFAULT_STROKE_WIDTH);
         const inner = Math.max(1, r - Math.max(2.5 * scale, lw * 1.4));
         strokeArc(ctx, cx, cy, inner, withAlpha(mixColor(fill, WHITE, 0.58), 150), Math.max(1, lw * 0.3), 3.58, 5.55);
@@ -1526,12 +1583,12 @@ function renderAnnotationItem(
     if (!outline && !fill) outline = parseColor(ACCENT);
     if (r <= 0) {
       const dotColor = fill ?? outline ?? parseColor(ACCENT);
-      if (glass) drawGlassDotGlow(ctx, cx, cy, Math.max(1, scale), dotColor);
+      if (glass && dotColor.a === 255) drawGlassDotGlow(ctx, cx, cy, Math.max(1, scale), dotColor);
       drawDot(ctx, cx, cy, Math.max(1, scale), dotColor);
     } else if (outline) {
       const lineWidth = scaledWidth(mapper, widthRaw, DEFAULT_STROKE_WIDTH);
-      strokeArc(ctx, cx, cy, r + 2 * scale, parseColor(HALO), lineWidth + 4 * scale);
-      if (glass) {
+      if (solid) strokeArc(ctx, cx, cy, r + 2 * scale, parseColor(HALO), lineWidth + 4 * scale);
+      if (glass && solid) {
         drawGlassBrushPath(
           ctx,
           circlePoints(cx, cy, r, 0, Math.PI * 2, Math.max(28, Math.round(r))),
@@ -1562,10 +1619,12 @@ function renderAnnotationItem(
     const outline = stroke ?? color ?? (fill ? null : parseColor(ACCENT));
     if (outline) {
       const w = scaledWidth(mapper, widthRaw, DEFAULT_STROKE_WIDTH);
-      ctx.strokeStyle = rgbaColor(parseColor(HALO));
-      ctx.lineWidth = w + 4 * scale;
-      ctx.stroke();
-      if (glass) {
+      if (solid) {
+        ctx.strokeStyle = rgbaColor(parseColor(HALO));
+        ctx.lineWidth = w + 4 * scale;
+        ctx.stroke();
+      }
+      if (glass && solid) {
         const points = circlePoints(0, 0, 1, 0, 2 * Math.PI, 96).slice(0, -1)
           .map(([x, y]): OverlayPoint => [cx + x * rx * cos - y * ry * sin, cy + x * rx * sin + y * ry * cos]);
         drawGlassBrushPath(ctx, points, outline, w, seed, { closed: true });
@@ -1605,11 +1664,11 @@ function renderAnnotationItem(
           x1: box.x1 + 2 * scale,
           y1: box.y1 + 2 * scale,
         };
-        drawRoundedBox(ctx, haloBox, 12 * scale, {
+        if (solid) drawRoundedBox(ctx, haloBox, 12 * scale, {
           stroke: parseColor(HALO),
           strokeWidth: lineWidth + 4 * scale,
         });
-        if (glass) {
+        if (glass && solid) {
           drawGlassBrushPath(ctx, roundedBoxPoints(box, 10 * scale), outline, lineWidth, seed, { closed: true });
         }
         drawRoundedBox(ctx, box, 10 * scale, { stroke: outline, strokeWidth: lineWidth });
@@ -1624,8 +1683,8 @@ function renderAnnotationItem(
     const lineWidth = scaledWidth(mapper, widthRaw, DEFAULT_STROKE_WIDTH);
     const haloWidth = lineWidth + 4 * scale;
     const segment: OverlayPoint[] = [[x1, y1], [x2, y2]];
-    strokePolyline(ctx, segment, parseColor(HALO), haloWidth);
-    if (glass) drawGlassBrushPath(ctx, segment, outline, lineWidth, seed);
+    if (solid) strokePolyline(ctx, segment, parseColor(HALO), haloWidth);
+    if (glass && solid) drawGlassBrushPath(ctx, segment, outline, lineWidth, seed);
     strokePolyline(ctx, segment, outline, lineWidth);
     if (shape === "arrow") {
       const dx = x2 - x1;
@@ -1639,8 +1698,8 @@ function renderAnnotationItem(
           const hx = x2 + head * Math.cos(angle + delta);
           const hy = y2 + head * Math.sin(angle + delta);
           const barb: OverlayPoint[] = [[x2, y2], [hx, hy]];
-          strokePolyline(ctx, barb, parseColor(HALO), haloWidth);
-          if (glass) drawGlassBrushPath(ctx, barb, outline, lineWidth, seed ^ Math.imul(idx, 0x85ebca6b));
+          if (solid) strokePolyline(ctx, barb, parseColor(HALO), haloWidth);
+          if (glass && solid) drawGlassBrushPath(ctx, barb, outline, lineWidth, seed ^ Math.imul(idx, 0x85ebca6b));
           strokePolyline(ctx, barb, outline, lineWidth);
         }
       }
@@ -1657,8 +1716,8 @@ function renderAnnotationItem(
     if (r > 0) {
       const startRad = (start * Math.PI) / 180;
       const endRad = (end * Math.PI) / 180;
-      strokeArc(ctx, cx, cy, r + 2 * scale, parseColor(HALO), lineWidth + 4 * scale, startRad, endRad);
-      if (glass) {
+      if (solid) strokeArc(ctx, cx, cy, r + 2 * scale, parseColor(HALO), lineWidth + 4 * scale, startRad, endRad);
+      if (glass && solid) {
         drawGlassBrushPath(
           ctx,
           circlePoints(cx, cy, r, startRad, endRad, 48),
@@ -1670,7 +1729,7 @@ function renderAnnotationItem(
       }
       strokeArc(ctx, cx, cy, r, outline, lineWidth, startRad, endRad);
     } else {
-      if (glass) drawGlassDotGlow(ctx, cx, cy, Math.max(1, scale), outline);
+      if (glass && solid) drawGlassDotGlow(ctx, cx, cy, Math.max(1, scale), outline);
       drawDot(ctx, cx, cy, Math.max(1, scale), outline);
     }
   } else if (shape === "polyline") {
@@ -1681,8 +1740,8 @@ function renderAnnotationItem(
       if (!outline && !fill) outline = parseColor(ACCENT);
       if (outline) {
         const lineWidth = scaledWidth(mapper, widthRaw, DEFAULT_STROKE_WIDTH);
-        strokePolyline(ctx, points, parseColor(HALO), lineWidth + 4 * scale);
-        if (glass) drawGlassBrushPath(ctx, points, outline, lineWidth, seed);
+        if (solid) strokePolyline(ctx, points, parseColor(HALO), lineWidth + 4 * scale);
+        if (glass && solid) drawGlassBrushPath(ctx, points, outline, lineWidth, seed);
         strokePolyline(ctx, points, outline, lineWidth);
       }
     }
@@ -1773,8 +1832,23 @@ function renderInkItem(
   if (!points.length) return;
   const color = parseColor(item.color, ACCENT);
   const lineWidth = scaledWidth(mapper, asNumber(item.width), DEFAULT_PEN_WIDTH);
-  if (style === "glass_brush") {
+  if (style === "glass_brush" && color.a === 255) {
     drawGlassBrushPath(ctx, points, color, lineWidth, itemSeed(item));
+    // Mirror the pen lift in OverlayEngine. A closed loop has no tip.
+    const first = points[0], last = points[points.length - 1];
+    if (points.length > 2 && (item.width ?? DEFAULT_PEN_WIDTH) >= 4 &&
+        (first[0] !== last[0] || first[1] !== last[1])) {
+      const length = polylineLength(points);
+      if (length >= lineWidth * 4) {
+        const lift = Math.min(2 * lineWidth, length / 4);
+        strokePolyline(ctx, points, color, lineWidth * 0.4);
+        for (let band = 1; band <= 4; band++) {
+          const end = 1 - (lift * band) / (4 * length);
+          strokePolyline(ctx, slicePolyline(points, end), color, lineWidth * (0.4 + 0.15 * band));
+        }
+        return;
+      }
+    }
   }
   strokePolyline(ctx, points, color, lineWidth);
 }

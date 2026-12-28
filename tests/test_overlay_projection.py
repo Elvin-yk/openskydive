@@ -30,6 +30,31 @@ def shared_capture(ref):
 
 
 @pytest.mark.parametrize("style", ["classic", "glass_brush"])
+def test_highlighter_blends_once_per_mark_across_shared_and_private_frames(style):
+    engine = OverlayEngine(SIZE, render_style=style)
+    engine.begin_drawing()
+    reference = Image.new("RGB", SIZE, "white")
+    wash = Action(type="ink", tool="pen", color="#1484c060", width=24,
+                  points=[[0, 80], [135, 80], [180, 80], [220, 80], [410, 80]])
+    assert engine.apply(wash).ok
+    for index in range(2):
+        expected = engine.render_pil(background=reference)
+        private = engine.drawing_frame(reference)
+        # The shared grab can already contain the latest paint.
+        shared = engine.drawing_frame(shared_capture(private), reference=reference)
+        # The full renderer composites the transparent scene before white.
+        # Sequential RGB blending can differ by one rounding unit at a crossing.
+        assert max(high for _, high in ImageChops.difference(private, expected).getextrema()) <= 1
+        for image in (private, shared, engine.drawing_frame(shared_capture(shared), reference=reference)):
+            assert ImageChops.difference(image, private).getbbox() is None
+            assert image.getpixel((0, 80)) == image.getpixel((135, 80)) == (167, 209, 231)
+            assert image.getpixel((180, 80)) == ((167, 209, 231) if not index else (112, 180, 216))
+        if index == 0:
+            assert engine.apply(Action(type="ink", tool="pen", color="#1484c060", width=24,
+                                       points=[[180, 10], [180, 80], [180, 160]])).ok
+
+
+@pytest.mark.parametrize("style", ["classic", "glass_brush"])
 def test_shared_incremental_projection_preserves_full_redraw_and_only_repaints_new_marks(style):
     overlay = OverlayEngine(SIZE, render_style=style)
     overlay.begin_drawing()
