@@ -35,6 +35,10 @@ with the [eight paired examples](drawing-v3.1.jsonl). The new shape belongs to
 | Exact circular arc | `arc` | Use the center, radius and start/end angles |
 
 The direct OpenAI-compatible drawing tool accepts one native `draw` call.
+The [tool schema](../../openskydive/providers/action_schema.py) exposes
+geometry, text, size, color, width, fill and stroke. Omit unused fields,
+identifiers, notes and nulls. The adapter rejects the entire call on an
+unexpected field. These constraints apply only to the direct tool.
 For an ellipse, its arguments use the center and positive integer horizontal
 and vertical radii in the actual screenshot. For a 1920 × 1080 image, use
 
@@ -97,8 +101,11 @@ application inputs, erasing and canvas operations out of drawing groups.
 For direct tool calling, `draw.actions` can contain up to 40 commands
 within the remaining task budget. The client validates the entire composition
 before execution and observes delivery between local groups of eight.
-The gateway never sends that larger array. A malformed response can get
-one format retry. Deliberate overlapping or reversed strokes are preserved.
+The gateway never sends that larger array. A malformed or truncated drawing
+response can get one format retry after a fresh observation. The client
+discards the entire rejected proposal. Resubmit the remaining composition
+within the current command limit and 24 points per stroke. Keep earlier
+delivered marks. Deliberate overlapping or reversed strokes are preserved.
 
 Here is the same three-command proposal in screenshot pixels and Compact
 norm1000 for the frame above.
@@ -132,7 +139,12 @@ Recording is off by default. With local trajectory recording enabled,
 guidance, recent normalized mark history, codec, first observation number,
 validated proposal and outcome. The gateway entry describes the normalized
 wire representation. A parse rejection has a reason and no executable
-proposal. Compare `first_step` with `trajectory.jsonl` to see which actions
+proposal. When the direct tool identifies a bad mark, its local
+`rejection_details` contain the one-based `action_index` within that call
+and up to four short field names when known. The local `model_format`
+event includes the same details. Rejected values and raw replies stay out
+of these records and the next prompt.
+Compare `first_step` with `trajectory.jsonl` to see which actions
 actually ran. A successful receipt establishes delivery only.
 
 Review the task, screenshots, captions, corrections and resulting drawing

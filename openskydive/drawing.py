@@ -11,8 +11,7 @@ from .protocol.client_v2 import MAX_ACTIONS_LIMIT
 
 MAX_DRAWING_ACTIONS = MAX_ACTIONS_LIMIT
 
-# Only a complete, rejected proposal can be repaired as a group. Keep these
-# reasons independent of exception text, model output and user content.
+# Keep repair hints independent of exception text, model output and user content.
 DRAWING_REPAIRS = {
     "drawing_limit": "The group exceeded the command limit. Simplify the layout or split it between parts.",
     "drawing_bounds": "A coordinate or radius was out of bounds or incorrectly formatted. "
@@ -30,11 +29,13 @@ DRAWING_REPAIRS = {
 
 def drawing_repair(meta: dict) -> str:
     """Return a safe repair hint only for a known drawing rejection."""
+    if meta.get("drawing") is not True or meta.get("retry_envelope") is not True:
+        return ""
+    if meta.get("retry_truncated") is True:
+        return ("The output hit the token limit. Simplify fine details to fit the full remaining "
+                "composition in one response if possible.")
     reason = meta.get("drawing_rejection")
-    if (meta.get("drawing") is True and meta.get("retry_envelope") is True
-            and not meta.get("retry_truncated") and isinstance(reason, str)):
-        return DRAWING_REPAIRS.get(reason, "")
-    return ""
+    return DRAWING_REPAIRS.get(reason, "") if isinstance(reason, str) else ""
 
 
 def drawing_action_limit(meta: dict, ceiling: int = MAX_DRAWING_ACTIONS) -> int:
@@ -229,8 +230,6 @@ def drawing_note(meta: dict, *, tool_capacity: int | None = None) -> str:
         parts.append("Use the desktop as a reference. Check existing marks before adding new ones.")
     if meta.get("drawing_feedback") == "obscured_mark":
         parts.append(OBSCURED_MARK)
-    if meta.get("retry_truncated") is True:
-        parts.append("The last output hit the token limit. Nothing from it was drawn. Split it into smaller strokes.")
     repair = drawing_repair(meta)
     if repair:
         parts.append("The last proposal was rejected before execution. None of its marks were drawn. "

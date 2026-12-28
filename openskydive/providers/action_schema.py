@@ -33,17 +33,15 @@ INK_GUIDE = (
     'Ink only marks the assistant overlay.'
 )
 DRAW_TOOL_GUIDE = (
-    "Call draw once. Put the complete composition in actions in paint order. "
-    "Use type=annotate with a shape. For circle use center x,y and radius. "
-    "For arc add start_degrees and end_degrees. For ellipse use center x,y and positive integer "
-    "horizontal and vertical radii rx,ry. Only ellipse accepts rotation_degrees about its center. "
-    "For line and arrow give endpoints x,y and to_x,to_y. For rect, highlight and platter give opposite corners. "
-    "For polyline give points [[x,y],...] and repeat the first pair to close. For a smooth stroke use "
-    "type=ink, tool=pen and points [[x,y],...]. For label or text give x,y and text. "
-    "Use color and width for open strokes. Set fill and stroke together on a solid shape. "
-    "Colors use #RRGGBB or #RRGGBBAA. Include only fields for the chosen mark. "
-    "After the last mark append type=done. For clarification send only type=ask with text. "
-    "Prior mark receipts describe ellipse boxes with opposite corners. Submit new ellipses with center and radii."
+    "Call draw once with actions in paint order. Omit unused fields, nulls, IDs and notes.\n"
+    "Use type=annotate with shape and its fields.\n"
+    "circle uses center x,y and radius. arc adds start_degrees and end_degrees.\n"
+    "ellipse uses center x,y and positive integer radii rx,ry with optional rotation_degrees.\n"
+    "line and arrow use endpoints x,y and to_x,to_y. rect, highlight and platter use opposite corners.\n"
+    "polyline uses points [[x,y],...]. Repeat the first pair to close. label and text use x,y and text.\n"
+    "For smooth curves use type=ink with tool=pen and points [[x,y],...].\n"
+    "Use color and width for lines, fill and stroke for solids. Colors are #RRGGBB or #RRGGBBAA.\n"
+    "Append type=done to finish. For clarification send only type=ask with text."
 )
 V3_GUIDE = (
     INK_GUIDE + '\n'
@@ -102,11 +100,26 @@ def action_properties(*, frame_size: tuple[int, int] | None = None, drawing_limi
     return props
 
 
+# Keep the direct tool focused on geometry, captions and paint. Adding an
+# optional desktop field must not implicitly add it to the drawing tool.
+_DRAW_FIELDS = frozenset({
+    "type", "shape", "tool", "x", "y", "to_x", "to_y", "radius", "rotation_degrees",
+    "start_degrees", "end_degrees", "points", "text", "size", "color", "width", "fill", "stroke",
+})
+
+
+def unexpected_draw_fields(step: dict[str, Any]) -> set[str]:
+    """Check the native call before replacing ellipse radii with protocol corners."""
+    allowed = ACTION_FIELDS[step["type"]] & _DRAW_FIELDS
+    if step["type"] == "annotate" and step.get("shape") == "ellipse":
+        allowed = (allowed - {"to_x", "to_y"}) | {"rx", "ry"}
+    return step.keys() - allowed
+
+
 def draw_tool(frame_size: tuple[int, int], *, point_limit: int, action_limit: int) -> dict[str, Any]:
     """A direct model codec. Radius fields exist only inside this function call."""
-    props = action_properties(frame_size=frame_size, drawing_limit=point_limit)
-    for key in ("id", "ttl_ms", "speed"):
-        props.pop(key, None)
+    fields = action_properties(frame_size=frame_size, drawing_limit=point_limit)
+    props = {key: spec for key, spec in fields.items() if key in _DRAW_FIELDS}
     for key, extent in zip(("rx", "ry"), frame_size):
         props[key] = {"type": "integer", "minimum": 1, "maximum": (extent - 1) // 2}
     item = {"type": "object", "properties": props, "required": ["type"], "additionalProperties": False}

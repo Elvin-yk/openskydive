@@ -105,6 +105,7 @@ class Turn:
     request_started: float | None = None
     # Local recording only. Never included in observations sent to the gateway.
     drawing_proposal: list[dict[str, Any]] | None = None
+    drawing_rejection_details: dict[str, Any] | None = None
 
     def drawing_stats(self) -> dict[str, float | int | bool]:
         """Report local frame preparation without sharing mask geometry or item IDs."""

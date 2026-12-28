@@ -346,7 +346,13 @@ class AgentEngine:
         if type_ == "error":
             logger.warning("Task error: %s", redact(data.get("message", "")))
         elif type_ == "model_format":
-            logger.warning("The model's reply was refused: %s", data.get("reason"))
+            detail = ""
+            if "action_index" in data:
+                detail = f" (draw action {data['action_index']}"
+                if data.get("fields"):
+                    detail += ", fields " + ", ".join(data["fields"])
+                detail += ")"
+            logger.warning("The model's reply was refused: %s%s", data.get("reason"), detail)
         sid = session.id if session else ""
         ts = time.time()
         event: dict[str, Any] = {"session_id": sid, "ts": ts, "type": type_, "data": data}
@@ -1902,7 +1908,10 @@ class AgentEngine:
             outcome = await self._consume_model_turn(session, ctx, provider)
         except (ActionEnvelopeError, ReadOnlyViolation) as exc:
             ctx.metadata["rejection"] = exc.reason
-            await self._emit("model_format", {"reason": exc.reason, "step": ctx.step})
+            details = exc.details if isinstance(exc, ActionEnvelopeError) else {}
+            if details and self._turn is not None:
+                self._turn.drawing_rejection_details = details
+            await self._emit("model_format", {"reason": exc.reason, "step": ctx.step, **details})
             outcome = exc.outcome
         except ActionError as exc:
             if (self._turn is None or not self._turn.sent_input) and session.step == ctx.step - 1:

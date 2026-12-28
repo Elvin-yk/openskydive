@@ -120,6 +120,8 @@ class TrajectoryRecorder:
             "proposal": proposal, "outcome": outcome, "interrupted": interrupted,
             "rejection": meta.get("rejection"), "retry": meta.get("retry_envelope") is True,
         }
+        if turn.drawing_rejection_details:
+            entry["rejection_details"] = turn.drawing_rejection_details
         with self._writer:
             if self._revoked.is_set() or self._finished:
                 return

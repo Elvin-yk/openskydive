@@ -744,7 +744,12 @@ def test_drawing_repair_never_raises_the_profile_limit_or_echoes_a_hint(reason, 
     assert "untrusted_hint" not in drawing_note(meta)
     assert ("one short action" in drawing_note(meta)) == short
     assert drawing_action_limit(dict(meta, drawing=False)) == 1
-    assert drawing_action_limit(dict(meta, retry_truncated=True)) == 1
+    truncated = dict(meta, retry_truncated=True)
+    assert drawing_action_limit(truncated, 3) == 3
+    assert drawing_action_limit(truncated) == 5
+    assert drawing_point_limit(truncated) == 24
+    assert "token limit" in drawing_note(truncated) and "one short action" not in drawing_note(truncated)
+    assert drawing_action_limit(dict(truncated, drawing=False)) == 1
 
 
 @pytest.mark.parametrize("mark", [
@@ -994,17 +999,20 @@ def test_direct_drawing_retries_and_checks_the_latest_image(format):
                 assert engine._warm_frame is None
                 assert len(calls) == 5 and runtime.execute.await_count == 3
                 if format == "tools":
-                    assert calls[1]["max_tokens"] == calls[0]["max_tokens"] == 4096
+                    assert calls[1]["max_tokens"] == calls[0]["max_tokens"] == 8192
                 else:
                     assert calls[1]["max_tokens"] > calls[0]["max_tokens"] >= 1024
                 assert DRAWING_GUIDE in calls[0]["messages"][0]["content"]
                 assert "24 points" in str(calls[0]["messages"][-1])
-                assert "8 points" in str(calls[1]["messages"][-1])
+                retry = str(calls[1]["messages"])
+                assert "24 points" in retry and "token limit" in retry
+                assert "one short action" not in retry and "ONLY ONE valid compact" not in retry
+                assert "return only one valid JSON" not in retry
                 if format == "tools":
-                    for request, limit in zip(calls[:2], (24, 8)):
+                    for request in calls[:2]:
                         assert request["tools"][0]["function"]["name"] == "draw"
                         steps = request["tools"][0]["function"]["parameters"]["properties"]["actions"]
-                        assert steps["items"]["properties"]["points"]["maxItems"] == limit
+                        assert steps["items"]["properties"]["points"]["maxItems"] == 24
                 assert "pen7 color=#ff0000 width=8 500,100 100,100" in str(calls[3]["messages"][-1])
                 assert [[value < 120 for value in pair] for pair in pixels] == [
                     [False, False], [False, False], [True, False], [True, False], [True, True],
@@ -1035,6 +1043,7 @@ def test_ellipse_reaches_the_next_screenshot_as_one_native_mark(format):
             assert "current desktop plus your visible marks" in prompt
             if format == "tools":
                 assert "radii rx,ry" in prompt
+                assert ("ellipse receipts use opposite corners" in str(payload["messages"][-1])) == bool(captures)
             else:
                 assert "(cx-rx,cy-ry)" in prompt and "(cx+rx,cy+ry)" in prompt
             assert SKETCH_GUIDE in str(payload["messages"][-1])
