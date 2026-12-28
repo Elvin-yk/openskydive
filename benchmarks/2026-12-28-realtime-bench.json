@@ -1,0 +1,217 @@
+{
+  "date": "2026-12-28",
+  "evidence": "E2",
+  "revision": "eb102e6c7e0530dde0e20706ca150c341a0e9811",
+  "dirty": true,
+  "adapter_sha256_at_run": "75e36968660ce7351055e31382e644900a0ff3f1ab4258cca1af8b2e2055811f",
+  "agent_card_sha256": "1e3cf7b03b273218bf9af268586a63821ca206882da2622498e9f79034159730",
+  "post_run_changes": "The adapter now records unknown usage as null, omits controller token counters and rejects any repeated decision ID. No additional live trials.",
+  "system": {
+    "os": "Ubuntu 26.04.1 on WSL2",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "cpu": "Intel Core i5-13400F",
+    "python": "3.12.16",
+    "apptainer": "1.4.5",
+    "uv": "0.13.15"
+  },
+  "benchmark": {
+    "release": "https://github.com/RealtimeAgents/Realtime-Bench/releases/tag/env-1.5",
+    "archive_sha256": "559171db844c80110105df489e1176589901314a4125a33f60fad1d550161c49",
+    "suite_id": "public",
+    "suite_version": "1.5+dev",
+    "suite_hash": "513cf74cc247fcfa6600ced4082fdf94a71d1094f5727146c3afbd08c623df3e",
+    "harness_version": "1.0+dev",
+    "harness_hash": "23925293445cc0312baa3f34c391bdb38441dc356845a27ff353b916e08b28fa",
+    "protocol": "wall-clock",
+    "interaction_mode": "turn_based",
+    "model_input_fps": 1,
+    "seed": 42,
+    "max_minutes": 5,
+    "interface_protocol": "0.3.0",
+    "parallelism": 1,
+    "trials_per_task": 1,
+    "episode_retries": 0,
+    "human_interventions": 0,
+    "capture_px": [
+      1920,
+      1080
+    ],
+    "video_fps": 12,
+    "playback_speed": 1,
+    "uploaded": false
+  },
+  "agent": {
+    "card": "sha256:4d20319c50ef38bd1c776bc70428b945e2c0a9adc6b3cd2ff696275451afffde",
+    "name": "OpenSkydive",
+    "version": "0.1.3+rtb1",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "advertised_version": "DeepSeek-V4.1-Flash-1214",
+    "quantization": "undisclosed",
+    "driver": "direct",
+    "output": "compact",
+    "thinking": "auto",
+    "policy": "balanced",
+    "vision_only": true,
+    "max_requests": 60,
+    "input": "text and virtual screenshots",
+    "voice": false,
+    "shortcuts": false,
+    "memory": false,
+    "step_delay_ms": 0
+  },
+  "measures": {
+    "outcome": "Tide verifier reward. Each selected case ran once. No suite-wide estimate.",
+    "frame_age_s": "Tide frame_age_at_action_s for applied actions, from capture to dispatch, before execution completes.",
+    "response_ms": "HTTP attempt start to completion of response reading, limited to calls reporting usage. First-token latency was not measured.",
+    "p95": "Nearest rank within the indicated sample.",
+    "usage": "Sum of agent response events carrying provider usage. Excludes the interrupted final call in Nibbles.",
+    "pricing": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "peak_usd_per_million": {
+      "cached_input": 0.006,
+      "uncached_input": 0.3,
+      "output": 1.2
+    }
+  },
+  "cases": [
+    {
+      "task": "rt_cuewright_street_wash_at_the_door_a",
+      "first_frame_utc": "2026-12-28T09:21:50+00:00",
+      "run_status": "scored",
+      "outcome": "fail",
+      "reward": 0,
+      "referee_stop": "underscoring_interrupted",
+      "evaluation_version": 4,
+      "controller_status": "stopped",
+      "active_wall_s": 2.984,
+      "requests": 1,
+      "unknown_usage": 0,
+      "actions_applied": 1,
+      "actions_failed": 0,
+      "frame_age_s": {
+        "n": 1,
+        "median": 2.7097,
+        "p95": 2.7097,
+        "maximum": 2.7097
+      },
+      "response_ms": {
+        "n": 1,
+        "median": 2621.7,
+        "p95": 2621.7,
+        "maximum": 2621.7
+      },
+      "usage": {
+        "input_tokens": 2221,
+        "cached_input_tokens": 0,
+        "output_tokens": 6,
+        "estimated_usd": 0.0006735
+      },
+      "first_click_px": [
+        1560,
+        262
+      ],
+      "review": "The first click hit Pause. The required room tone was interrupted."
+    },
+    {
+      "task": "nibbles_level1_eat3",
+      "first_frame_utc": "2026-12-28T09:23:06+00:00",
+      "run_status": "scored",
+      "outcome": "pass",
+      "reward": 1,
+      "referee_stop": "game_decided",
+      "evaluation_version": 5,
+      "controller_status": "stopped",
+      "active_wall_s": 81.009,
+      "requests": 45,
+      "unknown_usage": 1,
+      "actions_applied": 44,
+      "actions_failed": 0,
+      "frame_age_s": {
+        "n": 44,
+        "median": 0.9152,
+        "p95": 1.1553,
+        "maximum": 1.4765
+      },
+      "response_ms": {
+        "n": 44,
+        "median": 847.15,
+        "p95": 1095.5,
+        "maximum": 1411
+      },
+      "usage": {
+        "input_tokens": 462029,
+        "cached_input_tokens": 400128,
+        "output_tokens": 132,
+        "estimated_usd": 0.021129468
+      },
+      "apples": 3,
+      "target": 3,
+      "game_ms": 79697,
+      "task_limit_s": 120,
+      "review": "The referee observed the third apple. It stopped the episode during request 45, which returned no usage."
+    },
+    {
+      "task": "rt_hushgate_night_two_vents_a",
+      "first_frame_utc": "2026-12-28T09:25:26+00:00",
+      "run_status": "scored",
+      "outcome": "fail",
+      "reward": 0,
+      "referee_stop": "the Night exit countdown ended without the requested window protection",
+      "evaluation_version": 4,
+      "controller_status": "done",
+      "active_wall_s": 126.005,
+      "requests": 24,
+      "unknown_usage": 0,
+      "actions_applied": 23,
+      "actions_failed": 0,
+      "frame_age_s": {
+        "n": 23,
+        "median": 0.9627,
+        "p95": 2.2053,
+        "maximum": 6.7188
+      },
+      "response_ms": {
+        "n": 24,
+        "median": 918.8,
+        "p95": 2160.5,
+        "maximum": 6683.5
+      },
+      "usage": {
+        "input_tokens": 254687,
+        "cached_input_tokens": 213376,
+        "output_tokens": 1167,
+        "estimated_usd": 0.015073956
+      },
+      "done_s_approx": 45.02,
+      "night_armed_as_requested": false,
+      "review": "Nursery Left opened at 16 s and was configured correctly. The agent also changed Loft Right, the closed Nursery Right and the patio door. It finished before Loft Middle opened at 56 s and never configured that window. The system was disarmed at the 126 s cutoff."
+    }
+  ],
+  "total": {
+    "scored": 3,
+    "passed": 1,
+    "invalid": 0,
+    "requests": 70,
+    "unknown_usage": 1,
+    "actions_applied": 68,
+    "actions_failed": 0,
+    "frame_age_s": {
+      "n": 68,
+      "median": 0.9218,
+      "p95": 1.4765,
+      "maximum": 6.7188
+    },
+    "response_ms": {
+      "n": 69,
+      "median": 866.4,
+      "p95": 1411,
+      "maximum": 6683.5
+    },
+    "usage": {
+      "input_tokens": 718937,
+      "cached_input_tokens": 613504,
+      "output_tokens": 1305,
+      "estimated_usd": 0.036876924
+    }
+  }
+}

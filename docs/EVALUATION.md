@@ -135,6 +135,102 @@ Use only the last revision for a model completion claim. The tool cannot
 verify label independence or establish training consent. It reads no
 image content and does not edit the recording.
 
+## Realtime-Bench 1.5 with DeepSeek Flash
+
+The [opt-in adapter](../benchmarks/realtime_bench.py) tests whether the A Direct
+Compact baseline can act before a changing task moves on. It connects to the
+official [env-1.5 release](https://github.com/RealtimeAgents/Realtime-Bench/releases/tag/env-1.5)
+on Linux x86-64 with Apptainer 1.4 and uv. Use the release's setup script and
+a separate Python 3.12 environment for OpenSkydive. From this repository,
+run `python -m pytest tests/test_realtime_bench.py` for offline checks.
+
+Obtain authorization for paid requests and Tide's local screen recording before
+launching. Only the agent needs a credential. Use an official DeepSeek Flash key
+saved for `https://api.deepseek.com/v1` or inject `DEEPSEEK_API_KEY` into its
+process. Keep keys out of the command and card. Tide retains the command,
+video, frames, actions and logs. Keep its run directory private.
+
+From the repository root, with the agent environment active and `TIDE_ENV`
+set to the unpacked and initialized `env` directory, run this three-case pilot.
+
+```bash
+repo="$PWD"
+agent_python="$(command -v python)"
+cd "$TIDE_ENV"
+uv run --frozen tide run -n 1 --job-name flash-pilot \
+  -i rt_cuewright_street_wash_at_the_door_a \
+  -i rt_hushgate_night_two_vents_a \
+  -i nibbles_level1_eat3 \
+  --agent-card "$repo/benchmarks/realtime_bench.yaml" \
+  --agent-command "env PYTHONPATH='$repo' '$agent_python' -P -m benchmarks.realtime_bench --live --env {address} --token {token}"
+```
+
+The [card](../benchmarks/realtime_bench.yaml) requests screenshots only. Each
+episode uses a fresh in-memory controller with balanced permissions, no L0,
+memory, desktop capture, microphone or verification tools. The model receives
+the task, visible frames, time remaining and action history. The loopback
+Tide HTTP interface binds one input to the current frame and decision. A
+local wait consumes real time and settles as `no_action`. A question or
+confirmation stops input. Version `0.1.3+rtb2` converts pixel scrolling
+to signed wheel notches using the Windows backend's 100-pixel convention.
+The adapter stops input and awaits the referee after completion, a loop
+guard, an exhausted action-format retry or 60 requests including retries.
+Provider and transport failures remain visible to the harness.
+
+Use each trial's `verifier/evaluation.json` for outcomes. Separate invalid
+episodes from scored failures. For applied inputs, use `frame_age_at_action_s`
+in `action_lifecycle.jsonl` for capture to dispatch. The adapter's `response`
+rows in the episode's `agent.log` report HTTP response time and usage, including
+responses received just before the referee cancels the controller. A completed
+response time is distinct from first-token latency. Preserve missing usage
+as unknown. Stop the pilot after the three scheduled episodes and check
+failures against the recordings before expanding the suite. Omitting the
+benchmark command leaves the product configuration unchanged.
+
+For a [full local submission](https://github.com/RealtimeAgents/Realtime-Bench/blob/main/docs/submit.md),
+use a fresh release directory with no previous jobs under `temp/`. Remove
+the three `-i` filters above and give the job its own name. Keep the
+default wall clock and `-n 1`. The submission is one complete 15-task
+job. Keep the original verdicts, including any invalid trials. From the
+release directory, package the job after Tide exits.
+
+```bash
+tar czf openskydive.tar.gz --exclude=temp/apptainer --exclude=temp/harbor-suites --exclude=frames temp
+tar dzf openskydive.tar.gz
+```
+
+Check the archive for credentials and private paths before any authorized
+transfer. Keep videos and raw logs outside Git. Report repeated trials for
+one fixed build separately from the submission. A single job cannot measure
+the fraction of tasks passed in all three trials.
+
+The [28 December 2026 pilot](../benchmarks/2026-12-28-realtime-bench.json)
+produced three scored E2 episodes with seed 42 and one trial per task.
+Nibbles reached three apples in 79.697 game seconds. Cuewright paused
+the required background audio on its first click. Hushgate changed extra
+sensors and declared completion at about 45 seconds, before the second
+target opened at 56 seconds. The referee found the alarm disarmed at the
+126-second cutoff. All 68 inputs were applied. Median capture-to-dispatch
+time was 0.922 seconds and the nearest-rank p95 was 1.477 seconds.
+The final Nibbles request was cancelled without usage. The cost estimate
+in the record covers the other 69 requests. This sample supports diagnosis
+of the selected episodes only.
+
+Three later `0.1.3+rtb1` jobs at revision `b45696c` ran in separate lanes.
+Of 45 trials, 2 passed, 33 failed and 10 were invalid because the agent
+exited before the referee after a format error or loop guard. Both passes
+were on the Hushgate Away recovery task. These jobs are retained separately.
+
+The [independent 0.1.3+rtb2 submission run](../benchmarks/2026-12-28-realtime-bench-rtb2.json)
+used the same source revision, with the adapter changes described above.
+The default serial job scored all 15 tasks, with 0 passes and 0 invalid
+trials. In two tasks the model exhausted the format retry. In one the loop
+guard stopped repeated input. All three remained connected until the
+referee delivered a verdict. The 257 requests yielded 255 usage reports.
+The 215 applied inputs had a median capture-to-dispatch time of 0.938 s.
+No earlier trials were substituted. This is a local E2 result. The archive
+has not been sent to the maintainers.
+
 ## Flash desktop comparison
 
 The dedicated Flash overlay and local Holo child are retired (see [the retirement ADR](decisions/2026-12-26-retire-legacy-routes-and-modules.md)). This historical comparison guide remains intact for evaluating active direct formats (`tools`, `compact`, `normalized`, `norm1000`, and `pixel`, including for Flash models) against external baselines.

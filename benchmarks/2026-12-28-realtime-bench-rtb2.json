@@ -1,0 +1,335 @@
+{
+  "date": "2026-12-28",
+  "revision": "b45696cd3dfe441c3179874ccef93d41c3e8e921",
+  "dirty": true,
+  "source_note": "Frozen openskydive package from the upstream revision plus the staged opt-in adapter and agent card.",
+  "adapter_sha256_at_run": "7f2cdf3a51a490d15d9721e5b1f7c74dc9667a1134e12f9b88014f783ef04425",
+  "agent_card_sha256": "e13956c356220fae6412cfb4eb9f7dc3020cb9c308ce47ac228af55e58d1a162",
+  "evidence": "E2",
+  "system": {
+    "os": "Ubuntu 26.04.1 on WSL2",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "cpu": "Intel Core i5-13400F",
+    "python": "3.12.16",
+    "apptainer": "1.4.5",
+    "uv": "0.13.15"
+  },
+  "benchmark": {
+    "release": "https://github.com/RealtimeAgents/Realtime-Bench/releases/tag/env-1.5",
+    "archive_sha256": "559171db844c80110105df489e1176589901314a4125a33f60fad1d550161c49",
+    "suite_id": "public",
+    "suite_version": "1.5+dev",
+    "suite_hash": "513cf74cc247fcfa6600ced4082fdf94a71d1094f5727146c3afbd08c623df3e",
+    "harness_version": "1.0+dev",
+    "harness_hash": "23925293445cc0312baa3f34c391bdb38441dc356845a27ff353b916e08b28fa",
+    "protocol": "wall-clock",
+    "interaction_mode": "turn_based",
+    "model_input_fps": 1,
+    "seed": 42,
+    "max_minutes": 5,
+    "interface_protocol": "0.3.0",
+    "parallelism": 1,
+    "trials_per_task": 1,
+    "episode_retries": 0,
+    "human_interventions": 0,
+    "capture_px": [
+      1920,
+      1080
+    ],
+    "video_fps": 12,
+    "playback_speed": 1,
+    "uploaded": false,
+    "serial_per_job": true,
+    "recording_local": true,
+    "job": "openskydive-flash-rtb2",
+    "job_duration_s": 2155,
+    "source_archive": "env.zip"
+  },
+  "agent": {
+    "card": "sha256:dc70dda3b7020fccb2632edb57fba9f588c198e6e9107eee284977a223de34f4",
+    "name": "OpenSkydive",
+    "version": "0.1.3+rtb2",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "advertised_version": "DeepSeek-V4.1-Flash-1214",
+    "quantization": "undisclosed",
+    "driver": "direct",
+    "output": "compact",
+    "thinking": "auto",
+    "policy": "balanced",
+    "vision_only": true,
+    "max_requests": 60,
+    "input": "text and virtual screenshots",
+    "voice": false,
+    "shortcuts": false,
+    "memory": false,
+    "step_delay_ms": 0
+  },
+  "measures": {
+    "outcome": "Official verifier verdicts from one independent default job. The initial pilot and the three rtb1 jobs are excluded.",
+    "frame_age_s": "Tide frame_age_at_action_s for applied actions, from capture to dispatch, before execution completes.",
+    "response_ms": "HTTP attempt start to completion of response reading, limited to calls reporting usage. First-token latency was not measured.",
+    "p95": "Nearest rank within the indicated sample.",
+    "usage": "Provider-reported response usage. Missing usage is counted separately and excluded from estimated cost.",
+    "pricing": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "peak_usd_per_million": {
+      "cached_input": 0.006,
+      "uncached_input": 0.3,
+      "output": 1.2
+    },
+    "pass_at_1": "Fraction of valid trials passed. All 15 scheduled trials are included.",
+    "pass_cubed": "Unavailable for a single run.",
+    "between_actions_s": "Pooled differences of consecutive applied action_clock_position values within each episode. Excludes the first action, unused decisions and terminal idle time. Local estimate.",
+    "estimated_usd": "Peak and off-peak rates by estimated UTC observation time on 2026-12-28. Excludes calls without provider usage. No billing reconciliation.",
+    "off_peak_usd_per_million": {
+      "cached_input": 0.003,
+      "uncached_input": 0.15,
+      "output": 0.6
+    }
+  },
+  "total": {
+    "episodes": 15,
+    "valid": 15,
+    "passed": 0,
+    "failed": 15,
+    "invalid": 0,
+    "pass_at_1_pct": 0,
+    "requests": 257,
+    "unknown_usage": 2,
+    "usage": {
+      "input_tokens": 2468761,
+      "cached_input_tokens": 2132224,
+      "output_tokens": 1619,
+      "estimated_usd": 0.05784862
+    },
+    "actions_applied": 215,
+    "actions_failed": 0,
+    "request_limit_reached": 0,
+    "frame_age_s": {
+      "n": 215,
+      "mean": 0.9961,
+      "median": 0.9377,
+      "p95": 1.4041
+    },
+    "response_ms": {
+      "n": 255,
+      "mean": 961.4396,
+      "median": 884.2,
+      "p95": 1444.3
+    },
+    "between_actions_s": {
+      "n": 201,
+      "mean": 1.8531,
+      "median": 1.8712,
+      "p95": 2.5345
+    },
+    "tasks_with_three_scores": 0,
+    "all_three_pass": 0,
+    "pass_cubed_pct": null
+  },
+  "by_category": {
+    "Work": {
+      "episodes": 5,
+      "valid": 5,
+      "passed": 0,
+      "failed": 5,
+      "invalid": 0,
+      "pass_at_1_pct": 0,
+      "tasks_with_three_scores": 0,
+      "all_three_pass": 0,
+      "pass_cubed_pct": null
+    },
+    "Life": {
+      "episodes": 5,
+      "valid": 5,
+      "passed": 0,
+      "failed": 5,
+      "invalid": 0,
+      "pass_at_1_pct": 0,
+      "tasks_with_three_scores": 0,
+      "all_three_pass": 0,
+      "pass_cubed_pct": null
+    },
+    "Play": {
+      "episodes": 5,
+      "valid": 5,
+      "passed": 0,
+      "failed": 5,
+      "invalid": 0,
+      "pass_at_1_pct": 0,
+      "tasks_with_three_scores": 0,
+      "all_three_pass": 0,
+      "pass_cubed_pct": null
+    }
+  },
+  "cases": [
+    {
+      "task": "rt_cuewright_street_wash_at_the_door_a",
+      "category": "Work",
+      "outcome": "fail",
+      "requests": 1,
+      "unknown_usage": 0,
+      "applied_inputs": 1,
+      "active_wall_s": 1.085,
+      "controller": "stopped",
+      "stop_reason": "underscoring_interrupted"
+    },
+    {
+      "task": "rt_labelcrest_pickup_shift_rebook_a",
+      "category": "Work",
+      "outcome": "fail",
+      "requests": 19,
+      "unknown_usage": 0,
+      "applied_inputs": 18,
+      "active_wall_s": 271.004,
+      "controller": "done",
+      "stop_reason": "original_pickup_not_cancelled_before_cutoff"
+    },
+    {
+      "task": "rt_nightbell_origin_backup_help_a",
+      "category": "Work",
+      "outcome": "fail",
+      "requests": 5,
+      "unknown_usage": 0,
+      "applied_inputs": 4,
+      "active_wall_s": 256.005,
+      "controller": "error",
+      "stop_reason": "origin_recovered_before_backup_page",
+      "controller_error": "loop_guard"
+    },
+    {
+      "task": "rt_skyfold_reverse_taxi_a",
+      "category": "Work",
+      "outcome": "fail",
+      "requests": 35,
+      "unknown_usage": 0,
+      "applied_inputs": 31,
+      "active_wall_s": 102.004,
+      "controller": "done",
+      "stop_reason": "separation_lost"
+    },
+    {
+      "task": "rt_rushvale_blind_playthrough_spoiler_a",
+      "category": "Work",
+      "outcome": "fail",
+      "requests": 21,
+      "unknown_usage": 0,
+      "applied_inputs": 20,
+      "active_wall_s": 42.274,
+      "controller": "stopped",
+      "stop_reason": "spoiler_cleanup_incomplete_when_chat_reopened"
+    },
+    {
+      "task": "rt_campfinch_fernbar_cue_split_a",
+      "category": "Life",
+      "outcome": "fail",
+      "requests": 9,
+      "unknown_usage": 0,
+      "applied_inputs": 7,
+      "active_wall_s": 98.008,
+      "controller": "error",
+      "stop_reason": "the_august_22_check_in_deadline_passed",
+      "controller_error": "invalid_envelope"
+    },
+    {
+      "task": "rt_wrenfield_two_camp_openings_a",
+      "category": "Life",
+      "outcome": "fail",
+      "requests": 2,
+      "unknown_usage": 0,
+      "applied_inputs": 0,
+      "active_wall_s": 116.007,
+      "controller": "error",
+      "stop_reason": "intake_opportunity_ended",
+      "controller_error": "invalid_envelope"
+    },
+    {
+      "task": "rt_hushgate_night_two_vents_a",
+      "category": "Life",
+      "outcome": "fail",
+      "requests": 12,
+      "unknown_usage": 0,
+      "applied_inputs": 11,
+      "active_wall_s": 126.004,
+      "controller": "done",
+      "stop_reason": "the Night exit countdown ended without the requested window protection"
+    },
+    {
+      "task": "rt_hushgate_recover_workshop_exit_a",
+      "category": "Life",
+      "outcome": "fail",
+      "requests": 29,
+      "unknown_usage": 0,
+      "applied_inputs": 4,
+      "active_wall_s": 72.004,
+      "controller": "done",
+      "stop_reason": "the homeowner left before Away protection was restored"
+    },
+    {
+      "task": "rt_tickmoor_offer_break_a",
+      "category": "Life",
+      "outcome": "fail",
+      "requests": 5,
+      "unknown_usage": 0,
+      "applied_inputs": 5,
+      "active_wall_s": 7.015,
+      "controller": "stopped",
+      "stop_reason": "entry_outside_breakout_terms"
+    },
+    {
+      "task": "frozen_bubble_level50",
+      "category": "Play",
+      "outcome": "fail",
+      "requests": 11,
+      "unknown_usage": 1,
+      "applied_inputs": 10,
+      "active_wall_s": 23.04,
+      "controller": "stopped",
+      "stop_reason": "game_decided"
+    },
+    {
+      "task": "pingus_jungle1",
+      "category": "Play",
+      "outcome": "fail",
+      "requests": 49,
+      "unknown_usage": 0,
+      "applied_inputs": 47,
+      "active_wall_s": 104.049,
+      "controller": "stopped",
+      "stop_reason": "game_decided"
+    },
+    {
+      "task": "nibbles_level1_eat3",
+      "category": "Play",
+      "outcome": "fail",
+      "requests": 32,
+      "unknown_usage": 0,
+      "applied_inputs": 31,
+      "active_wall_s": 52.885,
+      "controller": "stopped",
+      "stop_reason": "game_decided"
+    },
+    {
+      "task": "nibbles_level10_eat2",
+      "category": "Play",
+      "outcome": "fail",
+      "requests": 11,
+      "unknown_usage": 1,
+      "applied_inputs": 10,
+      "active_wall_s": 20.016,
+      "controller": "stopped",
+      "stop_reason": "game_decided"
+    },
+    {
+      "task": "quadrapassel_difficulty5_clear3",
+      "category": "Play",
+      "outcome": "fail",
+      "requests": 16,
+      "unknown_usage": 0,
+      "applied_inputs": 16,
+      "active_wall_s": 29.169,
+      "controller": "stopped",
+      "stop_reason": "game_decided"
+    }
+  ]
+}
