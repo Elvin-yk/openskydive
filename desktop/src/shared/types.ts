@@ -177,7 +177,8 @@ export interface ClientSettings {
   gateway_monitor_origin?: string;
   grounding_anchor?: boolean;
   share_controls?: boolean;
-  windows_uia?: { status: string; count: number };
+  /** Local control matching on Windows and macOS. */
+  windows_uia?: { status: string; count: number; native_activation?: boolean };
   windows_uia_actions?: boolean;
   max_steps?: number;
   provider: string;

@@ -27,7 +27,7 @@ We rejected PyObjC, which adds a large dependency for a few calls, and a compile
 ## Known gaps
 
 - Letters typed while a Chinese or Japanese input method is active can end up in its composition window.
-- There is no control matching like Windows UI Automation yet.
+- [Control matching through Accessibility](2026-12-27-match-macos-controls-through-accessibility.md) covers the front window. It leaves out the menu bar, open menus, list rows and controls without a name.
 
 ## Migration and rollback
 

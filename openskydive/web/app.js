@@ -786,6 +786,7 @@ function updateConnection(event) {
   $("set-stt-url").placeholder = audio.value === "stream" ? "http://127.0.0.1:17881" : "http://127.0.0.1:8178/v1";
   $("set-gateway-url").placeholder = continuous ? "127.0.0.1:17880" : "127.0.0.1:8780 or wss://team.example.com";
   const uia = !!state.settings?.windows_uia && state.settings.windows_uia.status !== "unavailable"
+    && state.settings.windows_uia.native_activation !== false
     && (route === "direct" || route === "gateway") && !$("set-vision-only").checked
     && $("set-anchor").checked && $("set-policy").value !== "guide";
   const visible = { gateway, direct: !gateway, model, openai, turn, continuous, legacy: route === "legacy",

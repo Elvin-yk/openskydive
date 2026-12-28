@@ -10,7 +10,7 @@ from typing import Any
 from .actions import Action
 from .local_commands import editor_name
 
-WindowId = tuple[int, int]  # HWND and process ID
+WindowId = tuple[int, int]  # HWND or macOS window number, and process ID
 Box = tuple[int, int, int, int]
 ACTIONABLE_ROLES = frozenset({"Button", "CheckBox", "RadioButton", "TabItem", "Hyperlink", "MenuItem", "SplitButton"})
 GENERIC_LABELS = frozenset({

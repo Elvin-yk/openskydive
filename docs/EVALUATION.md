@@ -704,6 +704,17 @@ control, a UTF-16 selection and a change of first responder. This covers
 application-owned controls only. It provides no evidence of permission
 to control another process or of global focus or user takeover.
 
+Run `python -m benchmarks.macos_ax_controls` to check the
+[macOS control reader](../openskydive/backends/mac_ax.py) itself. The
+[fixture](../benchmarks/macos_ax_controls.py) builds an AppKit window in
+its own process, never shows it and passes the reader only that process
+ID. It checks roles, names, states and positions, a password field, a
+control that is scrolled away, the match under a point, the hints, and
+the recheck after a control was disabled, moved or covered. It answers
+the hit test and the focused window for AppKit, which lists only visible
+windows. It sends no input and gives no evidence about other applications
+or their read times. The macOS job and the test suite run it.
+
 ## Linux control check
 
 Run `/usr/bin/python3 -m benchmarks.linux_atspi_smoke` on Ubuntu with

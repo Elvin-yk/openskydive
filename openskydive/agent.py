@@ -3690,16 +3690,18 @@ class AgentEngine:
                 })
                 self.stop_reason = self.stop_reason or "action_declined"
                 return "stopped"
+            focused = turn.window_id if turn is not None else None
+            if isinstance(focused, tuple) and getattr(controls, "restores_focus", False):
+                focused = focused[0]
             if (
-                turn is not None
-                and isinstance(turn.window_id, int)
-                and turn.window_id > 0
+                isinstance(focused, int)
+                and focused > 0
                 and action.type in {"type", "key", "key_down"}
                 and self.runtime.mode == "real"
             ):
                 restore_fn = getattr(self.runtime, "restore_window_focus", None)
                 if callable(restore_fn):
-                    await asyncio.to_thread(restore_fn, turn.window_id)
+                    await asyncio.to_thread(restore_fn, focused)
 
         # Recheck display geometry and protection state before dispatch.
         # Do NOT kill turns on blinking carets, clocks, tooltips, or window title changes.
@@ -3799,6 +3801,7 @@ class AgentEngine:
                 return "replan"
             return await refuse("client_obscured", "A client window moved over the target. No input sent.")
         window = turn.window_id if turn else (controls.foreground() if controls else None)
+        control_moved = False
 
         started = time.perf_counter()
         if focus_blocked_detail is not None:
@@ -3862,9 +3865,19 @@ class AgentEngine:
                         **dispatch_options,
                     )
                 elif controls and turn and action.type in {"click", "double_click", "right_click"}:
+                    # Only the macOS reader looks again here, on the input thread. Without
+                    # evidence of a change it lets the click through.
+                    recheck = getattr(controls, "target_changed", None)
+                    matched = (snapshot.at(action.x, action.y) if recheck and snapshot is not None
+                               and action.x is not None and action.y is not None else None)
+
                     def still_valid() -> bool:
-                        return (self._turn is turn and not self._interrupted(session)
-                                and self.runtime.size == turn.context.screen_size)
+                        nonlocal control_moved
+                        if (self._turn is not turn or self._interrupted(session)
+                                or self.runtime.size != turn.context.screen_size):
+                            return False
+                        control_moved = matched is not None and recheck(snapshot, matched, (action.x, action.y))
+                        return not control_moved
 
                     result = await self.runtime.execute(
                         action, cursor_speed=self.settings.cursor_speed, annotate_ttl_ms=self.settings.annotate_ttl_ms,
@@ -4021,6 +4034,18 @@ class AgentEngine:
                 "code": "input_uncertain", "message": "Typing was interrupted. Check the document before retrying.",
             })
             return "error"
+        if result.cancelled and control_moved:
+            # The pointer moved but no button was pressed. Look again once, then stop.
+            self._cursor_baseline = self._safe_cursor_pos()
+            session.history[-1]["cause"] = "control_changed"
+            if len(session.history) > 1 and session.history[-2].get("cause") == "control_changed":
+                await self._emit("error", {
+                    "code": "control_changed", "cause": "control_mismatch",
+                    "message": "The target changed again before the click. No input sent.",
+                })
+                return "error"
+            await self._emit("reobserve", {"reason": "control_retry", "step": step_no})
+            return "replan"
         if result.cancelled:
             return "stopped"
         annotate_burst_pending = (

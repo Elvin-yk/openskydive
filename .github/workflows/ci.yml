@@ -116,6 +116,7 @@ jobs:
           PY
           xcrun clang -fobjc-arc -framework Cocoa benchmarks/macos_ax_smoke.m -o "$RUNNER_TEMP/ax-smoke"
           "$RUNNER_TEMP/ax-smoke"
+          python -m benchmarks.macos_ax_controls
       - name: Demo CLI doctor
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
         run: python -m openskydive doctor --demo

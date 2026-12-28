@@ -403,7 +403,10 @@ def create_app(
         data = settings.public_dict(gateway_mode=engine.using_gateway)
         controls = getattr(runtime, "controls", None)
         if controls is not None:
+            # The key also describes the macOS reader, which has no native activation to offer.
             data["windows_uia"] = {"status": controls.status, "count": controls.count}
+            if not getattr(controls, "native_activation", True):
+                data["windows_uia"]["native_activation"] = False
         if not engine.using_gateway:
             data["provider_defaults"] = choices
         data["gateway_monitor_origin"] = _gateway_monitor_origin()

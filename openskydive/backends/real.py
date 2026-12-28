@@ -554,6 +554,10 @@ class RealRuntime(Runtime):
             from .windows_uia import WindowsControls
             self.controls = WindowsControls(self._foreground_identity, self._top_window, self._taskbar_identity,
                                             keyboard_focus=self._keyboard_focus)
+        elif IS_MAC:
+            from .mac_ax import MacControls
+            self.controls = MacControls(self._foreground_identity_mac, self._solid_windows_mac,
+                                        lambda: mac_access()["accessibility"] is True)
 
     # ------------------------------------------------------------------ basics
     def _detect_size(self) -> tuple[int, int]:

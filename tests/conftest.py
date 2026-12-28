@@ -2,7 +2,7 @@
 
 import pytest
 
-from openskydive.backends import mac_native
+from openskydive.backends import mac_ax, mac_native
 
 
 @pytest.fixture(autouse=True)
@@ -16,3 +16,5 @@ def no_real_desktop(monkeypatch):
     monkeypatch.setattr(mac_native.PointerMonitor, "start", lambda self: False)
     monkeypatch.setattr(mac_native.ScreenGrabber, "_grab", lambda *_args: None)
     monkeypatch.setattr(mac_native, "activate", lambda pid: False)
+    # Every accessibility read of another application's controls starts here.
+    monkeypatch.setattr(mac_ax.Elements, "application", refuse)
