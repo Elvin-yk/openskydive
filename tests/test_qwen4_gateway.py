@@ -24,6 +24,7 @@ from openskydive.action_codec_v2 import confidence_tokens, encode_chunk_v2
 from openskydive.cli import _run_gateway, build_parser
 from openskydive.client.gateway_client import GatewayClient
 from openskydive.config import DIRECT_PROVIDERS, Settings
+from openskydive.drawing import DRAWING_GUIDE, drawing_instructions
 from openskydive.gateway import (
     AdapterRegistry,
     Qwen4Adapter,
@@ -326,6 +327,21 @@ def test_qwen4_image_budget_prompt_order_and_format_instructions():
         task="Click OK", screen_size=(1280, 720), fmt="compact", accept_confidence=False
     )
     assert "Confidence is optional" not in user_no_conf
+
+
+@pytest.mark.parametrize("fmt", ["compact", "json"])
+def test_qwen4_drawing_prompt_only_advertises_negotiated_overlay_input(fmt):
+    mark = "circle 500 400 15"
+    system, user = build_qwen4_messages(
+        "data:image/jpeg;base64,AA==", task="Draw a sketch", screen_size=(1280, 720),
+        instructions=drawing_instructions("", compact=fmt == "compact"), history=[mark, mark],
+        allowed_actions=("click", "annotate", "ask", "done"), max_actions=3, fmt=fmt,
+    )
+    text = user["content"][-1]["text"]
+    assert "Allowed action types for this session: annotate, ask, done." in system["content"]
+    assert "norm1000" in system["content"] and "open_app" not in system["content"]
+    assert text.count(DRAWING_GUIDE) == 1 and "1 to 3" in text
+    assert f"Delivered overlay marks (Compact):\n{mark}\n{mark}\n" in text
 
 
 def test_qwen4_history_canonicalizes_key_aliases_without_task_keyword_rules():

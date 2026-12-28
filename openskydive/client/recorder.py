@@ -12,11 +12,15 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..config import default_home, write_private_file
+from ..drawing import DRAWING_GUIDE, drawing_history, drawing_note
 from ..protocol import ACTIONS_SCHEMA_VERSION, COORDINATE_SPACE
 from .evidence import ActionEvidence
+
+if TYPE_CHECKING:
+    from .turns import Turn
 
 _SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_.-]+")
 
@@ -84,6 +88,43 @@ class TrajectoryRecorder:
             rel = f"frames/frame_{frame_seq:05d}.jpg"
             (self.root / rel).write_bytes(jpeg_bytes)
             return rel
+
+    def record_drawing_turn(
+        self, turn: Turn, *, planner: str, provider: str, model: str, spoken: bool, outcome: str, interrupted: bool,
+    ) -> None:
+        """Link a model request to its proposal and the separate per-step receipts.
+
+        Never serialize the context directly. It can contain private system
+        instructions, memories, screen metadata and unrelated desktop history.
+        """
+        ctx = turn.context
+        if not ctx.drawing:
+            return
+        gateway = planner in {"continuous", "step", "realtime"}
+        codec = "gateway_norm1000" if gateway else ctx.coordinate_source or "direct"
+        meta = ctx.metadata
+        proposal = turn.drawing_proposal or []
+        if any(a.get("type") not in ("annotate", "ink", "ask", "done") for a in proposal):
+            proposal = []
+        entry = {
+            "frame_seq": turn.obs_seq, "first_step": ctx.step, "revision": turn.revision,
+            "task": ctx.task, "corrections": ctx.corrections, "spoken": spoken,
+            "planner": planner, "provider": provider, "codec": codec,
+            "model": model if re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", model) else None,
+            "screen_size": list(ctx.screen_size), "pixel_frame": None if gateway else list(ctx.pixel_frame),
+            "coordinate_space": COORDINATE_SPACE, "action_schema": ACTIONS_SCHEMA_VERSION,
+            "history": drawing_history(ctx.history, ctx.screen_size, None),
+            "drawing_marks": meta.get("drawing_marks", 0), "drawing_targets": meta.get("drawing_targets"),
+            "instructions": DRAWING_GUIDE,
+            "observation": drawing_note(meta, tool_capacity=ctx.draw_limit if codec == "draw_pixel" else None),
+            "proposal": proposal, "outcome": outcome, "interrupted": interrupted,
+            "rejection": meta.get("rejection"), "retry": meta.get("retry_envelope") is True,
+        }
+        with self._writer:
+            if self._revoked.is_set() or self._finished:
+                return
+            with (self.root / "drawing_turns.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     def record_step(
         self,

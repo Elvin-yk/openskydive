@@ -745,23 +745,6 @@ def _ellipse_axes(item: dict[str, Any]) -> tuple[float, float, float, float, flo
     return x0 + rx, y0 + ry, rx * c, rx * s, -ry * s, ry * c
 
 
-def _detail_probes(item: dict[str, Any]) -> list[tuple[float, float]]:
-    """Sample the center and eight interior positions in the rotated oval."""
-    if item["shape"] == "circle":
-        cx, cy, ux, vy = item["x"], item["y"], item["radius"], item["radius"]
-        uy = vx = 0
-    else:
-        cx, cy, ux, uy, vx, vy = _ellipse_axes(item)
-    if min(math.hypot(ux, uy), math.hypot(vx, vy)) < 3:
-        return []
-    probes = [(cx, cy)]
-    for i in range(8):
-        angle = (i + 0.5) * math.tau / 8
-        a, b = math.cos(angle) * 0.7, math.sin(angle) * 0.7
-        probes.append((cx + a * ux + b * vx, cy + a * uy + b * vy))
-    return probes
-
-
 def _ellipse_points(item: dict[str, Any]) -> list[tuple[float, float]]:
     """Sample for the raster overlay and hit tests only. The action retains its box."""
     cx, cy, ux, uy, vx, vy = _ellipse_axes(item)
@@ -1385,61 +1368,6 @@ class OverlayEngine:
             items = self._canvases[self._active_canvas].items
             held = self._drawing_items or set()
             return tuple(item["id"] for item in items if id(item) in held)
-
-    def last_drawing_id(self) -> str | None:
-        with self._lock:
-            items = self._canvases[self._active_canvas].items
-            if items and self._drawing_items and id(items[-1]) in self._drawing_items:
-                return items[-1].get("id")
-            return None
-
-    def drawing_occluded(self, item_id: str | None) -> bool:
-        """Allow a detail to be restored if a later fill covers its center."""
-        with self._lock:
-            if not item_id or not self._drawing_items:
-                return False
-            center = None
-            for item in self._canvases[self._active_canvas].items:
-                if id(item) not in self._drawing_items:
-                    continue
-                if item.get("id") == item_id:
-                    bounds = self._item_bbox(item)
-                    if bounds:
-                        x0, y0, x1, y1 = bounds
-                        point = ((x0 + x1) / 2, (y0 + y1) / 2)
-                        center = point if self._item_erased_by(item, [point], 0) else None
-                elif center and item.get("fill") and self._item_erased_by(item, [center], 0):
-                    return True
-            return False
-
-    def covered_drawing_detail(self, count: int) -> bool:
-        """Check the just-delivered group only. Preserve intentional paint order."""
-        with self._lock:
-            if count < 2 or not self._drawing_items:
-                return False
-            group = self._canvases[self._active_canvas].items[-count:]
-            fills = [
-                item for item in group
-                if id(item) in self._drawing_items and item.get("kind") == "annotation"
-                and item.get("shape") in {"circle", "ellipse", "rect"}
-                and item.get("fill") and _rgba(item["fill"])[3] == 255
-            ]
-            for index, item in enumerate(fills[:-1]):
-                if item["shape"] == "rect" or item.get("text"):
-                    continue
-                probes = _detail_probes(item)
-                if not probes:
-                    continue
-                # Only the topmost solid fill at each point matters. Matching
-                # paint or any exposed sample makes the evidence inconclusive.
-                later = fills[index + 1:]
-                for point in probes:
-                    top = next((cover for cover in reversed(later) if self._item_erased_by(cover, [point], 0)), None)
-                    if top is None or top["fill"] == item["fill"]:
-                        break
-                else:
-                    return True
-            return False
 
     def finish_drawing(self, ttl_ms: int, *, now: float | None = None) -> None:
         """Start the normal display timeout together for the remaining marks."""

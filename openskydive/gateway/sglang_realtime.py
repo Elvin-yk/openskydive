@@ -58,7 +58,10 @@ from ..actions import Action, ActionError, ParsedPlan, parse_plans
 logger = logging.getLogger("openskydive.gateway.sglang")
 from ..compact_v2 import SYSTEM_PROMPT_COMPACT, compact_system_prompt, parse_compact_commands_v2
 from ..control_hints import control_context
-from ..drawing import DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_sequence, drawing_action_limit, drawing_budget, drawing_instructions
+from ..drawing import (
+    MAX_DRAWING_ACTIONS, drawing_action_limit, drawing_budget, drawing_history, drawing_instructions,
+    drawing_point_limit, drawing_sequence,
+)
 from ..protocol.client_v2 import build_profile, parse_response_v2
 from ..json_stream import JsonObjectStream
 from ..protocol import (
@@ -71,8 +74,8 @@ from ..protocol import (
     ProtocolError,
 )
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES, NORM_MAX
-from ..providers.action_schema import V3_GUIDE, action_properties
-from ..providers.base import ActionEnvelopeError, history_feedback
+from ..providers.action_schema import INK_GUIDE, V3_GUIDE, action_properties
+from ..providers.base import ActionEnvelopeError
 from ..providers.sse import iter_sse_data
 from .adapters import (
     AdapterCapabilities,
@@ -132,6 +135,10 @@ _ANNOTATION_REGEX = (
     r"|ask [^ \n;][^\n;]*)"
 )
 _REVIEW_REGEX = r"(done( [^ \n;][^\n;]*)?|ask [^ \n;][^\n;]*)"
+_DRAWING_COMMAND = (
+    r"((annotate|pen[2-7]?|ink|polyline|arc|line|box|circle|ellipse|label|platter|text1|ask) [^\n]+"
+    r"|done( [^\n]+)?)"
+)
 
 
 def _compact_constraint(metadata: dict[str, Any]) -> str:
@@ -140,7 +147,8 @@ def _compact_constraint(metadata: dict[str, Any]) -> str:
     if metadata.get("requires_annotation") is True:
         return _ANNOTATION_REGEX
     if metadata.get("drawing") is True:
-        return rf"{SGLANG_COMPACT_REGEX}(\n{_CMD_PATTERN})?"
+        extra = drawing_action_limit(metadata) - 1
+        return rf"(think: [^\n]+\n)?{_DRAWING_COMMAND}(\n{_DRAWING_COMMAND}){{0,{extra}}}"
     return SGLANG_COMPACT_REGEX
 
 SGLANG_JSON_NORM1000_SYSTEM_PROMPT = """You are OpenSkydive, a fast real-time desktop agent.
@@ -348,6 +356,15 @@ SGLANG_ACTION_JSON_SCHEMA: dict[str, Any] = {
     },
     "required": ["thought", "message", "actions"],
 }
+
+
+def _drawing_schema(metadata: dict[str, Any], frame_size: tuple[int, int]) -> dict[str, Any]:
+    fields = action_properties(frame_size=frame_size, drawing_limit=drawing_point_limit(metadata))
+    actions = {
+        "type": "array", "minItems": 1, "maxItems": drawing_action_limit(metadata),
+        "items": {**_SGLANG_SINGLE_ACTION_SCHEMA, "properties": fields},
+    }
+    return {"type": "object", "properties": {"actions": actions}, "required": ["actions"], "additionalProperties": False}
 
 
 def _chat_completions_url(base_url: str) -> str:
@@ -742,6 +759,7 @@ class SGLangRealtimeSession(AdapterSession):
         coord_space: str = "pixels",
         observation: str = "",
         text_submitted: bool = False,
+        drawing: bool = False,
     ) -> dict[str, Any]:
         stop_condition = self._extract_stop_condition(self.cfg.task, user_messages)
         if self.fmt == "ui-tars":
@@ -846,9 +864,11 @@ class SGLangRealtimeSession(AdapterSession):
                         'If the target app is not visible or not focused, use {"type":"open_app","text":"<AppName>"} '
                         '(or press key "win", type the app name, and press enter) instead of guessing coordinates.'
                     )
-            if self.cfg.instructions.strip():
+            if not drawing and self.cfg.instructions.strip():
                 lines.append(f"Custom instructions: {self.cfg.instructions.strip()}")
-            if history_lines:
+            if drawing and history_lines:
+                lines.extend(["Delivered overlay marks (Compact):", *history_lines])
+            elif history_lines:
                 lines.append("Previous steps:")
                 lines.extend(f"- {h}" for h in history_lines[-8:])
             if user_messages:
@@ -877,7 +897,7 @@ class SGLangRealtimeSession(AdapterSession):
             lines.append("The requested text has already been sent once. Inspect the result. "
                          "Reply done if visible or ask if uncertain. Do not input the text again.")
         if self.fmt == "compact":
-            lines.append("Reply with Compact drawing commands only." if DRAWING_GUIDE in observation
+            lines.append("Reply with Compact drawing commands only." if drawing
                          else "What is the next action? Reply with one compact command line only.")
         elif self.fmt == "ui-tars":
             lines.append("What is the next action? Reply with Thought: and Action: only.")
@@ -955,6 +975,7 @@ class SGLangRealtimeSession(AdapterSession):
 
     def _build_payload(
         self, messages: list[dict[str, Any]], *, temperature: float = 0.0, compact_regex: str = SGLANG_COMPACT_REGEX,
+        drawing_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         is_compact = self.fmt == "compact"
         max_tok = self.compact_max_tokens if is_compact else (128 if self.fmt == "ui-tars" else self.json_max_tokens)
@@ -977,7 +998,7 @@ class SGLangRealtimeSession(AdapterSession):
                     "type": "json_schema",
                     "json_schema": {
                         "name": "openskydive_action",
-                        "schema": SGLANG_ACTION_JSON_SCHEMA,
+                        "schema": drawing_schema or SGLANG_ACTION_JSON_SCHEMA,
                     },
                 }
         return payload
@@ -997,6 +1018,7 @@ class SGLangRealtimeSession(AdapterSession):
         temperature: float = 0.0,
         compact_regex: str = SGLANG_COMPACT_REGEX,
         drawing_tokens: int = 0,
+        drawing_schema: dict[str, Any] | None = None,
     ) -> AsyncIterator[tuple[str, Any]]:
         """Stream token deltas and usage from SGLang with automatic 400/422 capability fallback."""
         http = self._ensure_http()
@@ -1006,7 +1028,8 @@ class SGLangRealtimeSession(AdapterSession):
         for _attempt in range(4):
             if cancel_ev.is_set():
                 raise asyncio.CancelledError()
-            payload = self._build_payload(cur_messages, temperature=temperature, compact_regex=compact_regex)
+            payload = self._build_payload(cur_messages, temperature=temperature, compact_regex=compact_regex,
+                                          drawing_schema=drawing_schema)
             if drawing_tokens:
                 payload["max_tokens"] = max(drawing_tokens, payload["max_tokens"])
             pending: list[str] = []
@@ -1108,23 +1131,21 @@ class SGLangRealtimeSession(AdapterSession):
         w, h = frame.width, frame.height
 
         drawing = req.metadata.get("drawing") is True and self.fmt in {"compact", "json"}
-        hist_lines: list[str] = []
-        for item in req.history[-10:]:
-            if isinstance(item, str):
-                hist_lines.append(item)
-                continue
-            if not isinstance(item, dict):
-                continue
-            if drawing:
-                desc, detail = history_feedback(
-                    item, normalized=normalized, screen_size=(frame.screen_width, frame.screen_height),
-                    frame_size=None if normalized else (w, h),
-                )
-            else:
+        if drawing:
+            hist_lines = drawing_history(req.history, (frame.screen_width, frame.screen_height),
+                                         None if normalized else (w, h))
+        else:
+            hist_lines = []
+            for item in req.history[-10:]:
+                if isinstance(item, str):
+                    hist_lines.append(item)
+                    continue
+                if not isinstance(item, dict):
+                    continue
                 desc = item.get("describe") or item.get("action", {}).get("type", "?")
                 detail = item.get("detail", "")
-            ok = "ok" if item.get("ok") else "FAILED"
-            hist_lines.append(f"{desc} -> {ok}: {detail}")
+                ok = "ok" if item.get("ok") else "FAILED"
+                hist_lines.append(f"{desc} -> {ok}: {detail}")
 
         audio_wav_b64: str | None = None
         if self._audio_pending and len(self._audio_buf) >= 2:
@@ -1147,8 +1168,6 @@ class SGLangRealtimeSession(AdapterSession):
         observation = control_context(
             req.metadata, pixels=None if coord_space == "norm1000" else (frame.width, frame.height),
         )
-        if drawing:
-            observation = drawing_instructions(observation, compact=self.fmt == "compact")
         if observation:
             # The table belongs to this image alone. Never append it to a Radix prefix.
             self._messages = [self._messages[0]]
@@ -1176,7 +1195,7 @@ class SGLangRealtimeSession(AdapterSession):
         effective_user_messages = (
             list(req.user_messages) if is_incremental else list(self._session_user_messages[-6:])
         )
-        active_window = str(req.metadata.get("active_window") or "").strip()
+        active_window = "" if drawing else str(req.metadata.get("active_window") or "").strip()
         mode_name = str(req.metadata.get("mode") or self.cfg.metadata.get("mode") or "").lower()
         is_real_desktop = mode_name == "real" and not drawing
         repeat_warning = "" if drawing else self._detect_repeat_warning(list(req.history))
@@ -1213,11 +1232,21 @@ class SGLangRealtimeSession(AdapterSession):
             coord_space=coord_space,
             observation=observation,
             text_submitted=req.metadata.get("text_submitted") is True,
+            drawing=drawing,
         )
 
         # Build candidate message list without mutating self._messages until turn succeeds
         # (transactional Radix prefix protection: cancelled/failed turns never poison history).
-        if self.fmt == "ui-tars":
+        drawing_schema = None
+        if drawing:
+            # The ordinary desktop prompt and constraints carry smaller limits
+            # and application inputs. Use the negotiated drawing profile here.
+            prompt = drawing_instructions(self.cfg.instructions, compact=self.fmt == "compact")
+            if self.fmt == "json":
+                prompt += '\nReturn one JSON object {"actions":[...]} in paint order.\n' + INK_GUIDE
+                drawing_schema = _drawing_schema(req.metadata, (NORM_MAX + 1,) * 2 if normalized else (w, h))
+            req_messages = [{"role": "system", "content": prompt}, user_msg]
+        elif self.fmt == "ui-tars":
             req_messages = [*self._text_turn_history, user_msg]
         elif use_stateful:
             req_messages = [*self._messages, user_msg]
@@ -1243,7 +1272,8 @@ class SGLangRealtimeSession(AdapterSession):
         stream = self._stream_sglang(
             req_messages, cancel_ev, temperature=turn_temp,
             compact_regex=_compact_constraint(req.metadata),
-            **({"drawing_tokens": drawing_budget(req.metadata, 0, compact=self.fmt == "compact")} if drawing else {}),
+            drawing_schema=drawing_schema,
+            drawing_tokens=drawing_budget(req.metadata, 0, compact=self.fmt == "compact") if drawing else 0,
         )
         try:
             async for kind, payload in stream:
@@ -1356,7 +1386,8 @@ class SGLangRealtimeSession(AdapterSession):
 
             if drawing:
                 frame_size = {"width": w, "height": h}
-                profile = build_profile(format=self.fmt, coord_space=coord_space, confidence=True,
+                profile = build_profile(format=self.fmt, coord_space=COORDINATE_SPACE if normalized else "pixel",
+                                        confidence=True,
                                         frame=None if normalized else frame_size, max_actions=drawing_action_limit(req.metadata))
                 try:
                     reply = parse_response_v2("".join(full_text_parts), profile, frame=frame_size)

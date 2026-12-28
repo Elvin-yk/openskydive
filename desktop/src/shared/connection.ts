@@ -58,7 +58,7 @@ export const API_SERVICES: ApiService[] = [
     // Tool calls would have to return each model's own reasoning records on the next step.
     output: "json_object" },
   { id: "deepseek", name: "DeepSeek", provider: "deepseek", url: "https://api.deepseek.com/v1",
-    models: ["deepseek-flash"], output: "compact" },
+    models: ["deepseek-flash"], output: "tools" },
   { id: "qwen", name: t("Qwen · Alibaba Cloud"), provider: "openai", url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     intl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", models: ["qwen3.7-plus"] },
   { id: "ollama", name: "Ollama", provider: "openai", url: "http://127.0.0.1:11434/v1",
@@ -695,7 +695,7 @@ export function applyUiMode(
       provider: deepseek.provider,
       baseUrl: deepseek.url,
       model: deepseek.models[0],
-      output: deepseek.output || "compact",
+      output: deepseek.output || "tools",
       apiKey: "",
     };
     return editConnection(candidate, autoVoiceForMode({ ...candidate, voice: draft.voice }, "cloud_a", saved), saved);
@@ -745,7 +745,7 @@ export function initialWelcomeDraft(saved: ClientSettings): ConnectionDraft {
       provider: deepseek.provider,
       baseUrl: deepseek.url,
       model: deepseek.models[0],
-      output: deepseek.output || "compact",
+      output: deepseek.output || "tools",
     } : {}),
     ...localAsrFields(),
   };

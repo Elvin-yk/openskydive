@@ -1476,7 +1476,7 @@ test("simplified 3-mode helpers derive state without persisting preset names", (
   const welcome = initialWelcomeDraft(fresh);
   assert.equal(uiModeOf(welcome), "cloud_a");
   assert.equal(welcome.provider, "deepseek");
-  assert.equal(welcome.output, "compact");
+  assert.equal(welcome.output, "tools");
   assert.equal(welcome.voice, "stream");
   assert.equal(welcome.sttUrl, LOCAL_ASR);
   assert.equal(welcome.clearSttKey, true);
@@ -1513,7 +1513,7 @@ test("simplified 3-mode helpers derive state without persisting preset names", (
   const backCloud = applyUiMode(localB, "cloud_a", fresh, { cloud_a: welcome });
   assert.equal(uiModeOf(backCloud), "cloud_a");
   assert.equal(backCloud.provider, "deepseek");
-  assert.equal(backCloud.output, "compact");
+  assert.equal(backCloud.output, "tools");
   assert.equal(backCloud.voice, "stream");
   assert.equal(backCloud.sttUrl, LOCAL_ASR);
 

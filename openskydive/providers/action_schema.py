@@ -18,7 +18,7 @@ SHAPE_GUIDE = (
     'Use type "annotate" with one shape and its fields.\n'
     'circle uses center x,y and radius. arc adds start_degrees and end_degrees clockwise from the right.\n'
     'line and arrow use endpoints x,y and to_x,to_y. rect, highlight, platter and ellipse use opposite '
-    'corners x,y and to_x,to_y. For an oval or petal choose ellipse. Give its unrotated box. '
+    'corners x,y and to_x,to_y. For ellipse give its unrotated box (cx-rx,cy-ry) and (cx+rx,cy+ry). '
     'Only ellipse accepts rotation_degrees in [-360,360], clockwise about the center, default 0.\n'
     'polyline uses at least two points for sharp corners. Repeat the first point to close. '
     'label and text use x,y and text. '
@@ -31,6 +31,19 @@ INK_GUIDE = (
     '"points":[[x1,y1],[x2,y2],...]} with a short list of ordered integer pairs. '
     'Use the same point format for polyline. Optional color "#RRGGBB" and positive width. '
     'Ink only marks the assistant overlay.'
+)
+DRAW_TOOL_GUIDE = (
+    "Call draw once. Put the complete composition in actions in paint order. "
+    "Use type=annotate with a shape. For circle use center x,y and radius. "
+    "For arc add start_degrees and end_degrees. For ellipse use center x,y and positive integer "
+    "horizontal and vertical radii rx,ry. Only ellipse accepts rotation_degrees about its center. "
+    "For line and arrow give endpoints x,y and to_x,to_y. For rect, highlight and platter give opposite corners. "
+    "For polyline give points [[x,y],...] and repeat the first pair to close. For a smooth stroke use "
+    "type=ink, tool=pen and points [[x,y],...]. For label or text give x,y and text. "
+    "Use color and width for open strokes. Set fill and stroke together on a solid shape. "
+    "Colors use #RRGGBB or #RRGGBBAA. Include only fields for the chosen mark. "
+    "After the last mark append type=done. For clarification send only type=ask with text. "
+    "Prior mark receipts describe ellipse boxes with opposite corners. Submit new ellipses with center and radii."
 )
 V3_GUIDE = (
     INK_GUIDE + '\n'
@@ -87,6 +100,22 @@ def action_properties(*, frame_size: tuple[int, int] | None = None, drawing_limi
         keys = (ACTION_FIELDS["annotate"] | ACTION_FIELDS["ink"]) - {"canvas_id", "op"}
         return {key: field for key, field in props.items() if key in keys}
     return props
+
+
+def draw_tool(frame_size: tuple[int, int], *, point_limit: int, action_limit: int) -> dict[str, Any]:
+    """A direct model codec. Radius fields exist only inside this function call."""
+    props = action_properties(frame_size=frame_size, drawing_limit=point_limit)
+    for key in ("id", "ttl_ms", "speed"):
+        props.pop(key, None)
+    for key, extent in zip(("rx", "ry"), frame_size):
+        props[key] = {"type": "integer", "minimum": 1, "maximum": (extent - 1) // 2}
+    item = {"type": "object", "properties": props, "required": ["type"], "additionalProperties": False}
+    actions = {"type": "array", "items": item, "minItems": 1, "maxItems": action_limit}
+    return {"type": "function", "function": {
+        "name": "draw", "description": "Paint vector marks on the current overlay in list order.",
+        "parameters": {"type": "object", "required": ["actions"], "additionalProperties": False,
+                       "properties": {"actions": actions}},
+    }}
 
 
 def structured_action_variants(ctx) -> list[dict[str, Any]]:

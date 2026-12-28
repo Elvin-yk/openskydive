@@ -419,6 +419,13 @@ def _parse_command_line(raw: str, width: int | None, height: int | None) -> Acti
     rest = after_head.strip()
     tokens = rest.split()
 
+    # Brackets in a command signature denote optional fields. If a model copies
+    # them, reject the malformed option before it can be parsed as a caption.
+    if (cmd in {"box", "line", "ellipse", "circle", "arc", "platter"}
+            or (cmd == "annotate" and tokens and tokens[0].lower() != "text")):
+        if any(re.match(r"\[(?:color|width|fill|stroke|rotation_degrees)=", tok) for tok in tokens):
+            raise ActionError("shape options require bare name=value without brackets")
+
     if cmd == "open_app":
         if not rest:
             raise ActionError("open_app requires TEXT")
