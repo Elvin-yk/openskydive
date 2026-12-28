@@ -23,7 +23,7 @@ SHAPE_GUIDE = (
     'polyline uses at least two points for sharp corners. Repeat the first point to close. '
     'label and text use x,y and text. '
     'Use color and positive width for lines. A closed shape can have fill for the interior and stroke for '
-    'the outline. These are color fields on the annotation. Use #RRGGBB.'
+    'the outline. These are color fields on the annotation. Use #RRGGBB or #RRGGBBAA for transparency.'
 )
 INK_GUIDE = (
     SHAPE_GUIDE + '\n'

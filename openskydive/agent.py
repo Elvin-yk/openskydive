@@ -1727,6 +1727,8 @@ class AgentEngine:
                 drawing_feedback=session.drawing_feedback,
                 drawing_action_limit=min(MAX_DRAWING_ACTIONS, self.settings.max_steps - session.step),
             )
+            if not session.spoken:
+                meta["drawing_targets"] = session.scope.multi_location
         elif session.pending_inspect_crop is not None:
             crop_box = session.pending_inspect_crop
             session.pending_inspect_crop = None

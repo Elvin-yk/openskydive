@@ -23,6 +23,7 @@ from openskydive.backends.virtual import VirtualRuntime
 from openskydive.backends.windows_uia import WindowsControls
 from openskydive.client.gateway_client import GatewayClient, GatewayConnectionError
 from openskydive.config import Settings
+from openskydive.drawing import SKETCH_GUIDE, TARGET_GUIDE
 from openskydive.gateway import AdapterRegistry, create_gateway_app
 from openskydive.gateway.continuous import ContinuousInput
 from openskydive.gateway.local_omni import LocalOmniAdapter, TurnCancelledError, _LocalOmniRuntime
@@ -707,6 +708,9 @@ def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native)
             assert probe.budgets == [384, 768, 384, 384]
             assert "already drawn" in probe.observations[-1]
             assert "1 drawing action" in probe.observations[-1]
+            assert SKETCH_GUIDE in probe.observations[-1]
+            assert (TARGET_GUIDE in probe.observations[-1]) == native
+            assert "(cx-rx,cy-ry)" in probe.instructions[-1]
             assert "bare name=value" in probe.instructions[-1]
             runtime.execute.assert_awaited_once()
             stroke = runtime.execute.await_args.args[0]
@@ -805,7 +809,7 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(c
             history = "\n".join(kwargs["history_lines"])
             # Report the delivered points. On an 800-pixel screen, y=400
             # maps to pixel 320 and back to 401 in inclusive norm1000.
-            assert "ellipse box=200,200..400,401 center=300,300" in history
+            assert "ellipse box=200,200..400,401 center=300,300.5 radii=100,100.5" in history
             assert "pen 100,501..900,501" in history
             assert "1151,400" not in history
             return "done Finished", 10, 4, 0

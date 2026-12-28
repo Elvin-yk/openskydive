@@ -1410,7 +1410,8 @@ class _LocalOmniSession(AdapterSession):
         if drawing:
             instructions = drawing_instructions(instructions, compact=self.runtime.compact)
         elif spoken_start:
-            instructions += ("\nFor free drawing start with one exact shape or short pen stroke. "
+            instructions += ("\nFor free drawing plan the whole silhouette. Start with one background outline "
+                             "or a short smooth pen stroke, leaving foreground details for later. "
                              "Later images show the desktop with your overlay marks. To point at a desktop target, "
                              "use a circle with a label and no radius. Only open a drawing app if requested.")
             if req.metadata.get("retry_truncated"):

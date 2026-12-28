@@ -18,7 +18,7 @@ from openskydive.backends.overlay_engine import OverlayEngine
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.client.scope import TaskScope
 from openskydive.config import Settings
-from openskydive.drawing import DRAWING_GUIDE, bracketed_style, stroke_key
+from openskydive.drawing import DRAWING_GUIDE, SKETCH_GUIDE, TARGET_GUIDE, bracketed_style, drawing_note, stroke_key
 from openskydive.providers.base import ActionEnvelopeError, PlanContext, Provider, ProviderError
 from openskydive.store import Store
 
@@ -128,6 +128,34 @@ class CleanCapture(VirtualRuntime):
 
     async def capture(self):
         return Image.new("RGB", self.size, "#10d755")
+
+
+@pytest.mark.parametrize("task,targets", [("请圈出Notes和Files图标", True), ("Draw a kite", False)])
+def test_current_drawing_intent_selects_one_guide_without_changing_permissions(task, targets):
+    async def run():
+        runtime, store = CleanCapture(), Store(":memory:")
+        model = DrawingScript([
+            dict(type="annotate", shape="circle", x=400, y=300, radius=20),
+            dict(type="annotate", shape="circle", x=500, y=300, radius=20),
+            dict(type="done", text="Marked"),
+        ])
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False, vision_only=True),
+                             runtime, store, provider=model)
+        try:
+            result = await engine.run_task(task)
+            assert result["status"] == "done"
+            first = model.frames[0]
+            assert first.drawing and first.metadata["read_only"]
+            note = drawing_note(first.metadata)
+            assert (TARGET_GUIDE in note) == targets
+            assert (SKETCH_GUIDE in note) != targets
+            assert "at most 7 marks then done" in note
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
 
 
 def test_unavailable_space_is_marked_before_the_first_stroke_and_only_inside_masks():
@@ -711,6 +739,9 @@ def test_ellipse_reaches_the_next_screenshot_as_one_native_mark(format):
                 assert keyword in prompt
             assert prompt.count(DRAWING_GUIDE) == 1
             assert "current desktop plus your visible marks" in prompt
+            assert "(cx-rx,cy-ry)" in prompt and "(cx+rx,cy+ry)" in prompt
+            assert SKETCH_GUIDE in str(payload["messages"][-1])
+            assert TARGET_GUIDE not in str(payload["messages"][-1])
             for irrelevant in ("Ctrl+A", "mouse and keyboard", "512 ordered"):
                 assert irrelevant not in prompt
             if format in {"json_schema", "tools"}:
