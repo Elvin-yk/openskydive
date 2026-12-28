@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from ..actions import (
     rescale_action_to_screen,
 )
 from ..control_hints import control_context
+from ..diagnostics import redact
 from ..drawing import (
     DRAWING_REPAIRS, JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_action_limit, drawing_history,
     drawing_instructions, drawing_repair, mark_receipt,
@@ -56,7 +58,7 @@ class ProviderError(RuntimeError):
 
 
 class ActionEnvelopeError(ProviderError):
-    """A complete response was rejected before exposing any action."""
+    """A response was rejected before exposing any action."""
 
     diagnostics = {
         reason: f"Invalid action envelope ({reason})."
@@ -69,6 +71,18 @@ class ActionEnvelopeError(ProviderError):
         super().__init__(self.diagnostics[reason])
         self.reason = reason
         self.outcome = "premature_done" if reason == "premature_done" else "invalid_envelope"
+        self.details: dict[str, Any] = {}
+
+    def at_action(self, index: int, *fields: str) -> ActionEnvelopeError:
+        """Attach bounded local diagnostics without changing the gateway error message."""
+        self.details["action_index"] = index
+        if fields:
+            # A key can contain arbitrary model output. Never log values or free-form keys.
+            self.details["fields"] = [
+                redact(name) if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", name) else "<redacted>"
+                for name in sorted(fields)[:4]
+            ]
+        return self
 
     @classmethod
     def from_message(cls, message: str) -> ActionEnvelopeError | None:

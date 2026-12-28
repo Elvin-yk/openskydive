@@ -698,7 +698,7 @@ def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native)
                 probe.hold.clear()
                 result = await asyncio.wait_for(task, 6)
                 assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
-                assert "8 points" in probe.observations[1]
+                assert "24 points" in probe.observations[1]
                 # The local preview independently subscribes to desktop frames.
                 # Inspect every frame reaching the model, including background prefill.
                 assert probe.frames
@@ -875,7 +875,7 @@ def test_continuous_preserves_opaque_layers_without_forcing_a_redraw_after_done(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("case", ["bounds", "decimal_radius", "limit", "syntax", "brackets", "twice"])
+@pytest.mark.parametrize("case", ["bounds", "decimal_radius", "limit", "syntax", "brackets", "truncated", "twice"])
 def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case):
     class RepairProbe(ProbeRuntime):
         compact = True
@@ -884,6 +884,9 @@ def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case)
             super().generate(**kwargs)
             if len(self.goals) == 1:
                 return "line 100 300 100 600", 10, 4, 0
+            if len(self.goals) == 2 and case == "truncated":
+                from openskydive.gateway.local_omni import _TruncatedAction
+                raise _TruncatedAction("action cut off")
             if len(self.goals) == 2 or case == "twice":
                 bad = {
                     "bounds": "pen 0,0 1001,500",
@@ -911,6 +914,8 @@ def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case)
             assert "oops_untrusted" not in text and "rejected before execution" in text
             if case == "limit":
                 assert "exceeded the command limit" in text
+            if case == "truncated":
+                assert "token limit" in text and "24 points" in text and "one short action" not in text
             if case in {"bounds", "decimal_radius"}:
                 assert "out of bounds" in text and "integers without decimal points" in text
             xs = [call.args[0].x for call in runtime.execute.await_args_list]

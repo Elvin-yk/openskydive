@@ -377,7 +377,7 @@ def test_qwen4_drawing_retries_truncated_commands():
                                  metadata={**meta, "retry_envelope": True, "retry_truncated": True})
             assert events[0].data["action"]["type"] == "ink"
             assert [call["max_tokens"] for call in calls] == [384, 768]
-            assert "8 points" in str(calls[1]["messages"])
+            assert "24 points" in str(calls[1]["messages"])
 
     asyncio.run(scenario())
 

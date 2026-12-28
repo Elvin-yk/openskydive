@@ -19,7 +19,9 @@ from ..actions import Action, ActionError, MODEL_SCREEN_MAX_WIDTH, model_screen_
 from ..compact_v2 import COMPACT_COMMAND_GUIDE, parse_compact_plans_v2
 from ..protocol import ProtocolError, action_pixel_to_v3, norm1000_to_pixel
 from ..protocol.errors import COORDINATE_OUT_OF_RANGE
-from .action_schema import DRAW_TOOL_GUIDE, INK_GUIDE, action_properties, draw_tool, structured_action_variants
+from .action_schema import (
+    DRAW_TOOL_GUIDE, INK_GUIDE, action_properties, draw_tool, structured_action_variants, unexpected_draw_fields,
+)
 from ..control_hints import control_context
 from ..diagnostics import redact
 from ..drawing import (
@@ -562,33 +564,35 @@ def _decode_draw(raw: str, ctx: PlanContext) -> str:
     if len(steps) > ctx.draw_limit:
         raise ActionEnvelopeError("drawing_limit")
     checked = []
-    for index, step in enumerate(steps):
-        if not isinstance(step, dict) or any(value is None for value in step.values()):
-            raise ActionEnvelopeError("invalid_step")
+    for index, step in enumerate(steps, start=1):
+        if not isinstance(step, dict):
+            raise ActionEnvelopeError("invalid_step").at_action(index)
         kind = step.get("type")
+        if kind is None:
+            raise ActionEnvelopeError("invalid_step").at_action(index, "type")
         if kind not in ("annotate", "ink", "ask", "done"):
             raise restricted_action(ctx, kind, "The draw tool only accepts overlay marks, ask or done.")
-        if (kind == "ask" and len(steps) > 1) or (kind == "done" and index != len(steps) - 1):
-            raise ActionEnvelopeError("batch")
-        if step.keys() & {"op", "canvas_id", "id", "ttl_ms", "speed"}:
-            raise ActionEnvelopeError("extra_fields")
+        if (kind == "ask" and len(steps) > 1) or (kind == "done" and index != len(steps)):
+            raise ActionEnvelopeError("batch").at_action(index, "type")
+        if extra := unexpected_draw_fields(step):
+            raise ActionEnvelopeError("extra_fields").at_action(index, *extra)
+        if nulls := [k for k, v in step.items() if v is None]:
+            raise ActionEnvelopeError("invalid_step").at_action(index, *nulls)
         if isinstance(step.get("points"), list) and len(step["points"]) > drawing_point_limit(ctx.metadata):
-            raise ActionEnvelopeError("invalid_step")
+            raise ActionEnvelopeError("invalid_step").at_action(index, "points")
         if kind == "annotate" and step.get("shape") == "ellipse":
-            if "to_x" in step or "to_y" in step:
-                raise ActionEnvelopeError("extra_fields")
-            if any(type(step.get(key)) is not int for key in ("x", "y", "rx", "ry")):
-                raise ActionEnvelopeError("invalid_step")
+            if invalid := [k for k in ("x", "y", "rx", "ry") if type(step.get(k)) is not int]:
+                raise ActionEnvelopeError("invalid_step").at_action(index, *invalid)
+            if invalid := [k for k in ("rx", "ry") if step[k] < 1]:
+                raise ActionEnvelopeError("drawing_bounds").at_action(index, *invalid)
             x, y, rx, ry = step["x"], step["y"], step.pop("rx"), step.pop("ry")
-            if rx < 1 or ry < 1:
-                raise ActionEnvelopeError("drawing_bounds")
             step.update(x=x - rx, y=y - ry, to_x=x + rx, to_y=y + ry)
         try:
             mark = validate_desktop_step(step, vision_only=ctx.vision_only, frame_size=ctx.pixel_frame)
         except ProviderError as exc:
-            raise _drawing_step_error(exc) from exc
+            raise _drawing_step_error(exc).at_action(index) from exc
         if kind in ("annotate", "ink") and not drawing_sequence([mark]):
-            raise ActionEnvelopeError("invalid_step")
+            raise ActionEnvelopeError("invalid_step").at_action(index)
         checked.append(mark)
     converted = _convert_tool_steps(checked, ctx)
     _record_pixel_response(ctx, "draw_pixel")
@@ -1447,12 +1451,13 @@ class OpenAICompatProvider(Provider):
         if ctx.drawing and ctx.history:
             if marks := drawing_history(ctx.history, ctx.screen_size, ctx.pixel_frame):
                 text_lines.extend(["Delivered overlay marks (Compact):", *marks])
-        if self._official_flash:
+                if any(mark.startswith("ellipse ") for mark in marks):
+                    text_lines.append("These ellipse receipts use opposite corners. Supply center and radii in draw.")
+        if self._official_flash and not ctx.drawing:
             if ctx.metadata.get("retry_envelope"):
                 text_lines.append("The previous response was rejected before execution. Inspect this new screenshot.")
-            if not ctx.drawing:
-                text_lines.append("For an action, send only the desktop call. No preamble, markdown or second proposal. "
-                                  "For a final answer, use only plain text.")
+            text_lines.append("For an action, send only the desktop call. No preamble, markdown or second proposal. "
+                              "For a final answer, use only plain text.")
         if not is_first:
             text_lines.append(ctx.entry_instruction or "Updated screen after your previous actions. Inspect carefully and continue or finish.")
         if active_win and not ctx.vision_only:
@@ -1482,12 +1487,18 @@ class OpenAICompatProvider(Provider):
         thinking_enabled: bool = False, frame_size: tuple[int, int] | None = None, drawing_limit: int | None = None,
         action_limit: int = MAX_DRAWING_ACTIONS,
     ) -> dict[str, Any]:
+        max_tokens = self.max_tokens
+        if drawing_limit is not None and frame_size is not None:
+            tool = draw_tool(frame_size, point_limit=drawing_limit, action_limit=action_limit)
+            # Reasoning and the full list of marks share one generation budget.
+            if max_tokens is None:
+                max_tokens = THINKING_TOKEN_LIMIT
+        else:
+            tool = _desktop_tool(vision_only=vision_only, response_types=response_types, frame_size=frame_size)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "tools": [draw_tool(frame_size, point_limit=drawing_limit, action_limit=action_limit)
-                      if drawing_limit is not None and frame_size is not None else
-                      _desktop_tool(vision_only=vision_only, response_types=response_types, frame_size=frame_size)],
+            "tools": [tool],
             "stream": stream,
         }
         if self._official_flash:
@@ -1500,8 +1511,8 @@ class OpenAICompatProvider(Provider):
                 payload["thinking"] = {"type": "disabled"}
         if self.temperature is not None:
             payload["temperature"] = self.temperature
-        if self.max_tokens is not None:
-            payload["max_tokens"] = self.max_tokens
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         if stream and stream_options:
             payload["stream_options"] = {"include_usage": True}
         return payload
@@ -1640,8 +1651,6 @@ class OpenAICompatProvider(Provider):
                 stream_options=self._without_stream_options != endpoint,
                 thinking_enabled=self._should_escalate_thinking(ctx),
             )
-            if ctx.drawing:
-                payload["max_tokens"] = self.max_tokens if self.max_tokens is not None else 4096
             if self._without_reasoning == endpoint and payload.get("thinking") != {"type": "enabled"}:
                 payload["reasoning_effort"] = "none"
             fallback_to_json = False

@@ -12,6 +12,8 @@ from PIL import Image
 from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
+from openskydive.protocol.actions_v3 import ANNOTATION_SHAPES, PEN_TOOLS
+from openskydive.providers.action_schema import draw_tool
 from openskydive.providers.base import ActionEnvelopeError, PlanContext, ProviderError, ReadOnlyViolation
 from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_draw
 from openskydive.store import Store
@@ -49,6 +51,59 @@ def test_draw_uses_pixels_and_keeps_gateway_limits():
         _decode_draw(json.dumps({"actions": [*marks(1), {"type": "click", "x": 10, "y": 20}]}), ctx)
 
 
+def test_flash_draw_budget_and_reasoning_are_scoped_to_the_tool():
+    ctx = ctx_for_draw()
+    config = dict(model="deepseek-flash", base_url="https://api.deepseek.com/v1", tool_calling=True)
+    flash = OpenAICompatProvider(**config)
+    opts = dict(frame_size=ctx.pixel_frame, drawing_limit=24, action_limit=ctx.draw_limit)
+    payload = flash._tool_payload([], thinking_enabled=flash._should_escalate_thinking(ctx), **opts)
+    assert payload["max_tokens"] == 8192 and payload["reasoning_effort"] == "low"
+    ctx.metadata.update(retry_envelope=True, retry_truncated=True)
+    retry = flash._tool_payload([], thinking_enabled=flash._should_escalate_thinking(ctx), **opts)
+    assert retry["max_tokens"] == 8192 and retry["thinking"]["type"] == "disabled"
+    assert OpenAICompatProvider(**config, max_tokens=768)._tool_payload([], **opts)["max_tokens"] == 768
+    assert "max_tokens" not in flash._tool_payload([], frame_size=ctx.pixel_frame)
+
+
+def test_draw_tool_offers_only_geometry_captions_and_paint():
+    tool = draw_tool((1920, 1080), point_limit=24, action_limit=40)
+    item = tool["function"]["parameters"]["properties"]["actions"]["items"]
+    fields = item["properties"]
+    assert item["additionalProperties"] is False
+    assert fields["shape"]["enum"] == list(ANNOTATION_SHAPES)
+    assert fields["tool"]["enum"] == [*PEN_TOOLS, "text1"]
+    assert set(fields) == {
+        "type", "shape", "tool", "x", "y", "to_x", "to_y", "points", "rx", "ry", "radius",
+        "rotation_degrees", "start_degrees", "end_degrees", "color", "fill", "stroke", "width", "text", "size",
+    }
+
+
+@pytest.mark.parametrize("bad,reason,fields", [
+    (dict(marks(1)[0], id="local", ttl_ms=1000, style="fancy"), "extra_fields", ["id", "style", "ttl_ms"]),
+    (dict(marks(1)[0], rx=10, ry=20), "extra_fields", ["rx", "ry"]),
+    (dict(type="annotate", shape="ellipse", x=10, y=10, to_x=50, to_y=50), "extra_fields", ["to_x", "to_y"]),
+    (dict(type="annotate", shape="ellipse", x=10, y=10, rx=2, ry=0), "drawing_bounds", ["ry"]),
+    (dict(type="ink", tool="pen", points=[[1, 1]], stroke="red"), "extra_fields", ["stroke"]),
+    (dict(type=None), "invalid_step", ["type"]),
+    (dict(DONE, color=None), "extra_fields", ["color"]),
+    (dict(DONE, text=None), "invalid_step", ["text"]),
+])
+def test_draw_field_diagnostics_are_one_based_and_local(bad, reason, fields):
+    with pytest.raises(ActionEnvelopeError) as failure:
+        _decode_draw(json.dumps({"actions": [*marks(9), bad]}), ctx_for_draw())
+    error = failure.value
+    assert error.reason == reason and error.details == {"action_index": 10, "fields": fields}
+    wire = ActionEnvelopeError.from_message(str(error))
+    assert wire.reason == reason and wire.details == {}
+
+
+def test_draw_diagnostics_bound_and_redact_untrusted_keys():
+    extras = {"a private\nmessage": True, "b" * 64: True, "sk-sensitive-key": True, "unlisted": True, "z": True}
+    with pytest.raises(ActionEnvelopeError) as failure:
+        _decode_draw(json.dumps({"actions": [{**DONE, **extras}]}), ctx_for_draw())
+    assert failure.value.details["fields"] == ["<redacted>", "<redacted>", "<redacted>", "unlisted"]
+
+
 @pytest.mark.parametrize("bad", [
     {"type": "annotate", "shape": "ellipse", "x": 100, "y": 200, "rx": 115, "ry": 10},
     {"type": "annotate", "shape": "ellipse", "x": 100, "y": 200, "rx": True, "ry": 10},
@@ -63,7 +118,7 @@ def test_draw_rejects_invalid_tail(bad):
         _decode_draw(json.dumps({"actions": [*marks(9), bad]}), ctx_for_draw())
 
 
-@pytest.mark.parametrize("case", ["stream", "refused", "reasoning", "plain_json", "wrong_function"])
+@pytest.mark.parametrize("case", ["stream", "truncated", "refused", "reasoning", "plain_json", "wrong_function"])
 def test_draw_stream_accepts_only_the_requested_function_and_bounds_http_retries(case):
     async def run():
         requests = []
@@ -79,10 +134,13 @@ def test_draw_stream_accepts_only_the_requested_function_and_bounds_http_retries
                 return web.json_response({"choices": [{"message": {"content": args}, "finish_reason": "stop"}]})
             name = "desktop" if case == "wrong_function" else "draw"
             events = []
-            for part, raw, reason in ((name[:2], args[:30], None), (name[2:], args[30:], "tool_calls")):
+            tail = (args[30:-20], "length") if case == "truncated" else (args[30:], "tool_calls")
+            for part, raw, reason in ((name[:2], args[:30], None), (name[2:], *tail)):
                 call = {"index": 0, "function": {"name": part, "arguments": raw}}
                 choice = {"delta": {"tool_calls": [call]}, "finish_reason": reason}
                 events.append("data: " + json.dumps({"choices": [choice]}))
+            if case == "truncated":
+                events.append('data: {"choices":[],"usage":{"completion_tokens":8192}}')
             return web.Response(content_type="text/event-stream", text="\n\n".join([*events, "data: [DONE]", ""]))
 
         app = web.Application()
@@ -90,7 +148,7 @@ def test_draw_stream_accepts_only_the_requested_function_and_bounds_http_retries
         async with TestServer(app) as http:
             provider = OpenAICompatProvider(model="synthetic", base_url=str(http.make_url("/v1")),
                                             tool_calling=True, api_key="local")
-            provider._official_flash = case == "reasoning"
+            provider._official_flash = case in ("reasoning", "truncated")
             ctx = ctx_for_draw()
             ctx.screen_size = ctx.screen.size
             try:
@@ -98,9 +156,12 @@ def test_draw_stream_accepts_only_the_requested_function_and_bounds_http_retries
                     response, = [raw async for raw in provider.stream_raw(ctx)]
                     assert json.loads(response) == {"actions": marks(2)}
                 else:
-                    with pytest.raises(ProviderError):
+                    with pytest.raises(ProviderError) as failure:
                         async for _ in provider.stream_raw(ctx):
                             pytest.fail("An unsupported or ambiguous response must produce no marks.")
+                    if case == "truncated":
+                        assert isinstance(failure.value, ActionEnvelopeError) and failure.value.reason == "truncated"
+                        assert provider.last_usage.output_tokens == requests[0]["max_tokens"] == 8192
                 assert all(r["tools"][0]["function"]["name"] == "draw" for r in requests)
                 assert len(requests) == (2 if case == "reasoning" else 1)
                 if case == "reasoning":
@@ -115,7 +176,7 @@ def read_rows(path):
     return [json.loads(line) for line in path.read_text("utf-8").splitlines()]
 
 
-async def run_drawing(root, replies, *, stop_between=False, record=True, max_steps=40):
+async def run_drawing(root, replies, *, stop_between=False, record=True, max_steps=40, truncate_first=False):
     requests = []
 
     async def respond(request):
@@ -127,7 +188,8 @@ async def run_drawing(root, replies, *, stop_between=False, record=True, max_ste
             "name": "draw", "arguments": json.dumps({"actions": actions}),
         }}
         message = {"tool_calls": [call], "reasoning_content": "private model reasoning"}
-        return web.json_response({"choices": [{"message": message, "finish_reason": "tool_calls"}]})
+        finish = "length" if truncate_first and len(requests) == 1 else "tool_calls"
+        return web.json_response({"choices": [{"message": message, "finish_reason": finish}]})
 
     app = web.Application()
     app.router.add_post("/v1/chat/completions", respond)
@@ -186,6 +248,25 @@ def test_draw_stops_between_groups(tmp_path):
     assert len(read_rows(session / "trajectory.jsonl")) == 8
 
 
+def test_truncated_draw_discards_even_a_valid_prefix_and_retries_the_composition(tmp_path):
+    outcome, requests, executed, captures = asyncio.run(run_drawing(
+        tmp_path, [marks(4), [*marks(18), DONE]], truncate_first=True,
+    ))
+    assert outcome["status"] == "done" and executed == 18 and captures == 5
+    assert [r["max_tokens"] for r in requests] == [8192, 8192]
+    actions = [r["tools"][0]["function"]["parameters"]["properties"]["actions"] for r in requests]
+    assert [a["maxItems"] for a in actions] == [40, 39]
+    assert actions[1]["items"]["properties"]["points"]["maxItems"] == 24
+    prompt = str(requests[1]["messages"])
+    assert "token limit" in prompt and "at most 39 commands" in prompt and "one short action" not in prompt
+    session, = tmp_path.iterdir()
+    rejected, repaired = read_rows(session / "drawing_turns.jsonl")
+    assert rejected["rejection"] == "truncated" and not rejected["proposal"]
+    assert repaired["retry"] and repaired["frame_seq"] > rejected["frame_seq"]
+    assert len(repaired["proposal"]) == 19 and repaired["proposal"][-1] == DONE
+    assert repaired["proposal"] == [row["action"] for row in read_rows(session / "trajectory.jsonl")]
+
+
 def test_draw_records_invalid_proposal_separately_and_retries_once(tmp_path):
     bad = [*marks(12), dict(type="annotate", shape="circle", x=99000, y=90, radius=30, text="invalid private text")]
     outcome, requests, executed, _ = asyncio.run(run_drawing(tmp_path, [bad, bad]))
@@ -197,6 +278,23 @@ def test_draw_records_invalid_proposal_separately_and_retries_once(tmp_path):
     assert not any(t["proposal"] for t in turns)
     assert "invalid private text" not in str(turns)
     assert not (session / "trajectory.jsonl").exists()
+
+
+def test_extra_field_is_logged_without_echoing_the_rejected_call(tmp_path, caplog):
+    bad = [*marks(4), dict(marks(5)[-1], shape_note="sensitive model output")]
+    outcome, requests, executed, _ = asyncio.run(run_drawing(tmp_path, [bad, [*marks(5), DONE]]))
+    assert outcome["status"] == "done" and executed == 5 and len(requests) == 2
+    event, = [e["data"] for e in outcome["events"] if e["type"] == "model_format"]
+    details = {"action_index": 5, "fields": ["shape_note"]}
+    assert event == {"step": 1, "reason": "extra_fields", **details}
+    assert "extra_fields (draw action 5, fields shape_note)" in caplog.text
+    session, = tmp_path.iterdir()
+    rejected, repaired = read_rows(session / "drawing_turns.jsonl")
+    assert rejected["rejection_details"] == details and not rejected["proposal"]
+    assert repaired["retry"] and "rejection_details" not in repaired
+    assert "sensitive model output" not in str([caplog.text, outcome, rejected, repaired, requests])
+    assert "shape_note" not in str(requests[1])
+    assert "Remove extra fields" in str(requests[1]["messages"])
 
 
 def test_draw_respects_task_budget_and_recording_preference(tmp_path):

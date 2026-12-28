@@ -45,8 +45,13 @@ and says nothing about accuracy on real applications.
 
 The OpenAI-compatible adapter repeats a rejected tool request once with
 `reasoning_effort=none` if the error names that field or the host is
-`api.openai.com`, and remembers it for the endpoint. If that also fails, it
-requests JSON without tools. Claude and Gemini requests allow at least 8192 output
+`api.openai.com`, and remembers it for the endpoint. If the endpoint still
+refuses the ordinary desktop tool, the adapter requests JSON without tools.
+If a tool-calling endpoint refuses `draw`, the adapter reports an error
+and retains the selected format. The call defaults to 8192 output tokens including
+reasoning. An explicit limit takes precedence.
+
+Claude and Gemini requests allow at least 8192 output
 tokens because reasoning counts towards the limit. OpenRouter gets the same limit,
 because it [reserves the cost of the longest allowed answer](https://openrouter.ai/docs/api/reference/limits)
 and refuses a request the balance cannot cover.
