@@ -173,6 +173,7 @@ def test_client_stop_reason_is_attached_without_inventing_an_input(tmp_path, tra
 
 @pytest.mark.parametrize("code,stage", [
     ("held_input_conflict", "safety"), ("display_unavailable", "target"), ("control_state_target", "target"),
+    ("capture_unavailable", "target"),
     ("input_release_failed", "execution"), ("selection_scope", "decision"), ("entry_focus_changed", "focus"),
 ])
 def test_new_handoffs_are_bounded_and_cannot_cross_a_revision(code, stage):

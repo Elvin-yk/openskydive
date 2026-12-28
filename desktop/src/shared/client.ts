@@ -255,6 +255,19 @@ export function plannerSummary(
   return details ? t("{name} returned {proposal} ({details}). Checked on this computer before it runs", { name, proposal, details }) : t("{name} returned {proposal}. Checked on this computer before it runs", { name, proposal });
 }
 
+function displayFailure(code: string): string {
+  if (code === "capture_unavailable") {
+    return t("Windows couldn't exclude OpenSkydive windows from the image. This frame was withheld. Check that the desktop is unlocked and try again.");
+  }
+  if (code === "display_unavailable") {
+    return t("Couldn't verify the main display and scaling, so it stopped. Check the display settings.");
+  }
+  if (code === "client_obscured") {
+    return t("An OpenSkydive window covers the target. This action was skipped. Move the orb or close the window and try again.");
+  }
+  return "";
+}
+
 function controlFailure(code: string, cause: unknown): string {
   switch (cause) {
     case "disabled": return t("The target control is disabled, so nothing ran.");
@@ -701,7 +714,7 @@ export class DaemonClient {
         text: code === "confirmation_required" ? t("Check the current request and use the confirm or deny button.")
           : code === "confirmation_invalid" ? t("That confirmation expired or was incomplete. Check the current request.")
           : code === "voice_stop_stale" ? t("The task changed. Press Stop to stop it manually.")
-          : String(msg.message || "Error"),
+          : displayFailure(code) || String(msg.message || "Error"),
         ts: Date.now(),
       });
       return;
@@ -1020,7 +1033,7 @@ export class DaemonClient {
 
     if (etype === "error") {
       const code = String(data.code || "");
-      let protection = "";
+      let protection = displayFailure(code);
       if (code === "dictation_incomplete") {
         protection = t("Didn't hear the text to type. Edit what you said, or say the whole sentence again and check the draft.");
       } else if (code === "speech_fragment") {
@@ -1091,8 +1104,6 @@ export class DaemonClient {
         protection = t("Nothing was clicked or typed, because you asked it only to look or point. Send a new instruction if you want it to act.");
       } else if (code === "guide_repeated") {
         protection = t("Stopped repeated marking. No application was touched. Check the position or choose another target.");
-      } else if (code === "display_unavailable") {
-        protection = t("Couldn't verify the main display and scaling, so it stopped. Check the display settings.");
       } else if (code === "input_release_failed") {
         protection = t("Couldn't release every key or mouse button, so it stopped. Check the keyboard and mouse first.");
       } else if (code === "held_input_conflict") {
@@ -1119,8 +1130,6 @@ export class DaemonClient {
         protection = t("The suggested action went beyond a single click, so it was blocked.");
       } else if (code === "click_uncertain") {
         protection = t("The click result is uncertain, so it won't retry. Check the target window.");
-      } else if (code === "client_obscured") {
-        protection = t("An OpenSkydive window covers the target. This action was skipped. Move the orb or close the window and try again.");
       } else if (code === "control_changed" || code === "control_conflict") {
         protection = controlFailure(code, data.cause);
       } else if (code === "invalid_envelope") {

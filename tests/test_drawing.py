@@ -195,7 +195,7 @@ def test_unavailable_space_is_marked_before_the_first_stroke_and_only_inside_mas
     assert view.getpixel((216, 190)) == view.getpixel((319, 190)) == (255, 255, 255)
     assert frame.crop(box).getcolors() == [(102 * 101, (40, 40, 40))]
     assert view.info["_client_masks"] == (box,)
-    assert "diagonal" in DRAWING_GUIDE
+    assert "diagonal" not in DRAWING_GUIDE
 
 
 @pytest.mark.parametrize("case", ["sketch", "icons", "edge", "settings", "unresponsive", "cancel"])
@@ -257,6 +257,7 @@ def test_first_sketch_frame_clears_a_centered_orb_without_moving_other_windows(c
                 runtime.execute.assert_not_awaited()
                 return
             assert result["status"] == "done" and len(model.frames) == 1
+            assert "gray diagonal stripes" in model.frames[0].instructions
             assert len(runtime.execute.await_args_list) == 1
             visible = model.frames[0].screen.getpixel((640, 400)) == (16, 215, 85)
             assert visible == (case in {"sketch", "edge"})
@@ -338,6 +339,60 @@ def test_covered_marks_reobserve_without_drawing_over_a_client_control(movable):
             runtime.close()
             store.close()
 
+    asyncio.run(run())
+
+
+def test_capture_failure_reaches_neither_the_turn_provider_nor_action_dispatch():
+    from openskydive.backends.windows_capture import CaptureUnavailable
+
+    async def run():
+        runtime, store, model = CleanCapture(), Store(":memory:"), DrawingScript()
+        runtime.capture = AsyncMock(side_effect=CaptureUnavailable())
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False), runtime, store, provider=model)
+        try:
+            result = await engine.run_task("Draw a red circle")
+            assert result["status"] == "error" and not model.frames
+            assert [e["data"]["code"] for e in result["events"] if e["type"] == "error"] == ["capture_unavailable"]
+            runtime.execute.assert_not_awaited()
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
+def test_isolated_turn_frames_show_the_live_desktop_under_controls_and_translucent_marks():
+    class Isolated(CleanCapture):
+        async def capture(self):
+            frame = Image.new("RGB", self.size, "blue" if model.frames else "white")
+            frame.info["_client_obstructions"] = ((0, 0, 64, 64),)
+            return frame
+
+    async def run():
+        runtime, store = Isolated(), Store(":memory:")
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False, step_delay_ms=0),
+                             runtime, store, provider=model)
+        try:
+            result = await engine.run_task("Draw a translucent red circle")
+            assert result["status"] == "done"
+            first, second = model.frames
+            assert "diagonal stripes" not in first.instructions
+            assert first.screen.getpixel((4, 4)) == (255, 255, 255)
+            assert second.screen.getpixel((4, 4)) == (0, 0, 255)
+            assert second.screen.getpixel((400, 300)) == (128, 0, 127)
+            assert second.screen.info["_client_obstructions"] == ((0, 0, 64, 64),)
+            stats = [event["data"]["drawing_stats"] for event in result["events"] if event["type"] == "observation"]
+            assert [s["held_marks"] for s in stats] == [0, 1]
+            assert not any(s["shared_overlay"] or s["mask_count"] for s in stats)
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    model = DrawingScript(dict(type="annotate", shape="circle", x=400, y=300, radius=45, fill="#ff000080"),
+                          dict(type="done", text="Complete"))
     asyncio.run(run())
 
 

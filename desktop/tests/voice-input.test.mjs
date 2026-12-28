@@ -749,6 +749,7 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     ["input_release_failed", /keyboard and mouse/],
     ["held_input_conflict", /input was blocked.*complete shortcut/],
     ["display_unavailable", /main display and scaling/],
+    ["capture_unavailable", /frame was withheld/],
     ["gateway_lost", /gateway connection dropped.*Check/],
     ["rate_limited", /busy.*try again later/],
     ["guide_repeated", /repeated marking.*No application/],
@@ -769,7 +770,10 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   const changed = { code: "control_changed", cause: "navigation_changed" };
   client.handleMessage({ type: "event", event: { type: "error", data: changed } });
   assert.match(timeline.at(-1).text, /page reloaded or changed.*old action was blocked/);
-  for (const [code, hint] of [["confirmation_required", /confirm or deny button/], ["confirmation_invalid", /expired/]]) {
+  for (const [code, hint] of [
+    ["confirmation_required", /confirm or deny button/], ["confirmation_invalid", /expired/],
+    ["capture_unavailable", /frame was withheld/], ["display_unavailable", /main display and scaling/],
+  ]) {
     client.handleMessage({ type: "error", code, message: "private detail" });
     assert.match(timeline.at(-1).text, hint);
     assert.doesNotMatch(timeline.at(-1).text, /private detail/);
