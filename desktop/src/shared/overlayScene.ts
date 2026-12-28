@@ -368,14 +368,68 @@ export function normalizeSnapshot(raw: unknown): OverlaySnapshot | null {
   } as OverlaySnapshot;
 }
 
+/** Filter a normalized scene without copying its point arrays on each refresh. */
 export function activeSnapshotItems(snapshot: OverlaySnapshot | null | undefined, nowMs = Date.now()): OverlayItem[] {
   if (!snapshot) return [];
-  const normalized = normalizeSnapshot(snapshot);
-  if (!normalized) return [];
-  return normalized.items.filter((item) => {
+  return snapshot.items.filter((item) => {
     const expiresAt = itemExpiresAtMs(item);
     return expiresAt === null || expiresAt > nowMs;
   });
+}
+
+const MAX_REVEAL_MS = 120;
+
+/**
+ * Preserve paint order when several validated marks arrive before one refresh.
+ * Only retain the newest normalized scene. A pending count can reveal a prefix
+ * of that scene, so a removed or replaced mark never comes back from a queue.
+ */
+export class OverlayPaintSequence {
+  snapshot: OverlaySnapshot | null = null;
+  private step?: number;
+  private pending = 0;
+  private deadline = 0;
+
+  update(next: OverlaySnapshot | null, step: number | undefined, nowMs: number) {
+    const prev = this.snapshot;
+    const prevStep = this.step;
+    this.snapshot = next;
+    this.step = step;
+    const last = next?.items.at(-1);
+    if (!next || !last?.id || !Number.isSafeInteger(step) || next.render_style === "classic") {
+      this.pending = 0;
+      return;
+    }
+    const consecutive = prevStep !== undefined && step === prevStep + 1;
+    const sameSurface = prev && prev.active_canvas === next.active_canvas
+      && prev.render_style === next.render_style
+      && prev.screen[0] === next.screen[0] && prev.screen[1] === next.screen[1];
+    const samePrefix = sameSurface && prev.items.every((item, i) => item.id && item.id === next.items[i]?.id);
+    // Finishing the drawing gives the same marks a common expiry, sometimes
+    // before the first paint. Keep the reveal only while there is time for it.
+    if (this.pending && samePrefix && (consecutive || step === prevStep)
+        && next.items.length === prev.items.length && prev.items.at(-1)?.expires_at_epoch === null
+        && (itemExpiresAtMs(last) ?? 0) > this.deadline) return;
+
+    const held = last.expires_at_epoch === null && !last.text && (last.kind === "annotation"
+      || (last.kind === "ink" && PEN_TOOLS.includes(last.tool ?? "")));
+    const appended = consecutive && samePrefix && next.items.length === prev.items.length + 1;
+    if (!held || (!appended && next.items.length !== 1)) {
+      this.pending = 0;
+      return;
+    }
+    if (!appended || !this.pending) this.deadline = nowMs + MAX_REVEAL_MS;
+    this.pending = appended ? Math.min(8, this.pending + 1) : 1;
+  }
+
+  frame(nowMs: number, immediate = false): OverlaySnapshot | null {
+    if (this.snapshot && !immediate && this.pending > 1 && nowMs < this.deadline) {
+      this.pending -= 1;
+      return { ...this.snapshot, items: this.snapshot.items.slice(0, -this.pending) };
+    }
+    this.pending = 0;
+    return this.snapshot;
+  }
 }
 
 export function snapshotExpiryInfo(snapshot: OverlaySnapshot | null | undefined, nowMs = Date.now()): OverlayExpiryInfo {

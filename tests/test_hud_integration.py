@@ -96,6 +96,52 @@ def test_compiled_overlay_paints_the_held_scene_and_expires_it_together(units, s
     asyncio.run(scenario())
 
 
+def test_compiled_overlay_reveals_a_burst_and_drops_unpainted_marks_on_clear():
+    from aiohttp import web
+
+    async def scenario():
+        async with isolated_renderer(web.Application(), "overlay", 640, 480) as (page, _):
+            await page.wait_for_function("typeof rig.overlay === 'function'")
+            await page.emulate_media(reduced_motion="no-preference")
+            # Cold GPU readback can take longer than the entire reveal budget.
+            await page.clock.set_fixed_time(1_700_000_000)
+            frames = await page.evaluate("""async () => {
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                const ctx = document.querySelector('canvas').getContext('2d');
+                const items = [80, 180, 280, 380].map((x, i) => ({
+                    id: String(i), kind: 'annotation', shape: 'circle', x, y: 90,
+                    radius: 24, fill: '#ff0000', expires_at_epoch: null,
+                }));
+                const burst = () => items.forEach((_, i) => rig.overlay({
+                    kind: 'overlay_snapshot', step: i + 1,
+                    snapshot: {screen: [640, 480], items: items.slice(0, i + 1)},
+                }));
+                // Drive refreshes synchronously to check every intermediate canvas.
+                const real = window.requestAnimationFrame;
+                const pending = [];
+                window.requestAnimationFrame = cb => pending.push(cb);
+                const frame = () => {
+                    pending.shift()(performance.now());
+                    return items.filter(p => ctx.getImageData(p.x, p.y, 1, 1).data[3]).map(p => p.id).join('');
+                };
+                try {
+                    burst();
+                    const order = [frame(), frame(), frame(), frame(), pending.length];
+                    rig.overlay({kind: 'clear'});
+                    burst();
+                    order.push(frame());
+                    rig.overlay({kind: 'clear'});
+                    order.push(frame(), pending.length);
+                    return order;
+                } finally {
+                    window.requestAnimationFrame = real;
+                }
+            }""")
+            assert frames == ["0", "01", "012", "0123", 0, "0", "", 0]
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("mode", ["whisper", "stream"])
 @pytest.mark.parametrize("reconnect", [False, True])
 def test_open_socket_without_its_snapshot_cannot_start_input(monkeypatch, reconnect, mode):
