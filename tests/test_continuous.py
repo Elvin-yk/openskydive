@@ -791,6 +791,36 @@ def test_continuous_compact_uses_the_negotiated_eight_mark_limit():
     asyncio.run(run())
 
 
+def test_continuous_can_restore_only_a_hidden_detail_after_grouped_done():
+    class LayerProbe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            center = "circle 500 500 42 fill=#522211"
+            if len(self.goals) == 1:
+                return (f"{center}\nellipse 380 380 500 620 fill=#ffd54f\n"
+                        "ellipse 500 380 620 620 fill=#ffd54f\ndone Done"), 10, 7, 0
+            return f"{center}\ndone Done", 10, 5, 0
+
+    async def run():
+        probe = LayerProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "off", takeover_guard=False, max_steps=6, ui_settle=False,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
+            runtime.execute = AsyncMock(wraps=runtime.execute)
+            result = await asyncio.wait_for(engine.run_task("Draw a badge"), 6)
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert len(probe.goals) == 2 and "restore only" in probe.observations[1]
+            sent = [call.args[0] for call in runtime.execute.await_args_list]
+            assert [a.shape for a in sent] == ["circle", "ellipse", "ellipse", "circle"]
+            assert sent[0].to_dict() == sent[-1].to_dict()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("case", ["bounds", "limit", "syntax", "twice"])
 def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case):
     class RepairProbe(ProbeRuntime):

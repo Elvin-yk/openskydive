@@ -20,7 +20,7 @@ from openskydive.client.scope import TaskScope
 from openskydive.config import Settings
 from openskydive.drawing import (
     DRAWING_GUIDE, SKETCH_GUIDE, TARGET_GUIDE, bracketed_style, drawing_action_limit, drawing_note,
-    drawing_point_limit, stroke_key,
+    drawing_point_limit, polyline_key, similar_outlines, stroke_key,
 )
 from openskydive.providers.base import ActionEnvelopeError, PlanContext, Provider, ProviderError
 from openskydive.store import Store
@@ -110,6 +110,28 @@ def test_same_path_ignores_sampling_direction_and_pen():
     assert stroke_key(a) == stroke_key(b)
     b.points.insert(1, [22, 25])
     assert stroke_key(a) != stroke_key(b)
+
+
+def test_polyline_retracing_retains_distinct_corners():
+    def key(*points):
+        return polyline_key(Action(type="annotate", shape="polyline", points=list(points)))
+
+    a, b, c, d = [20, 20], [20, 80], [20, 110], [21, 80]
+    assert key(a, b, c, a) == key(c, b, a) == key(a, c)
+    assert key(a, d, c) == key(c, d, a) != key(a, c)
+    assert key(a, d, c, a) != key(a, d, c)
+
+
+def test_similar_outlines_only_advises_on_overlapping_long_paths():
+    points = [[100, 500], [100, 320], [10, 210], [100, 60], [200, 200], [110, 300], [100, 500]]
+    contour = dict(type="annotate", shape="polyline", color="#123456", points=points)
+    prior = dict(ok=True, action=contour)
+    second = dict(contour, points=[points[0], [100, 320], [30, 180], [100, 65], [180, 200], [100, 300]])
+    assert similar_outlines([prior, dict(ok=True, action=second)])
+    for other in (dict(second, color="#336699"), dict(second, points=points[:3]),
+                  dict(second, points=points[1:]), dict(second, points=[[100, y] for _, y in points])):
+        assert not similar_outlines([prior, dict(ok=True, action=other)])
+    assert not similar_outlines([prior, dict(ok=False, action=second)])
 
 
 class DrawingScript(Provider):
@@ -406,6 +428,69 @@ def test_drawing_equivalent_ellipse_retry_restores_an_obscured_center_and_resume
             assert model.frames[4].drawing and model.frames[4].screen.getpixel((400, 300)) == (0, 0, 255)
             assert (await engine.run_task("Draw a new picture"))["status"] == "done"
             assert model.frames[6].screen.getpixel((400, 300)) == (16, 215, 85)
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["restore", "intentional", "transparent", "front", "partial", "budget", "targets"])
+def test_hidden_detail_review_preserves_paint_order_and_is_optional(case):
+    async def run():
+        center = dict(type="annotate", shape="circle", x=400, y=300, radius=55, fill="#522211")
+        left = dict(type="annotate", shape="ellipse", x=280, y=230, to_x=400, to_y=370,
+                    fill="#ffd54f60" if case == "transparent" else "#ffd54f")
+        right = dict(left, x=400, to_x=520)
+        done = dict(type="done", text="Finished")
+        marks = [left, right, center] if case == "front" else [center, left, right]
+        if case == "partial":
+            marks.pop()
+        model = DrawingScript([*marks, done], done if case == "intentional" else [center, done])
+        runtime, store = CleanCapture(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        settings = Settings(monitor="off", takeover_guard=False, local_fast_commands=False,
+                            max_steps=4 if case == "budget" else 9, step_delay_ms=0, ui_settle=False)
+        engine = AgentEngine(settings, runtime, store, provider=model)
+        try:
+            result = await engine.run_task("请圈出Notes和Files图标" if case == "targets" else "Draw an emblem")
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            review = case in {"intentional", "restore"}
+            assert len(model.frames) == 1 + review
+            assert [e["data"]["reason"] for e in result["events"] if e["type"] == "reobserve"] == (
+                ["covered_detail"] if review else []
+            )
+            calls = [call.args[0] for call in runtime.execute.await_args_list]
+            assert [a.shape for a in calls] == [m["shape"] for m in marks] + (["circle"] if case == "restore" else [])
+            if review:
+                assert model.frames[-1].metadata["drawing_feedback"] == "covered_detail"
+                assert "restore only" in drawing_note(model.frames[-1].metadata)
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
+def test_similar_paths_are_advisory_and_exact_retracing_gets_path_feedback():
+    async def run():
+        first = dict(type="annotate", shape="polyline",
+                     points=[[100, 500], [100, 320], [10, 210], [100, 60], [200, 200], [110, 300], [100, 500]])
+        second = dict(first, points=[[100, 500], [100, 320], [30, 180], [100, 65], [180, 200], [100, 300]])
+        model = DrawingScript(first, second, dict(first, points=list(reversed(first["points"]))),
+                              dict(type="done", text="Finished"))
+        runtime, store = CleanCapture(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False, step_delay_ms=0), runtime, store, provider=model)
+        try:
+            result = await engine.run_task("Draw two outlines")
+            assert result["status"] == "done" and runtime.execute.await_count == 2
+            assert [ctx.metadata["drawing_feedback"] for ctx in model.frames] == [
+                "", "", "similar_outlines", "repeated_path",
+            ]
+            assert "Reversing its points" in drawing_note(model.frames[-1].metadata)
         finally:
             await engine.close()
             runtime.close()

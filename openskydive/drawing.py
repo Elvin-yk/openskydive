@@ -174,6 +174,13 @@ DRAWING_FEEDBACK = {
     "obscured_mark": "The proposed mark was covered and was not drawn. Place a sketch on clear desktop space. "
                      "If a required target is still hidden, ask the user to uncover it.",
     "repeated_stroke": "That path was already drawn. Changing pens repeats it. Draw a different part or finish.",
+    "repeated_path": "This polyline was already drawn. Reversing its points or retracing a segment "
+                     "does not add a new part. Check the visible outlines and add only missing details or finish.",
+    "similar_outlines": "The last two paths share a starting point and cover much of the same area. "
+                        "Keep the existing silhouette. Work on a distinct missing part or finish.",
+    "covered_detail": "A filled circle or ellipse appears hidden by later solid fills. Check the image "
+                      "against the delivered shapes. If that detail should be visible, restore only that "
+                      "detail on top. If the overlap is intentional, send done.",
     "repeated_shape": "This shape is already visible. Move the center or change the dimensions. "
                       "Rotating a circle or rotating an ellipse by 180 degrees repeats it. "
                       "Check the image and draw only missing parts or finish.",
@@ -251,8 +258,25 @@ def stroke_key(action: Action) -> tuple[tuple[int, int], ...]:
     """Compare the geometry of recent pen strokes independently of style and direction."""
     if action.type != "ink" or action.tool not in PEN_TOOLS or not action.points:
         return ()
+    return _path_key(action.points)
+
+
+def polyline_key(action: Action) -> tuple[tuple[int, int], ...]:
+    """A straight retrace adds no new geometry, even if it returns to the start."""
+    if action.shape != "polyline" or not action.points:
+        return ()
+    points = _path_key(action.points)
+    if len(points) > 2:
+        a, b = min(points), max(points)
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        if all(dx * (y - a[1]) == dy * (x - a[0]) for x, y in points):
+            return a, b
+    return points
+
+
+def _path_key(raw: list) -> tuple[tuple[int, int], ...]:
     points = []
-    for x, y in action.points:
+    for x, y in raw:
         if points and points[-1] == (x, y):
             continue
         if len(points) >= 2:
@@ -263,3 +287,25 @@ def stroke_key(action: Action) -> tuple[tuple[int, int], ...]:
                 points.pop()
         points.append((x, y))
     return min(tuple(points), tuple(reversed(points)))
+
+
+def similar_outlines(history: list[dict]) -> bool:
+    """Give a soft hint for a second long contour drawn from the same anchor."""
+    if len(history) < 2 or any(row.get("ok") is not True for row in history[-2:]):
+        return False
+    a, b = (row.get("action") or {} for row in history[-2:])
+    boxes = []
+    for mark in (a, b):
+        if mark.get("shape") != "polyline" and mark.get("tool") not in PEN_TOOLS:
+            return False
+        points = mark.get("points") or []
+        if len(points) < 6 or mark.get("fill"):
+            return False
+        xs, ys = zip(*points)
+        boxes.append((min(xs), min(ys), max(xs), max(ys)))
+    if a["points"][0] != b["points"][0] or a.get("color") != b.get("color"):
+        return False
+    (x, y, u, v), (p, q, r, s) = boxes
+    overlap = max(0, min(u, r) - max(x, p)) * max(0, min(v, s) - max(y, q))
+    union = (u - x) * (v - y) + (r - p) * (s - q) - overlap
+    return union > 0 and overlap >= 0.6 * union
