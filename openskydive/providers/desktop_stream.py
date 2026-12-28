@@ -11,6 +11,7 @@ from ..drawing import MAX_DRAWING_ACTIONS, drawing_sequence
 from ..protocol import ProtocolError, validate_v3_action
 from ..protocol.actions_v3 import ACTION_FIELDS
 from ..protocol.client_v2 import build_profile, canonicalize_action_v2, canonicalize_model_action_keys
+from ..protocol.errors import COORDINATE_OUT_OF_RANGE
 from .base import ProviderError
 
 MAX_ARGUMENT_CHARS = 128 * 1024
@@ -122,12 +123,12 @@ def validate_desktop_step(
             for name in ("x", "y", "to_x", "to_y", "radius", "dx", "dy"):
                 if name in valid:
                     if type(check[name]) is not int:
-                        raise ProviderError(f"{name} must be an integer pixel value.")
+                        raise ProtocolError(COORDINATE_OUT_OF_RANGE, f"{name} must be an integer pixel value.")
                     valid[name] = check[name]
             for name in ("points", "path"):
                 if name in valid:
                     if any(type(n) is not int for point in check[name] for n in point):
-                        raise ProviderError(f"{name} requires integer pixel pairs.")
+                        raise ProtocolError(COORDINATE_OUT_OF_RANGE, f"{name} requires integer pixel pairs.")
                     valid[name] = check[name]
     except ProtocolError as exc:
         raise ProviderError(f"Invalid desktop step: {exc}") from exc

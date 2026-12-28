@@ -16,9 +16,11 @@ MAX_DRAWING_ACTIONS = MAX_ACTIONS_LIMIT
 # reasons independent of exception text, model output and user content.
 DRAWING_REPAIRS = {
     "drawing_limit": "The group exceeded the command limit. Simplify the layout or split it between parts.",
-    "drawing_bounds": "A coordinate was out of bounds. Keep every point and both box corners inside the image.",
+    "drawing_bounds": "A coordinate or radius was out of bounds or incorrectly formatted. "
+                      "Use integers without decimal points. Keep every point and both box corners inside the image.",
     "batch": "Invalid group. Group only additive overlay marks and at most one final done. Send ask alone.",
-    "invalid_step": "Invalid mark. Check point pairs, shape arguments and style fields. Use simple pen or line marks if unsure.",
+    "invalid_step": "Invalid mark. Check integer point pairs and radius, shape arguments and style fields. "
+                    "Use simple pen or line marks if unsure.",
     "extra_fields": "A field does not belong to its action. Remove extra fields and use only the listed options.",
     "duplicate_field": "Use each field once per object.",
     "syntax": "Use the specified command format without commentary, code fences or extra punctuation.",
@@ -137,8 +139,9 @@ DRAWING_GUIDE = (
     "Plan the whole layout before drawing. Emit the complete composition in paint order in one response "
     "when it fits. Draw each part once. Append done only at the end if it fits the command limit. "
     "Otherwise finish a coherent part and continue from the next image. Send ask alone if unclear.\n"
+    "Write all coordinates and the circle or arc radius as integers without decimal points. "
     "Plan an ellipse from its center (cx,cy) and radii (rx,ry). Output opposite corners "
-    "(cx-rx,cy-ry) and (cx+rx,cy+ry) as integers before rotation. Rotate around its own center."
+    "(cx-rx,cy-ry) and (cx+rx,cy+ry) before rotation. Rotate around its own center."
 )
 TARGET_GUIDE = (
     "For desktop targets match each outline to the visible target's bounds. "

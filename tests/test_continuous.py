@@ -821,7 +821,7 @@ def test_continuous_can_restore_only_a_hidden_detail_after_grouped_done():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("case", ["bounds", "limit", "syntax", "twice"])
+@pytest.mark.parametrize("case", ["bounds", "decimal_radius", "limit", "syntax", "twice"])
 def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case):
     class RepairProbe(ProbeRuntime):
         compact = True
@@ -833,6 +833,7 @@ def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case)
             if len(self.goals) == 2 or case == "twice":
                 bad = {
                     "bounds": "pen 0,0 1001,500",
+                    "decimal_radius": "circle 250 300 20.0",
                     "limit": "circle 230 200 20\n" * 4,
                     "syntax": "oops_untrusted 1",
                     "twice": "oops_untrusted 1",
@@ -855,8 +856,8 @@ def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case)
             assert "oops_untrusted" not in text and "rejected before execution" in text
             if case == "limit":
                 assert "exceeded the command limit" in text
-            if case == "bounds":
-                assert "out of bounds" in text
+            if case in {"bounds", "decimal_radius"}:
+                assert "out of bounds" in text and "integers without decimal points" in text
             xs = [call.args[0].x for call in runtime.execute.await_args_list]
             assert (result["status"] == "done") == (case != "twice")
             assert xs == ([128] if case == "twice" else [128, 384, 512])

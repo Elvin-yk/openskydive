@@ -644,8 +644,27 @@ def test_drawing_repair_never_raises_the_profile_limit_or_echoes_a_hint(reason, 
     assert drawing_action_limit(dict(meta, retry_truncated=True)) == 1
 
 
+@pytest.mark.parametrize("mark", [
+    dict(type="annotate", shape="circle", x=40, y=80, radius=20.0),
+    dict(type="ink", tool="pen", points=[[10, 10], [40.0, 20]]),
+])
+def test_single_pixel_response_rejects_decimal_geometry_with_a_bounded_hint(mark):
+    from openskydive.providers.openai_compat import _decode_json_object, _decode_json_schema
+
+    task = "Draw a small emblem"
+    ctx = PlanContext(task, 1, Image.new("RGB", (800, 600)), (800, 600),
+                      metadata=TaskScope().restrict(task).metadata())
+    raw = json.dumps({"action": mark})
+    for decode, options in [(_decode_json_object, {}), (_decode_json_object, {"tool_reply": True}),
+                            (_decode_json_schema, {})]:
+        with pytest.raises(ActionEnvelopeError) as failure:
+            decode(raw, ctx, **options)
+        assert failure.value.reason == "drawing_bounds"
+
+
 @pytest.mark.parametrize("fmt", ["compact", "json_object", "json_schema", "tools"])
-def test_invalid_pixel_mark_retries_the_missing_group_with_fresh_receipts(fmt):
+@pytest.mark.parametrize("fault", ["bounds", "decimal_radius"])
+def test_invalid_pixel_mark_retries_the_missing_group_with_fresh_receipts(fmt, fault):
     async def run():
         calls = []
 
@@ -654,9 +673,11 @@ def test_invalid_pixel_mark_retries_the_missing_group_with_fresh_receipts(fmt):
             calls.append(payload)
             n = len(calls)
             # Commit a base, reject a complete response with an invalid tail, then finish.
-            xs = {1: [100], 2: [200, 5000], 3: [300, 400]}[n]
+            xs = {1: [100], 2: [200, 5000 if fault == "bounds" else 250], 3: [300, 400]}[n]
             marks = [dict(type="annotate", shape="circle", x=x, y=300, radius=20) for x in xs]
-            lines = [f"circle {x} 300 20" for x in xs]
+            if n == 2 and fault == "decimal_radius":
+                marks[-1]["radius"] = 20.0
+            lines = [f"circle {m['x']} 300 {m['radius']}" for m in marks]
             if n == 3:
                 marks.append(dict(type="done", text="Finished"))
                 lines.append("done Finished")
@@ -687,9 +708,13 @@ def test_invalid_pixel_mark_retries_the_missing_group_with_fresh_receipts(fmt):
                 assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
                 assert len(calls) == 3
                 assert [call.args[0].x for call in runtime.execute.await_args_list] == [100, 300, 400]
-                assert [e["data"]["reason"] for e in result["events"] if e["type"] == "model_format"] == ["drawing_bounds"]
+                compact_parse_error = fmt == "compact" and fault == "decimal_radius"
+                reason = "invalid_step" if compact_parse_error else "drawing_bounds"
+                assert [e["data"]["reason"] for e in result["events"] if e["type"] == "model_format"] == [reason]
                 prompt = str(calls[-1]["messages"])
-                assert "out of bounds" in prompt and "at most 3 commands" in prompt
+                hint = "integer point pairs and radius" if compact_parse_error else "out of bounds"
+                assert hint in prompt and "at most 3 commands" in prompt
+                assert "radius as integers without decimal points" in str(calls[0]["messages"])
                 assert "Completed 1 drawing action" in prompt and "circle 100,300" in prompt
                 assert "ONLY ONE valid compact" not in prompt and "one short action" not in prompt
                 assert "return only one valid JSON" not in prompt

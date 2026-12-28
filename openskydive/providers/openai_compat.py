@@ -612,12 +612,13 @@ def _decode_json_object(raw: str, ctx: PlanContext, *, tool_reply: bool = False)
             raise ActionEnvelopeError("extra_fields") from exc
         raise
     except ProviderError as exc:
-        msg = str(exc)
-        if not tool_reply and not (ctx.vision_only and "Screen-only mode" in msg):
-            if ctx.drawing:
-                raise _drawing_step_error(exc) from exc
-            raise ActionEnvelopeError("invalid_step") from exc
-        raise
+        if ctx.vision_only and "Screen-only mode" in str(exc):
+            raise
+        if ctx.drawing and (not tool_reply or isinstance(exc.__cause__, ProtocolError)):
+            raise _drawing_step_error(exc) from exc
+        if tool_reply:
+            raise
+        raise ActionEnvelopeError("invalid_step") from exc
     item, = _convert_tool_steps([data["action"]], ctx)
     if ctx.response_types and item.get("type") not in ctx.response_types:
         if item.get("type") == "done" and ctx.next_arrow and not ctx.metadata.get("read_only"):
