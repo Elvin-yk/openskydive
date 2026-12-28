@@ -44,7 +44,7 @@ from PIL import Image
 
 from ..actions import Action
 from ..compact_v2 import COMPACT_COMMAND_GUIDE, encode_action_compact_v2
-from ..drawing import drawing_budget, drawing_instructions, drawing_note
+from ..drawing import drawing_budget, drawing_instructions, drawing_note, drawing_sequence
 from ..providers.action_schema import INK_GUIDE
 from ..providers.base import ActionEnvelopeError
 from ..protocol import (
@@ -940,7 +940,7 @@ class Qwen4Session(AdapterSession):
                 frame=(frame.width, frame.height),
             )
         except ProtocolError as exc:
-            yield AdapterEvent("error", exc.to_error_dict())
+            yield AdapterEvent("error", ActionEnvelopeError.drawing_error(exc) if note else exc.to_error_dict())
             return
         except Exception as exc:  # noqa: BLE001
             yield AdapterEvent("error", {
@@ -948,6 +948,9 @@ class Qwen4Session(AdapterSession):
                 "message": f"Qwen4 output could not be parsed: {type(exc).__name__}",
                 "retryable": False,
             })
+            return
+        if note and len(parsed.actions) > 1 and not drawing_sequence(parsed.actions, profile["max_actions"]):
+            yield AdapterEvent("error", ProtocolError(INVALID_ACTION, "Invalid overlay group").to_error_dict())
             return
         if parsed.thought:
             yield AdapterEvent("thought", {"text": parsed.thought})

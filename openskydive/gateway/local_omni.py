@@ -52,6 +52,7 @@ from PIL import Image
 from ..actions import ActionError
 from ..drawing import (
     DRAWING_GUIDE, JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_action_limit, drawing_budget, drawing_instructions,
+    drawing_sequence,
 )
 from ..compact_v2 import compact_system_prompt
 from ..control_hints import control_context
@@ -1545,7 +1546,11 @@ class _LocalOmniSession(AdapterSession):
         if not streamed_lines:
             try:
                 parsed = parse_response_v2(raw_text, profile, frame=frame_size)
-            except ProtocolError:
+            except ProtocolError as exc:
+                yield AdapterEvent("error", ActionEnvelopeError.drawing_error(exc)) if drawing else _invalid_reply()
+                return
+            if drawing and len(parsed.actions) > 1 and not drawing_sequence(parsed.actions, profile["max_actions"]):
+                # A terminal action must never hide trailing input.
                 yield _invalid_reply()
                 return
 

@@ -18,11 +18,13 @@ from PIL import Image, ImageDraw
 from ..actions import Action, ActionError, MODEL_SCREEN_MAX_WIDTH, model_screen_size, rescale_action_to_screen
 from ..compact_v2 import COMPACT_COMMAND_GUIDE, parse_compact_plans_v2
 from ..protocol import ProtocolError, action_pixel_to_v3, norm1000_to_pixel
+from ..protocol.errors import COORDINATE_OUT_OF_RANGE
 from .action_schema import INK_GUIDE, action_properties, structured_action_variants
 from ..control_hints import control_context
 from ..diagnostics import redact
 from ..drawing import (
     JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_sequence, drawing_action_limit, drawing_instructions, drawing_point_limit,
+    drawing_repair,
 )
 from .base import (
     DIRECT_FRAME_MAX_WIDTH, THINKING_TOKEN_LIMIT, VISION_RULE, ActionEnvelopeError, PlanContext, Provider, ProviderError, Usage, _to_int,
@@ -283,6 +285,15 @@ def _build_direct_compact_system_prompt(ctx: PlanContext) -> str:
     return "\n".join(lines)
 
 
+def _drawing_step_error(exc: ProviderError) -> ActionEnvelopeError:
+    """Return only a bounded diagnostic, never fields or text from a failed mark."""
+    if isinstance(exc, UnexpectedDesktopFields):
+        return ActionEnvelopeError("extra_fields")
+    if isinstance(exc.__cause__, ProtocolError) and exc.__cause__.code == COORDINATE_OUT_OF_RANGE:
+        return ActionEnvelopeError("drawing_bounds")
+    return ActionEnvelopeError("invalid_step")
+
+
 def _decode_direct_compact(raw: str, ctx: PlanContext) -> str:
     """Validate and convert one compact DSL line (screenshot pixels) into an internal action envelope."""
     if ctx.metadata.get("connection_check") is True:
@@ -310,9 +321,11 @@ def _decode_direct_compact(raw: str, ctx: PlanContext) -> str:
     ]
     if not cmd_lines or any(line.startswith("{") for line in cmd_lines):
         raise ActionEnvelopeError("syntax")
+    if ctx.drawing and len(cmd_lines) > drawing_action_limit(ctx.metadata):
+        raise ActionEnvelopeError("drawing_limit")
     try:
         plans = parse_compact_plans_v2("\n".join(cmd_lines), width=None, height=None)
-    except (ActionError, ValueError) as exc:
+    except (ActionError, ValueError, OverflowError) as exc:
         raise ActionEnvelopeError("invalid_step") from exc
     if len(plans) != len(cmd_lines):
         raise ActionEnvelopeError("syntax")
@@ -358,21 +371,27 @@ def _decode_direct_compact(raw: str, ctx: PlanContext) -> str:
 
     def _convert_one(pixel: Action) -> dict[str, Any]:
         try:
-            canonical = action_pixel_to_v3(pixel, fw_pos, fh_pos)
-            validated = validate_desktop_step(canonical, vision_only=ctx.vision_only)
+            if ctx.drawing and pixel.type in {"ink", "annotate"}:
+                # Keep the same pixel precision and bounds diagnostics as JSON.
+                mark = validate_desktop_step(pixel.to_dict(), vision_only=ctx.vision_only, frame_size=ctx.pixel_frame)
+                item, = _convert_tool_steps([mark], ctx)
+            else:
+                canonical = action_pixel_to_v3(pixel, fw_pos, fh_pos)
+                validated = validate_desktop_step(canonical, vision_only=ctx.vision_only)
+                if ctx.accept_norm1000:
+                    item = validated
+                else:
+                    item = rescale_action_to_screen(pixel, (fw_pos, fh_pos), ctx.screen_size).to_dict()
+                    if "duration_ms" in validated:
+                        item["duration_ms"] = validated["duration_ms"]
         except UnexpectedDesktopFields as exc:
             raise ActionEnvelopeError("extra_fields") from exc
         except (ProtocolError, ProviderError) as exc:
+            if ctx.drawing and isinstance(exc, ProviderError):
+                raise _drawing_step_error(exc) from exc
             if ctx.vision_only and pixel.type == "open_app":
                 raise ProviderError("Screen-only mode does not permit launching apps directly.") from exc
             raise ActionEnvelopeError("invalid_step") from exc
-        if ctx.accept_norm1000:
-            item = validated
-        else:
-            # Preserve native precision for pixel models and scale nested paths once.
-            item = rescale_action_to_screen(pixel, (fw_pos, fh_pos), ctx.screen_size).to_dict()
-            if "duration_ms" in validated:
-                item["duration_ms"] = validated["duration_ms"]
         if ctx.response_types and item.get("type") not in ctx.response_types:
             if item.get("type") == "done" and ctx.next_arrow and not ctx.metadata.get("read_only"):
                 raise ActionEnvelopeError("premature_done")
@@ -439,7 +458,13 @@ def _decode_json_schema(raw: str, ctx: PlanContext) -> str:
         step = validate_desktop_step(payload, vision_only=ctx.vision_only, frame_size=ctx.pixel_frame)
         action = _convert_tool_steps([step], ctx)[0]
     except (ValueError, ProtocolError) as exc:
+        if ctx.drawing:
+            raise ActionEnvelopeError("syntax") from exc
         raise ProviderError(f"Invalid pixel JSON action: {exc}") from exc
+    except ProviderError as exc:
+        if ctx.drawing and isinstance(exc.__cause__, ProtocolError):
+            raise _drawing_step_error(exc) from exc
+        raise
     _record_pixel_response(ctx, "schema_pixel")
     return json.dumps({"action": action}, ensure_ascii=False)
 
@@ -512,6 +537,8 @@ def _convert_tool_steps(steps: list[dict[str, Any]], ctx: PlanContext) -> list[d
 
 
 def _tool_actions(steps: list[dict[str, Any]], ctx: PlanContext) -> list[dict[str, Any]]:
+    if ctx.drawing and len(steps) > drawing_action_limit(ctx.metadata):
+        raise ActionEnvelopeError("drawing_limit")
     converted = _convert_tool_steps(steps, ctx)
     if ctx.drawing and len(converted) > 1 and drawing_sequence(converted, drawing_action_limit(ctx.metadata)):
         _record_pixel_response(ctx, "tools_pixel")
@@ -534,14 +561,16 @@ def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _drawing_reply(data: dict, ctx: PlanContext, source: str) -> str:
     steps = data.get("actions")
+    if isinstance(steps, list) and len(steps) > drawing_action_limit(ctx.metadata):
+        raise ActionEnvelopeError("drawing_limit")
     if (set(data) - {"actions", "thought", "message"} or not isinstance(steps, list)
-            or not 1 <= len(steps) <= drawing_action_limit(ctx.metadata)):
+            or not steps):
         raise ActionEnvelopeError("batch")
     try:
         checked = [validate_desktop_step(s, vision_only=ctx.vision_only, frame_size=ctx.pixel_frame)
                    for s in steps]
     except ProviderError as exc:
-        raise ActionEnvelopeError("invalid_step") from exc
+        raise _drawing_step_error(exc) from exc
     if len(checked) > 1 and not drawing_sequence(checked):
         raise ActionEnvelopeError("batch")
     converted = _tool_actions(checked, ctx)
@@ -585,6 +614,8 @@ def _decode_json_object(raw: str, ctx: PlanContext, *, tool_reply: bool = False)
     except ProviderError as exc:
         msg = str(exc)
         if not tool_reply and not (ctx.vision_only and "Screen-only mode" in msg):
+            if ctx.drawing:
+                raise _drawing_step_error(exc) from exc
             raise ActionEnvelopeError("invalid_step") from exc
         raise
     item, = _convert_tool_steps([data["action"]], ctx)
@@ -1012,12 +1043,13 @@ class OpenAICompatProvider(Provider):
                 lines.append("User guidance (highest priority):")
                 lines.extend(f"- {c}" for c in ctx.corrections)
         lines.extend(extra_notes)
-        if meta.get("retry_envelope") is True:
+        repair = ctx.drawing and drawing_repair(meta)
+        if meta.get("retry_envelope") is True and not repair:
             lines.append(
                 "The previous response was rejected before execution. Inspect this fresh screenshot and "
                 "emit ONLY ONE valid compact command line (no JSON, no markdown, no extra text)."
             )
-        if ctx.drawing and not meta.get("retry_envelope"):
+        if ctx.drawing and (repair or not meta.get("retry_envelope")):
             lines.append("Use Compact marks in paint order with optional final done within the response limit.")
         else:
             lines.append("Emit ONLY one compact command line.")
@@ -1125,7 +1157,7 @@ class OpenAICompatProvider(Provider):
                 lines.append("New user instructions (highest priority):")
                 lines.extend(f"- {c}" for c in ctx.corrections)
             lines.extend(extra_notes)
-            if meta.get("retry_envelope") is True:
+            if meta.get("retry_envelope") is True and not (ctx.drawing and drawing_repair(meta)):
                 lines.append(
                     'The previous response was rejected before execution. Inspect this fresh screenshot and '
                     'return only one valid JSON {"action":{...}} '
@@ -1593,9 +1625,13 @@ class OpenAICompatProvider(Provider):
                             try:
                                 parsed_args = tool.finish(drawing=ctx.drawing)
                             except UnexpectedDesktopFields as exc:
-                                if not self._official_flash:
+                                if not (ctx.drawing or self._official_flash):
                                     raise
                                 raise ActionEnvelopeError("extra_fields") from exc
+                            except ProviderError as exc:
+                                if ctx.drawing and isinstance(exc.__cause__, ProtocolError):
+                                    raise _drawing_step_error(exc) from exc
+                                raise
                             call_id = tool.call_id or f"call_{ctx.step}"
                             call = {
                                 "id": call_id, "type": "function",

@@ -791,6 +791,49 @@ def test_continuous_compact_uses_the_negotiated_eight_mark_limit():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("case", ["bounds", "limit", "syntax", "twice"])
+def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case):
+    class RepairProbe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            if len(self.goals) == 1:
+                return "line 100 300 100 600", 10, 4, 0
+            if len(self.goals) == 2 or case == "twice":
+                bad = {
+                    "bounds": "pen 0,0 1001,500",
+                    "limit": "circle 230 200 20\n" * 4,
+                    "syntax": "oops_untrusted 1",
+                    "twice": "oops_untrusted 1",
+                }[case]
+                return "circle 200 200 20\n" + bad, 10, 6, 0
+            return "circle 300 300 20\ncircle 400 400 20\ndone Finished", 10, 6, 0
+
+    async def run():
+        probe = RepairProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "off", takeover_guard=False, max_steps=5, ui_settle=False,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
+            runtime.execute = AsyncMock(wraps=runtime.execute)
+            result = await asyncio.wait_for(engine.run_task("Draw a shape with two rings"), 6)
+            assert len(probe.goals) == 3, [e["data"] for e in result["events"] if e["type"] == "error"]
+            text = probe.observations[-1]
+            assert "Completed 1 drawing action" in text and "at most 3 commands" in text
+            assert "oops_untrusted" not in text and "rejected before execution" in text
+            if case == "limit":
+                assert "exceeded the command limit" in text
+            if case == "bounds":
+                assert "out of bounds" in text
+            xs = [call.args[0].x for call in runtime.execute.await_args_list]
+            assert (result["status"] == "done") == (case != "twice")
+            assert xs == ([128] if case == "twice" else [128, 384, 512])
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("case", ["marks", "mixed", "finish", "early_done"])
 def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(case):
     class GroupProbe(ProbeRuntime):

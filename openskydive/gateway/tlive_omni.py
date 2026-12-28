@@ -418,9 +418,12 @@ class _TLiveOmniSession(AdapterSession):
             len(actions),
             None if confidence is None else round(confidence, 1),
             output_tokens,
-            raw_text[:160],
+            "<drawing>" if drawing else raw_text[:160],
         )
         if not parse_ok or not actions:
+            if drawing:
+                yield AdapterEvent("error", ProtocolError(INVALID_ACTION, str(ActionEnvelopeError("syntax"))).to_error_dict())
+                return
             yield AdapterEvent(
                 "error",
                 {
@@ -465,7 +468,7 @@ class _TLiveOmniSession(AdapterSession):
                     for action in actions
                 ]
         except ProtocolError as exc:
-            yield AdapterEvent("error", exc.to_error_dict())
+            yield AdapterEvent("error", ActionEnvelopeError.drawing_error(exc) if drawing else exc.to_error_dict())
             return
         except Exception as exc:  # noqa: BLE001
             yield AdapterEvent(

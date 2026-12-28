@@ -12,10 +12,33 @@ from .protocol.client_v2 import MAX_ACTIONS_LIMIT
 
 MAX_DRAWING_ACTIONS = MAX_ACTIONS_LIMIT
 
+# Only a complete, rejected proposal can be repaired as a group. Keep these
+# reasons independent of exception text, model output and user content.
+DRAWING_REPAIRS = {
+    "drawing_limit": "The group exceeded the command limit. Simplify the layout or split it between parts.",
+    "drawing_bounds": "A coordinate was out of bounds. Keep every point and both box corners inside the image.",
+    "batch": "Invalid group. Group only additive overlay marks and at most one final done. Send ask alone.",
+    "invalid_step": "Invalid mark. Check point pairs, shape arguments and style fields. Use simple pen or line marks if unsure.",
+    "extra_fields": "A field does not belong to its action. Remove extra fields and use only the listed options.",
+    "duplicate_field": "Use each field once per object.",
+    "syntax": "Use the specified command format without commentary, code fences or extra punctuation.",
+    "non_object": "Wrap the marks in one response object.",
+    "missing_action": "Include an action or a group of marks in the response.",
+}
+
+
+def drawing_repair(meta: dict) -> str:
+    """Return a safe repair hint only for a known drawing rejection."""
+    reason = meta.get("drawing_rejection")
+    if (meta.get("drawing") is True and meta.get("retry_envelope") is True
+            and not meta.get("retry_truncated") and isinstance(reason, str)):
+        return DRAWING_REPAIRS.get(reason, "")
+    return ""
+
 
 def drawing_action_limit(meta: dict, ceiling: int = MAX_DRAWING_ACTIONS) -> int:
     """A turn can narrow the negotiated action count, never raise it."""
-    if meta.get("retry_envelope"):
+    if meta.get("retry_envelope") and not drawing_repair(meta):
         return 1
     limit = meta.get("drawing_action_limit", ceiling)
     if type(limit) is not int or limit <= 0:
@@ -176,7 +199,7 @@ def drawing_instructions(instructions: str, *, compact: bool) -> str:
 
 def drawing_point_limit(meta: dict) -> int:
     """Keep the generation schema and per-turn point guidance in sync."""
-    return 8 if meta.get("retry_envelope") else 24
+    return 8 if meta.get("retry_envelope") and not drawing_repair(meta) else 24
 
 
 def drawing_note(meta: dict) -> str:
@@ -199,12 +222,16 @@ def drawing_note(meta: dict) -> str:
         parts.append(DRAWING_FEEDBACK[feedback])
     if meta.get("retry_truncated") is True:
         parts.append("The last output hit the token limit. Nothing from it was drawn. Split it into smaller strokes.")
+    repair = drawing_repair(meta)
+    if repair:
+        parts.append("The last proposal was rejected before execution. None of its marks were drawn. "
+                     "Keep earlier visible marks and resubmit only missing parts. " + repair)
     n = drawing_action_limit(meta)
     parts.append(f"Use at most {n} command{'s' if n > 1 else ''} in this response including done. "
                  f"Use at most {drawing_point_limit(meta)} points in one stroke.")
     if n > 1:
         parts.append(f"To finish now use at most {n - 1} mark{'s' if n > 2 else ''} then done.")
-    if meta.get("retry_envelope"):
+    if meta.get("retry_envelope") and not repair:
         parts.append("Return one short action for this retry.")
     return " ".join(parts)
 

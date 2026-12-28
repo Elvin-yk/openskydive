@@ -1360,10 +1360,11 @@ class SGLangRealtimeSession(AdapterSession):
                                         frame=None if normalized else frame_size, max_actions=drawing_action_limit(req.metadata))
                 try:
                     reply = parse_response_v2("".join(full_text_parts), profile, frame=frame_size)
-                    if len(reply.actions) > 1 and not drawing_sequence(reply.actions):
-                        raise ProtocolError(INVALID_ACTION, "Invalid overlay group")
                 except ProtocolError as exc:
-                    yield AdapterEvent("error", exc.to_error_dict())
+                    yield AdapterEvent("error", ActionEnvelopeError.drawing_error(exc))
+                    return
+                if len(reply.actions) > 1 and not drawing_sequence(reply.actions):
+                    yield AdapterEvent("error", ProtocolError(INVALID_ACTION, "Invalid overlay group").to_error_dict())
                     return
                 for i, action in enumerate(reply.actions):
                     data = {"action": action, "response_action_count": len(reply.actions)}

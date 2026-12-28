@@ -18,7 +18,10 @@ from openskydive.backends.overlay_engine import OverlayEngine
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.client.scope import TaskScope
 from openskydive.config import Settings
-from openskydive.drawing import DRAWING_GUIDE, SKETCH_GUIDE, TARGET_GUIDE, bracketed_style, drawing_note, stroke_key
+from openskydive.drawing import (
+    DRAWING_GUIDE, SKETCH_GUIDE, TARGET_GUIDE, bracketed_style, drawing_action_limit, drawing_note,
+    drawing_point_limit, stroke_key,
+)
 from openskydive.providers.base import ActionEnvelopeError, PlanContext, Provider, ProviderError
 from openskydive.store import Store
 
@@ -541,6 +544,79 @@ def test_drawing_rejects_an_inconsistent_overlay_without_desktop_fallback():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("reason,short", [
+    ("drawing_limit", False), ("invalid_step", False), ("syntax", False),
+    ("truncated", True), ("untrusted_hint", True), (["syntax"], True),
+])
+def test_drawing_repair_never_raises_the_profile_limit_or_echoes_a_hint(reason, short):
+    meta = dict(drawing=True, read_only=True, retry_envelope=True, drawing_rejection=reason,
+                drawing_action_limit=5)
+    assert drawing_action_limit(meta, 3) == (1 if short else 3)
+    assert drawing_point_limit(meta) == (8 if short else 24)
+    assert "untrusted_hint" not in drawing_note(meta)
+    assert ("one short action" in drawing_note(meta)) == short
+    assert drawing_action_limit(dict(meta, drawing=False)) == 1
+    assert drawing_action_limit(dict(meta, retry_truncated=True)) == 1
+
+
+@pytest.mark.parametrize("fmt", ["compact", "json_object", "json_schema", "tools"])
+def test_invalid_pixel_mark_retries_the_missing_group_with_fresh_receipts(fmt):
+    async def run():
+        calls = []
+
+        async def reply(request):
+            payload = await request.json()
+            calls.append(payload)
+            n = len(calls)
+            # Commit a base, reject a complete response with an invalid tail, then finish.
+            xs = {1: [100], 2: [200, 5000], 3: [300, 400]}[n]
+            marks = [dict(type="annotate", shape="circle", x=x, y=300, radius=20) for x in xs]
+            lines = [f"circle {x} 300 20" for x in xs]
+            if n == 3:
+                marks.append(dict(type="done", text="Finished"))
+                lines.append("done Finished")
+            content = "\n".join(lines) if fmt == "compact" else json.dumps({"actions": marks})
+            message, finish = {"content": content}, "stop"
+            if fmt == "tools":
+                message = {"tool_calls": [{
+                    "type": "function", "id": f"call_{n}", "index": 0,
+                    "function": {"name": "desktop", "arguments": json.dumps({"steps": marks})},
+                }]}
+                finish = "tool_calls"
+            return web.json_response({"choices": [{"index": 0, "message": message, "finish_reason": finish}]})
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", reply)
+        async with TestServer(app) as http:
+            settings = Settings(
+                provider="openai", base_url=str(http.make_url("/v1")), api_key="local", model="synthetic",
+                monitor="off", vision_only=True, openai_tool_calling=fmt == "tools", max_steps=5,
+                openai_json_format="pixel" if fmt == "tools" else fmt,
+                local_fast_commands=False, step_delay_ms=0, ui_settle=False, takeover_guard=False,
+            )
+            runtime, store = CleanCapture(), Store(":memory:")
+            runtime.execute = AsyncMock(wraps=runtime.execute)
+            engine = AgentEngine(settings, runtime, store)
+            try:
+                result = await asyncio.wait_for(engine.run_task("Draw three rings"), 6)
+                assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+                assert len(calls) == 3
+                assert [call.args[0].x for call in runtime.execute.await_args_list] == [100, 300, 400]
+                assert [e["data"]["reason"] for e in result["events"] if e["type"] == "model_format"] == ["drawing_bounds"]
+                prompt = str(calls[-1]["messages"])
+                assert "out of bounds" in prompt and "at most 3 commands" in prompt
+                assert "Completed 1 drawing action" in prompt and "circle 100,300" in prompt
+                assert "ONLY ONE valid compact" not in prompt and "one short action" not in prompt
+                assert "return only one valid JSON" not in prompt
+                assert prompt.count("data:image/") == 1
+            finally:
+                await engine.close()
+                store.close()
+                runtime.close()
+
+    asyncio.run(run())
+
+
 def test_flash_drawing_uses_fast_first_turn_and_increases_the_retry_budget_offline():
     from openskydive.providers.openai_compat import OpenAICompatProvider
 
@@ -875,6 +951,49 @@ def test_drawing_recovers_only_from_token_limit(provider):
                     assert isinstance(error.value, ActionEnvelopeError) == (not blocked)
             finally:
                 await model.aclose()
+
+    asyncio.run(run())
+
+
+def test_deepseek_gateway_validates_the_whole_drawing_against_the_negotiated_limit():
+    from openskydive.gateway import DeepSeekRealtimeSimAdapter, SessionConfig, TurnRequest
+    from openskydive.protocol import encode_frame_message, validate_frame_message
+
+    async def run():
+        marks = [dict(type="annotate", shape="circle", x=x, y=100, radius=20)
+                 for x in range(100, 800, 100)]
+        marks.append(dict(type="done", text="Finished"))
+
+        async def reply(request):
+            body = await request.json()
+            assert "ordered screenshot-pixel marks" in str(body["messages"])
+            content = json.dumps({"actions": marks})
+            return web.json_response({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]})
+
+        model = web.Application()
+        model.router.add_post("/v1/chat/completions", reply)
+        async with TestServer(model) as http:
+            adapter = DeepSeekRealtimeSimAdapter(base_url=str(http.make_url("/v1")), model="synthetic", api_key="local")
+            session = await adapter.open(SessionConfig(session_id="s", mode="step", task="Draw seven rings"))
+            try:
+                for seq, limit in enumerate((8, 3, 8), 1):
+                    if seq == 3:
+                        marks[-2], marks[-1] = marks[-1], marks[-2]
+                    msg, _ = encode_frame_message(Image.new("RGB", (800, 600)), session_id="s", frame_seq=seq,
+                                                  screen_size=(800, 600))
+                    frame = validate_frame_message(msg, expected_session_id="s")
+                    turn = TurnRequest(session_id="s", turn_id=f"t{seq}", obs_seq=seq, step=seq, frame=frame,
+                                       metadata=dict(drawing=True, read_only=True, drawing_action_limit=limit))
+                    events = [e async for e in session.infer(turn)]
+                    actions = [e.data["action"] for e in events if e.kind == "action"]
+                    if seq == 1:
+                        assert len(actions) == 8 and actions[-1]["type"] == "done"
+                    else:
+                        assert not actions and [e.kind for e in events] == ["error"]
+                        if seq == 2:
+                            assert ActionEnvelopeError.from_message(events[0].data["message"]).reason == "drawing_limit"
+            finally:
+                await session.close()
 
     asyncio.run(run())
 
