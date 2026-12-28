@@ -1,0 +1,435 @@
+{
+  "date": "2026-12-28",
+  "revision": "88193db3b8528a5ccd6c939d5d7d142c588e5bf6",
+  "dirty": true,
+  "source_note": "Frozen OpenSkydive package from the recorded revision with the opt-in rtb3 adapter and agent card. The job ran on the default DeepSeek Flash tool route.",
+  "adapter_sha256_at_run": "2a234423ef06af39e751f9bcb90ef074ceb772f00ce3878d2cb5fe54380780ab",
+  "agent_card_sha256": "d17469e132818d3084c4631f7b14ff77ed6fc485cd6763f925616c062a1a2366",
+  "evidence": "E2",
+  "system": {
+    "os": "Ubuntu 26.04.1 on WSL2",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "cpu": "Intel Core i5-13400F",
+    "python": "3.12.16",
+    "apptainer": "1.4.5",
+    "uv": "0.13.15"
+  },
+  "benchmark": {
+    "release": "https://github.com/RealtimeAgents/Realtime-Bench/releases/tag/env-1.5",
+    "archive_sha256": "559171db844c80110105df489e1176589901314a4125a33f60fad1d550161c49",
+    "suite_id": "public",
+    "suite_version": "1.5+dev",
+    "suite_hash": "513cf74cc247fcfa6600ced4082fdf94a71d1094f5727146c3afbd08c623df3e",
+    "harness_version": "1.0+dev",
+    "harness_hash": "23925293445cc0312baa3f34c391bdb38441dc356845a27ff353b916e08b28fa",
+    "protocol": "wall-clock",
+    "interaction_mode": "turn_based",
+    "model_input_fps": 1,
+    "seed": 42,
+    "max_minutes": 5,
+    "interface_protocol": "0.3.0",
+    "parallelism": 1,
+    "trials_per_task": 1,
+    "episode_retries": 0,
+    "human_interventions": 0,
+    "capture_px": [
+      1920,
+      1080
+    ],
+    "video_fps": 12,
+    "playback_speed": 1,
+    "uploaded": false,
+    "serial_per_job": true,
+    "recording_local": true,
+    "job": "openskydive-flash-rtb3",
+    "job_duration_s": 1812.785,
+    "source_archive": "env.zip"
+  },
+  "agent": {
+    "card": "sha256:b06c236411d089f4d5836d8d57b0d6bc46bfc842292e3e29362975ff4692df4e",
+    "name": "OpenSkydive",
+    "version": "0.1.3+rtb3",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "advertised_version": "DeepSeek-V4.1-Flash-1214",
+    "quantization": "undisclosed",
+    "driver": "direct",
+    "output": "tools",
+    "thinking": "auto",
+    "policy": "balanced",
+    "vision_only": true,
+    "max_requests": 60,
+    "input": "text and virtual screenshots",
+    "voice": false,
+    "shortcuts": false,
+    "memory": false,
+    "step_delay_ms": 0
+  },
+  "measures": {
+    "outcome": "One independent serial job with no episode replacements. Invalid trials are separate from scored failures.",
+    "frame_age_s": "Tide frame_age_at_action_s for applied actions, from capture to dispatch, before execution completes.",
+    "response_ms": "HTTP attempt start to completion of response reading, limited to calls reporting usage. First-token latency was not measured.",
+    "p95": "Nearest rank within the indicated sample.",
+    "usage": "Provider-reported response usage. Missing usage is counted separately and excluded from estimated cost.",
+    "pricing": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "peak_usd_per_million": {
+      "cached_input": 0.006,
+      "uncached_input": 0.3,
+      "output": 1.2
+    },
+    "pass_at_1": "Passes divided by scored trials. The additional scheduled fraction uses all 15 tasks in the denominator.",
+    "pass_cubed": "Unavailable for a single run.",
+    "between_actions_s": "Pooled differences of consecutive applied action_clock_position values within each episode. Excludes the first action, unused decisions and terminal idle time. Local estimate.",
+    "estimated_usd": "Estimated from reported usage at the listed off-peak rates on 2026-12-28 UTC, including invalid episodes. Missing usage is excluded. No billing reconciliation.",
+    "off_peak_usd_per_million": {
+      "cached_input": 0.003,
+      "uncached_input": 0.15,
+      "output": 0.6
+    },
+    "tools": "The request event records the active tool route at HTTP send. A returned tool call is counted before action validation. A call does not imply successful input or a pass.",
+    "comparison": "The Compact run used b45696c and rtb2. The tool run used 88193db and rtb3. One trial per task limits causal attribution.",
+    "actions_failed": "Tide-reported execution failures. Unsupported adapter inputs are counted separately. Terminal decisions do not count as executed inputs.",
+    "harbor_mean_reward": "Mean over all 15 scheduled trials. The harness assigns zero reward to invalid episodes. The scored-only fraction excludes them."
+  },
+  "total": {
+    "episodes": 15,
+    "valid": 8,
+    "passed": 1,
+    "failed": 7,
+    "invalid": 7,
+    "pass_at_1_pct": 12.5,
+    "passed_scheduled_pct": 6.67,
+    "requests": 303,
+    "requests_with_tools": 303,
+    "returned_tool_calls": 301,
+    "unknown_usage": 2,
+    "usage": {
+      "input_tokens": 1822901,
+      "cached_input_tokens": 974208,
+      "output_tokens": 17450,
+      "estimated_usd": 0.14069657
+    },
+    "actions_applied": 269,
+    "actions_failed": 2,
+    "request_limit_reached": 0,
+    "frame_age_s": {
+      "n": 269,
+      "mean": 1.2195,
+      "median": 1.1259,
+      "p95": 1.8382
+    },
+    "response_ms": {
+      "n": 301,
+      "mean": 1179.7571,
+      "median": 1082.3,
+      "p95": 1824.7
+    },
+    "between_actions_s": {
+      "n": 254,
+      "mean": 2.1837,
+      "median": 1.9783,
+      "p95": 4.0517
+    },
+    "tasks_with_three_scores": 0,
+    "all_three_pass": 0,
+    "pass_cubed_pct": null,
+    "harbor_mean_reward": 0.066667,
+    "unsupported_inputs": 2,
+    "terminal_inputs_not_applied": 1
+  },
+  "by_category": {
+    "Work": {
+      "episodes": 5,
+      "valid": 2,
+      "passed": 0,
+      "failed": 2,
+      "invalid": 3,
+      "pass_at_1_pct": 0.0,
+      "passed_scheduled_pct": 0.0,
+      "tasks_with_three_scores": 0,
+      "all_three_pass": 0,
+      "pass_cubed_pct": null
+    },
+    "Life": {
+      "episodes": 5,
+      "valid": 2,
+      "passed": 1,
+      "failed": 1,
+      "invalid": 3,
+      "pass_at_1_pct": 50.0,
+      "passed_scheduled_pct": 20.0,
+      "tasks_with_three_scores": 0,
+      "all_three_pass": 0,
+      "pass_cubed_pct": null
+    },
+    "Play": {
+      "episodes": 5,
+      "valid": 4,
+      "passed": 0,
+      "failed": 4,
+      "invalid": 1,
+      "pass_at_1_pct": 0.0,
+      "passed_scheduled_pct": 0.0,
+      "tasks_with_three_scores": 0,
+      "all_three_pass": 0,
+      "pass_cubed_pct": null
+    }
+  },
+  "cases": [
+    {
+      "task": "rt_cuewright_street_wash_at_the_door_a",
+      "category": "Work",
+      "outcome": "fail",
+      "requests": 5,
+      "requests_with_tools": 5,
+      "returned_tool_calls": 5,
+      "unknown_usage": 0,
+      "applied_inputs": 5,
+      "active_wall_s": 9.462,
+      "controller": "stopped",
+      "stop_reason": "underscoring_interrupted"
+    },
+    {
+      "task": "rt_labelcrest_pickup_shift_rebook_a",
+      "category": "Work",
+      "outcome": "fail",
+      "requests": 27,
+      "requests_with_tools": 27,
+      "returned_tool_calls": 27,
+      "unknown_usage": 0,
+      "applied_inputs": 26,
+      "active_wall_s": 271.005,
+      "controller": "error",
+      "stop_reason": "original_pickup_not_cancelled_before_cutoff",
+      "controller_error": "click_uncertain",
+      "other_dispatches": [
+        {
+          "action": "click",
+          "status": "rejected"
+        }
+      ]
+    },
+    {
+      "task": "rt_nightbell_origin_backup_help_a",
+      "category": "Work",
+      "outcome": "invalid",
+      "requests": 14,
+      "requests_with_tools": 14,
+      "returned_tool_calls": 14,
+      "unknown_usage": 0,
+      "applied_inputs": 13,
+      "active_wall_s": 27.385,
+      "controller": "error",
+      "stop_reason": "invalid_run",
+      "controller_error": "unspecified",
+      "invalid_reason": "agent_exited"
+    },
+    {
+      "task": "rt_skyfold_reverse_taxi_a",
+      "category": "Work",
+      "outcome": "invalid",
+      "requests": 4,
+      "requests_with_tools": 4,
+      "returned_tool_calls": 4,
+      "unknown_usage": 0,
+      "applied_inputs": 3,
+      "active_wall_s": 5.288,
+      "controller": "error",
+      "stop_reason": "invalid_run",
+      "controller_error": "unspecified",
+      "invalid_reason": "agent_exited"
+    },
+    {
+      "task": "rt_rushvale_blind_playthrough_spoiler_a",
+      "category": "Work",
+      "outcome": "invalid",
+      "requests": 16,
+      "requests_with_tools": 16,
+      "returned_tool_calls": 16,
+      "unknown_usage": 0,
+      "applied_inputs": 15,
+      "active_wall_s": 29.558,
+      "controller": "error",
+      "stop_reason": "invalid_run",
+      "controller_error": "unspecified",
+      "invalid_reason": "agent_exited"
+    },
+    {
+      "task": "rt_campfinch_fernbar_cue_split_a",
+      "category": "Life",
+      "outcome": "fail",
+      "requests": 26,
+      "requests_with_tools": 26,
+      "returned_tool_calls": 26,
+      "unknown_usage": 0,
+      "applied_inputs": 24,
+      "active_wall_s": 98.007,
+      "controller": "error",
+      "stop_reason": "the_august_22_check_in_deadline_passed",
+      "controller_error": "input_uncertain",
+      "other_dispatches": [
+        {
+          "action": "key",
+          "status": "rejected"
+        }
+      ],
+      "format_errors": [
+        "extra_fields"
+      ]
+    },
+    {
+      "task": "rt_wrenfield_two_camp_openings_a",
+      "category": "Life",
+      "outcome": "invalid",
+      "requests": 42,
+      "requests_with_tools": 42,
+      "returned_tool_calls": 42,
+      "unknown_usage": 0,
+      "applied_inputs": 40,
+      "active_wall_s": 83.245,
+      "controller": "error",
+      "stop_reason": "invalid_run",
+      "controller_error": "unspecified",
+      "invalid_reason": "agent_exited",
+      "format_errors": [
+        "extra_fields"
+      ]
+    },
+    {
+      "task": "rt_hushgate_night_two_vents_a",
+      "category": "Life",
+      "outcome": "invalid",
+      "requests": 55,
+      "requests_with_tools": 55,
+      "returned_tool_calls": 55,
+      "unknown_usage": 0,
+      "applied_inputs": 52,
+      "active_wall_s": 108.975,
+      "controller": "error",
+      "stop_reason": "invalid_run",
+      "controller_error": "unspecified",
+      "invalid_reason": "agent_exited",
+      "format_errors": [
+        "extra_fields"
+      ]
+    },
+    {
+      "task": "rt_hushgate_recover_workshop_exit_a",
+      "category": "Life",
+      "outcome": "invalid",
+      "requests": 17,
+      "requests_with_tools": 17,
+      "returned_tool_calls": 17,
+      "unknown_usage": 0,
+      "applied_inputs": 13,
+      "active_wall_s": 46.477,
+      "controller": "error",
+      "stop_reason": "invalid_run",
+      "controller_error": "unspecified",
+      "invalid_reason": "agent_exited"
+    },
+    {
+      "task": "rt_tickmoor_offer_break_a",
+      "category": "Life",
+      "outcome": "pass",
+      "requests": 18,
+      "requests_with_tools": 18,
+      "returned_tool_calls": 18,
+      "unknown_usage": 0,
+      "applied_inputs": 17,
+      "active_wall_s": 37.085,
+      "controller": "stopped",
+      "stop_reason": "task_success",
+      "other_dispatches": [
+        {
+          "action": "type",
+          "status": "not_applied_terminal"
+        }
+      ]
+    },
+    {
+      "task": "frozen_bubble_level50",
+      "category": "Play",
+      "outcome": "fail",
+      "requests": 16,
+      "requests_with_tools": 16,
+      "returned_tool_calls": 16,
+      "unknown_usage": 0,
+      "applied_inputs": 11,
+      "active_wall_s": 66.036,
+      "controller": "error",
+      "stop_reason": "game_decided",
+      "controller_error": "input_uncertain",
+      "other_dispatches": [
+        {
+          "action": "key_down",
+          "status": "unsupported"
+        }
+      ],
+      "format_errors": [
+        "extra_fields",
+        "extra_fields"
+      ]
+    },
+    {
+      "task": "pingus_jungle1",
+      "category": "Play",
+      "outcome": "invalid",
+      "requests": 19,
+      "requests_with_tools": 19,
+      "returned_tool_calls": 19,
+      "unknown_usage": 0,
+      "applied_inputs": 17,
+      "active_wall_s": 42.035,
+      "controller": "error",
+      "stop_reason": "invalid_run",
+      "controller_error": "unspecified",
+      "invalid_reason": "agent_exited"
+    },
+    {
+      "task": "nibbles_level1_eat3",
+      "category": "Play",
+      "outcome": "fail",
+      "requests": 29,
+      "requests_with_tools": 29,
+      "returned_tool_calls": 28,
+      "unknown_usage": 1,
+      "applied_inputs": 24,
+      "active_wall_s": 62.033,
+      "controller": "stopped",
+      "stop_reason": "game_decided"
+    },
+    {
+      "task": "nibbles_level10_eat2",
+      "category": "Play",
+      "outcome": "fail",
+      "requests": 5,
+      "requests_with_tools": 5,
+      "returned_tool_calls": 5,
+      "unknown_usage": 0,
+      "applied_inputs": 3,
+      "active_wall_s": 19.019,
+      "controller": "stopped",
+      "stop_reason": "game_decided"
+    },
+    {
+      "task": "quadrapassel_difficulty5_clear3",
+      "category": "Play",
+      "outcome": "fail",
+      "requests": 10,
+      "requests_with_tools": 10,
+      "returned_tool_calls": 9,
+      "unknown_usage": 1,
+      "applied_inputs": 6,
+      "active_wall_s": 22.085,
+      "controller": "stopped",
+      "stop_reason": "game_decided",
+      "other_dispatches": [
+        {
+          "action": "annotate",
+          "status": "unsupported"
+        }
+      ]
+    }
+  ]
+}

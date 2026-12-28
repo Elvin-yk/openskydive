@@ -20,7 +20,7 @@ from openskydive.agent import AgentEngine
 from openskydive.backends.base import ActionResult, Runtime
 from openskydive.config import Settings, load_settings
 from openskydive.protocol.actions_v3 import canonicalize_key_chord
-from openskydive.providers.base import ProviderError
+from openskydive.providers.base import ActionEnvelopeError, ProviderError, ReadOnlyViolation
 from openskydive.providers.openai_compat import OpenAICompatProvider
 from openskydive.store import Store
 from openskydive.websocket import websocket_session
@@ -38,8 +38,7 @@ def flash_settings() -> Settings:
     settings = Settings(
         provider="deepseek", model="deepseek-flash", base_url="https://api.deepseek.com/v1",
         voice_input="off", vision_only=True, local_fast_commands=False, memory_enabled=False,
-        openai_tool_calling=False, openai_json_format="compact", max_steps=MAX_REQUESTS,
-        step_delay_ms=0, auto_overlay=False,
+        max_steps=MAX_REQUESTS, step_delay_ms=0, auto_overlay=False,
     )
     if not settings.effective_api_key:
         saved = load_settings()
@@ -52,41 +51,73 @@ def flash_settings() -> Settings:
 
 
 class EpisodeFlash(OpenAICompatProvider):
-    """Keep the existing Compact codec and bound actual posting attempts, including retries."""
+    """Use Direct's native tool route and bound actual posting attempts, including retries."""
 
     def __init__(self, settings: Settings, runtime: TideRuntime):
-        super().__init__(model=settings.model, base_url=settings.base_url, api_key=settings.effective_api_key,
+        super().__init__(model=settings.effective_model, base_url=settings.effective_base_url,
+                         api_key=settings.effective_api_key, tool_calling=settings.openai_tool_calling,
                          json_format=settings.openai_json_format, reuse_connections=True)
         self.runtime = runtime
         self.requests = 0
+        self._pending_payload = None
+
+    def _tool_payload(self, messages, **options):
+        # Let Direct choose thinking per turn. Check the actual payload on every HTTP attempt.
+        self._pending_payload = super()._tool_payload(messages, **options)
+        return self._pending_payload
 
     def _headers(self):
         # The adapter builds fresh headers inside each HTTP retry loop.
         if self.requests >= MAX_REQUESTS or self.runtime.ended:
             raise ProviderError("Episode request budget closed.")
+        # A compatibility retry can remove effort or switch to plain JSON.
+        payload = self._pending_payload
+        if not self._tools_supported or not payload or not payload.get("tools"):
+            raise ProviderError("Episode requires tools on every request.")
+        effort = payload.get("reasoning_effort")
+        if not ((payload.get("thinking") == {"type": "disabled"} and effort is None)
+                or (payload.get("thinking") == {"type": "enabled"} and effort == "low")):
+            raise ProviderError("Unexpected Flash thinking configuration.")
         self.requests += 1
-        log("request", number=self.requests)
+        log("request", number=self.requests, tools=True, thinking=payload["thinking"]["type"],
+            reasoning_effort=effort)
         self.started = time.monotonic()
         return super()._headers()
 
     async def _read_desktop_response(self, resp, ctx, **options):
+        called = None
         try:
-            return await super()._read_desktop_response(resp, ctx, **options)
+            text, tool = await super()._read_desktop_response(resp, ctx, **options)
+            called = tool is not None
+            return text, tool
         finally:
+            self._pending_payload = None
             usage = self.last_usage
             reported = bool(usage.input_tokens or usage.output_tokens)
-            log("response", number=self.requests, ms=round((time.monotonic() - self.started) * 1000, 1),
+            log("response", number=self.requests, tool_call=called,
+                ms=round((time.monotonic() - self.started) * 1000, 1),
                 input_tokens=usage.input_tokens if reported else None,
                 cached=usage.cached_input_tokens if reported else None,
                 output_tokens=usage.output_tokens if reported else None)
 
-    def _direct_compact_payload(self, ctx, **options):
-        result = super()._direct_compact_payload(ctx, **options)
+    def _validated_desktop_call(self, tool, ctx):
+        # Only local validation of a complete call qualifies for reobservation.
+        # Transport, service and stream errors must still fail the episode.
+        try:
+            return super()._validated_desktop_call(tool, ctx)
+        except (ActionEnvelopeError, ReadOnlyViolation):
+            raise
+        except ProviderError as exc:
+            raise ActionEnvelopeError("invalid_step") from exc
+
+    def _build_tool_messages(self, ctx):
+        messages = super()._build_tool_messages(ctx)
         if self.runtime.remaining_s is not None:
-            result[0]["messages"][-1]["content"].append(
+            # The official Flash adapter strips ephemeral text after this turn.
+            messages[-1]["content"].append(
                 {"type": "text", "text": f"Time left at capture: {self.runtime.remaining_s:.1f} s."}
             )
-        return result
+        return messages
 
 
 def tide_action(action: Action, size: tuple[int, int]) -> dict:

@@ -138,7 +138,7 @@ image content and does not edit the recording.
 ## Realtime-Bench 1.5 with DeepSeek Flash
 
 The [opt-in adapter](../benchmarks/realtime_bench.py) tests whether the A Direct
-Compact baseline can act before a changing task moves on. It connects to the
+DeepSeek Flash preset can act before a changing task moves on. It connects to the
 official [env-1.5 release](https://github.com/RealtimeAgents/Realtime-Bench/releases/tag/env-1.5)
 on Linux x86-64 with Apptainer 1.4 and uv. Use the release's setup script and
 a separate Python 3.12 environment for OpenSkydive. From this repository,
@@ -171,11 +171,27 @@ memory, desktop capture, microphone or verification tools. The model receives
 the task, visible frames, time remaining and action history. The loopback
 Tide HTTP interface binds one input to the current frame and decision. A
 local wait consumes real time and settles as `no_action`. A question or
-confirmation stops input. Version `0.1.3+rtb2` converts pixel scrolling
+confirmation stops input. Version `0.1.3+rtb5` uses the preset's `desktop`
+tool with Direct's automatic thinking policy. Ordinary turns disable
+thinking. Selected recovery turns enable [low effort](https://api-docs.deepseek.com/guides/thinking_mode/).
+An action-format retry uses the ordinary setting. The adapter checks the
+actual payload before each attempt, including compatibility retries, and
+refuses a plain JSON fallback or an enabled request without low effort.
+Request logs record each attempt's thinking mode and effort. Response logs
+distinguish a returned tool call from an available tool without saving
+model text or reasoning. The clock is attached to the current screenshot only.
+Version `0.1.3+rtb4` forced low effort on every request. Version
+`0.1.3+rtb3` used Auto before the validation fix. Earlier runs used Compact.
+Since `0.1.3+rtb2`, the adapter converts pixel scrolling
 to signed wheel notches using the Windows backend's 100-pixel convention.
 The adapter stops input and awaits the referee after completion, a loop
 guard, an exhausted action-format retry or 60 requests including retries.
-Provider and transport failures remain visible to the harness.
+Since rtb4, local validation errors in a completed desktop call go through
+the controller's existing format retry. An invalid proposal sends no GUI
+input. The controller settles the decision and observes a fresh frame.
+Repeated invalid proposals stop input until the referee ends the task.
+Read-only restrictions, provider and transport errors retain their original
+handling. The ordinary Direct route is unchanged.
 
 Use each trial's `verifier/evaluation.json` for outcomes. Separate invalid
 episodes from scored failures. For applied inputs, use `frame_age_at_action_s`
@@ -230,6 +246,51 @@ referee delivered a verdict. The 257 requests yielded 255 usage reports.
 The 215 applied inputs had a median capture-to-dispatch time of 0.938 s.
 No earlier trials were substituted. This is a local E2 result. The archive
 has not been sent to the maintainers.
+
+The [independent 0.1.3+rtb3 tool run](../benchmarks/2026-12-28-realtime-bench-rtb3.json)
+used revision `88193db` with the updated adapter and card. Tickmoor passed,
+seven tasks failed, and seven were invalid because the agent exited before
+the referee. Harbor recorded one reward across 15 tasks (mean 0.067).
+The scored-only fraction was 1/8. All 303 request attempts used the tool
+route. The adapter observed 301 tool call replies and 269 applied inputs.
+Median capture-to-dispatch time was 1.126 seconds. The last response in
+each invalid episode contained a tool call, followed by a controller
+error without a specific code. The logs cannot identify the exact cause.
+Keep these trials separate from rtb2. The number of invalid runs and a
+single trial per task limit comparisons. The archive remains local.
+
+The [independent 0.1.3+rtb4 low-thinking run](../benchmarks/2026-12-28-realtime-bench-rtb4.json)
+used the same base revision, suite, harness and seed as rtb3. All 15
+episodes received verdicts. Tickmoor passed again. The other 14 failed,
+including all seven tasks previously invalid. Harbor's mean stayed at
+0.067. All 245 attempts requested tools and low thinking. Of 10 format
+errors, nine triggered a fresh observation. Eight retries produced an
+applied input. Skyfold exhausted its retry and waited for the referee.
+Three browser shortcuts and one click outside the page were rejected.
+
+Median capture-to-dispatch time rose from 1.126 to 1.552 seconds across
+all applied inputs and from 1.150 to 5.785 seconds for games. The game
+sample fell from 61 to 15 applied inputs. Six requests lacked usage.
+The estimated USD 0.1634 covers the 239 reported responses only.
+The handling of invalid arguments and thinking effort changed together.
+One trial per task cannot isolate their effects. No episodes were
+substituted and the archive remains local.
+
+The [independent 0.1.3+rtb5 Auto run](../benchmarks/2026-12-28-realtime-bench-rtb5.json)
+kept rtb4's validation and recovery behavior, suite, harness and seed.
+All 15 trials scored zero. The referee reported 14 failures and one
+timeout on Nightbell. The timeout counts as a scored trial. No trial
+was invalid or replaced. Of 311 tool requests, 308 disabled thinking and
+three enabled low effort. Thirteen format errors led to 11 reobservations
+and nine retries with applied inputs. The estimated USD 0.1336 covers
+304 reported responses. The archive remains local.
+
+Median capture-to-dispatch time was 2.121 seconds over 275 applied inputs
+and 1.013 seconds over the 33 game inputs. Tickmoor, the sole pass in
+rtb4, closed without the target fill. Median response time was 1.077
+seconds over the first seven tasks and 3.045 seconds over the final eight.
+The task mix, changing response times and one trial per task limit any
+conclusion about the effect of the thinking policy.
 
 ## Flash desktop comparison
 

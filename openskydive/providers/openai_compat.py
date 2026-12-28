@@ -1611,6 +1611,18 @@ class OpenAICompatProvider(Provider):
         self._last_reasoning_content = "".join(reasoning_parts)
         return text, call
 
+    def _validated_desktop_call(
+        self, tool: DesktopCall, ctx: PlanContext,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Validate a complete desktop call before recording it in conversation history."""
+        try:
+            parsed_args = tool.finish()
+        except UnexpectedDesktopFields as exc:
+            if not self._official_flash:
+                raise
+            raise ActionEnvelopeError("extra_fields") from exc
+        return parsed_args, _tool_actions(parsed_args["steps"], ctx)
+
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
         if ctx.drawing:
             # A drawing turn is self-contained, with fresh pixels and local receipts.
@@ -1694,18 +1706,12 @@ class OpenAICompatProvider(Provider):
                             yield _decode_draw(tool.arguments(), ctx)
                             return
                         if tool is not None:
-                            try:
-                                parsed_args = tool.finish()
-                            except UnexpectedDesktopFields as exc:
-                                if not self._official_flash:
-                                    raise
-                                raise ActionEnvelopeError("extra_fields") from exc
+                            parsed_args, converted = self._validated_desktop_call(tool, ctx)
                             call_id = tool.call_id or f"call_{ctx.step}"
                             call = {
                                 "id": call_id, "type": "function",
                                 "function": {"name": "desktop", "arguments": json.dumps(parsed_args, ensure_ascii=False)},
                             }
-                            converted = _tool_actions(parsed_args["steps"], ctx)
                             thought = str(parsed_args.get("thought") or "").strip()
                             message = str(parsed_args.get("message") or reply_text or "").strip()
                             # Commit this turn into multi-turn conversation history.

@@ -1,12 +1,12 @@
 name: OpenSkydive
-version: 0.1.3+rtb2
+version: 0.1.3+rtb5
 models:
   - model: deepseek/deepseek-flash
     role: main
 observation: screenshot
 settings:
   driver: direct
-  output: compact
+  output: tools
   thinking: auto
   policy: balanced
   vision_only: true
