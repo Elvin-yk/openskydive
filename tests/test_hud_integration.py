@@ -70,6 +70,19 @@ def test_compiled_overlay_paints_the_held_scene_and_expires_it_together(units, s
                     assert await page.evaluate("p => rig.pixel(...p)", point) == [*color, 255]
                 assert await page.evaluate("rig.pixel(1920, 720)[3]") == 0
 
+            # The pen passes through many sampled points. Each mark only
+            # contributes its requested opacity once in both renderers.
+            assert engine.apply(Action(type="ink", tool="pen", color="#1484c060", width=42,
+                                       points=[[420, 320], [720, 320], [1020, 320]])).ok
+            assert engine.apply(Action(type="ink", tool="pen", color="#1484c000", width=42,
+                                       points=[[420, 520], [720, 520], [1020, 520]])).ok
+            await publish()
+            alpha = await page.evaluate("rig.pixel(720, 320)[3]")
+            assert alpha == 96 and await page.evaluate("rig.pixel(720, 520)[3]") == 0
+            reference = engine.drawing_frame(Image.new("RGB", size, "white"))
+            assert reference.getpixel((720, 320)) == (167, 209, 231)
+            assert reference.getpixel((720, 520)) == (255, 255, 255)
+
             await page.set_viewport_size({"width": 960, "height": 540})
             await page.evaluate("rig.nextPaint()")
             assert await page.evaluate("rig.pixel(1560, 1080)") == [255, 0, 0, 255]

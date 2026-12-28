@@ -149,8 +149,9 @@ SKETCH_GUIDE = (
     "For a free sketch choose clear space and one shared anchor. Join connected parts at the same point. "
     "Use smooth multi-point pen curves for organic contours and polyline only for sharp corners. "
     "Space repeated parts around the anchor with distinct centers and rotate elongated ellipses to match. "
-    "Use a small contrasting palette. Start with outlines. For shading use a translucent fill such as "
-    "#398C7060. Paint broad fills behind details. Add focal points and fine highlights last."
+    "Use a small contrasting palette. Start with outlines. For shading use a broad pen or fill with "
+    "translucent #RRGGBBAA color (AA=60 for a light wash). Paint broad fills behind details. "
+    "Add focal points and fine highlights last."
 )
 JSON_DRAWING_GUIDE = (
     'Return one JSON object. Use {"action":{...}} for one action or {"actions":[{...},{...}]} '
@@ -163,7 +164,7 @@ COMPACT_DRAWING_GUIDE = (
     "before rotation. Only ellipse accepts rotation_degrees=N in [-360,360], clockwise about its center, default 0.\n"
     "line X1 Y1 X2 Y2 for one segment. polyline X1,Y1 X2,Y2 ... for sharp corners. Repeat the first point to close.\n"
     "pen X1,Y1 X2,Y2 ... for a smooth stroke through landmarks. pen2 through pen7 select preset colors.\n"
-    "Use color=#RRGGBB and width=N for a pen or outline. For a filled shape add fill=#RRGGBB or "
+    "Use color=#RRGGBB or color=#RRGGBBAA and width=N for a pen or outline. For a filled shape add fill=#RRGGBB or "
     "fill=#RRGGBBAA and optionally stroke=#RRGGBB. Options use bare name=value without brackets.\n"
     "For captions use label X Y TEXT. For a pointer use annotate arrow X1 Y1 X2 Y2. "
     "Use ask TEXT to clarify or done TEXT to finish."

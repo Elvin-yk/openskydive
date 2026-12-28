@@ -956,6 +956,39 @@ def test_misc_invalid_actions_and_close():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("style", ["glass_brush", "classic"])
+def test_pen_lifts_only_on_open_solid_freehand_curves(style):
+    e = _engine(render_style=style)
+    e.begin_drawing()
+    for y, color in [(50, "#c23131"), (120, "#c2313160"), (190, "#c2313100")]:
+        assert e.apply(Action(type="ink", tool="pen", color=color, width=20,
+                              points=[[40, y], [120, y], [260, y]])).ok
+    image = e.render_pil()
+    assert image.getpixel((135, 58)) == image.getpixel((260, 50)) == (194, 49, 49, 255)
+    assert (image.getpixel((260, 58))[3] < 255) == (style == "glass_brush")
+    assert image.getpixel((135, 120)) == image.getpixel((260, 128)) == (194, 49, 49, 96)
+    assert image.getpixel((135, 108))[3] == 0
+    assert image.crop((0, 150, W, H)).getbbox() is None
+    frame = e.drawing_frame(Image.new("RGB", (W, H), "white"))
+    assert frame.getpixel((135, 120)) == (232, 177, 177)
+    assert frame.getpixel((135, 190)) == (255, 255, 255)
+
+
+@pytest.mark.parametrize("shape,geometry", [
+    ("line", {"x": 30, "y": 40, "to_x": 220, "to_y": 100}),
+    ("arrow", {"x": 30, "y": 40, "to_x": 220, "to_y": 100}),
+    ("circle", {"x": 100, "y": 100, "radius": 64}),
+    ("arc", {"x": 100, "y": 100, "radius": 64, "start_degrees": 0, "end_degrees": 160}),
+    ("ellipse", {"x": 20, "y": 30, "to_x": 210, "to_y": 100, "rotation_degrees": 60}),
+    ("rect", {"x": 20, "y": 30, "to_x": 210, "to_y": 100}),
+    ("polyline", {"points": [[20, 30], [60, 80], [210, 60]]}),
+])
+def test_translucent_outlines_have_no_opaque_backing(shape, geometry):
+    e = _engine()
+    assert e.apply(Action(type="annotate", shape=shape, color="#1484c060", width=5, **geometry)).ok
+    assert e.render_pil().getchannel("A").getextrema() == (0, 96)
+
+
 def test_glass_brush_is_default_deterministic_and_keeps_core_pixels():
     e = _engine()
     assert e.render_style == "glass_brush"

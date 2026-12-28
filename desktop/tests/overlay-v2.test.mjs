@@ -915,6 +915,37 @@ test("Electron overlay handles snapshot-managed annotations and standalone overl
 // Frosted-glass / rough-brush default style and pointer-move playback
 // ---------------------------------------------------------------------------
 
+test("explicit washes have a single alpha layer with no frosted backing", () => {
+  const items = [
+    { kind: "ink", tool: "pen", points: [[10, 20], [60, 30], [100, 80]] },
+    { kind: "annotation", shape: "ellipse", x: 40, y: 30, to_x: 180, to_y: 90, rotation_degrees: 37 },
+    { kind: "annotation", shape: "line", x: 40, y: 30, to_x: 180, to_y: 90 },
+    { kind: "annotation", shape: "circle", x: 70, y: 30, radius: 15 },
+    { kind: "annotation", shape: "polyline", points: [[10, 20], [60, 30], [100, 80]] },
+  ];
+  for (const item of items) {
+    const ctx = renderItems([{ ...item, width: 12, color: "#1484c060" }]);
+    const strokes = opsOf(ctx, "stroke");
+    assert.equal(strokes.length, 1);
+    assert.equal(strokes[0].strokeStyle, "rgba(20, 132, 192, 0.376)");
+    assert.equal(opsOf(ctx, "fill").length, 0);
+  }
+});
+
+test("a solid freehand brush lifts at the endpoint without tapering loops", () => {
+  const pen = { kind: "ink", tool: "pen", color: "#c23131", width: 10 };
+  for (const closed of [false, true]) {
+    const points = [[10, 20], [100, 20], [180, 20]];
+    if (closed) points.push(points[0]);
+    const cores = opsOf(renderItems([{ ...pen, points }]), "stroke")
+      .filter(op => op.strokeStyle === "rgba(194, 49, 49, 1)");
+    assert.equal(cores.at(-1).lineWidth, 10);
+    assert.equal(cores[0].lineWidth, closed ? 10 : 4);
+    assert.ok(cores[0].path.some(p => p.type === "lineTo" && p.x === 180));
+    assert.equal(cores.at(-1).path.some(p => p.type === "lineTo" && p.x === 180), closed);
+  }
+});
+
 test("glass_brush is default, deterministic and adds frosted layers around core strokes", () => {
   assert.equal(DEFAULT_OVERLAY_STYLE, "glass_brush");
   const items = [
