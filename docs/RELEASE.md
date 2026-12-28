@@ -51,18 +51,21 @@ path, or run the focused `tests/test_ci_watch.py` checks.
 
 The `windows-integration` job runs the three opt-in Windows UI modules
 (`tests/test_hud_integration.py`, `tests/test_settings_integration.py`,
-and `tests/test_windows_apps.py`) with both `OPENSKYDIVE_TEST_HUD=1` and
-`OPENSKYDIVE_TEST_BROWSER=1`, writes `.venv/ui-tests.xml`, and validates
-it with [scripts/check_ui_suite.py](../scripts/check_ui_suite.py). The
-checker performs a fresh independent unfiltered pytest collection of the
+and `tests/test_windows_apps.py`) in two parallel legs with both
+`OPENSKYDIVE_TEST_HUD=1` and `OPENSKYDIVE_TEST_BROWSER=1`. Each leg
+writes `.venv/ui-tests.xml` and validates it with
+[scripts/check_ui_suite.py](../scripts/check_ui_suite.py). The checker
+performs a fresh independent unfiltered pytest collection of the
 requested modules using the same interpreter and environment (excluding
 `PYTEST_ADDOPTS` and INI `addopts`), validates pytest's `<testsuites>` /
 `<testsuite>` structure and declared counters, and compares exact
 `(classname, name)` case identities including parameterized IDs. Absent
 or malformed XML, arbitrary roots, contradictory `tests` counts, missing
 or empty inputs, empty modules, filtered subsets, duplicates, unexpected
-cases, skips, failures, and errors block the `desktop` packaging job
-(`needs: windows-integration`). See the
+cases, skips, failures, and errors in either leg block the `desktop`
+packaging job (`needs: windows-integration`), which
+[runs only for rehearsals and tags](decisions/2026-12-27-package-windows-only-for-releases.md).
+See the
 [decision record](decisions/2026-12-26-gate-windows-packaging-on-complete-ui-suites.md),
 which also records the requirement to run a packaged Windows renderer
 smoke against an isolated virtual Notes workflow before staging. See
@@ -127,7 +130,7 @@ Windows focus, system shortcuts, microphone or model. The
 
 1. Keep the version in [pyproject.toml](../pyproject.toml) and [the runtime](../openskydive/__init__.py) synchronized with [desktop/package.json](../desktop/package.json) and both root version entries in [desktop/package-lock.json](../desktop/package-lock.json). Use the following spellings.
 2. Run **Actions → Release → Run workflow** on the candidate ref, or run `gh workflow run release.yml --ref main` for the default branch. [Manual dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch) requires the workflow on the default branch. A manual run always stops after download verification, even on a tag. The run retains its artifact for seven days.
-3. Confirm that [CI](../.github/workflows/ci.yml) passed for the exact commit. Ordinary CI covers Python 3.10, 3.12, and 3.14 on Linux plus Python 3.12 on Windows and Intel macOS, offline CPU model tests on Linux Python 3.12, the desktop UI tests, TypeScript, Vite, Windows HUD and isolated app integration tests, and the Windows package checks below. Rehearsal and release runs (`stage-release`) run the full Python 3.10–3.14 matrix across Linux, Windows, and Arm64 macOS plus the macOS disk image under [D112](DECISIONS.md#d112--2026-12-22--keep-macos-checks-available-during-arm64-capacity-limits). Review the run summary and try the downloaded files.
+3. Confirm that [CI](../.github/workflows/ci.yml) passed for the exact commit. A newer push cancels an unfinished run, so rerun it if needed. Ordinary CI covers Python 3.10, 3.12, and 3.14 on Linux plus Python 3.12 on Windows and Intel macOS, offline CPU model tests on Linux Python 3.12, the desktop UI tests, TypeScript, Vite, and Windows HUD and isolated app integration tests. Rehearsal and release runs (`stage-release`) add the full Python 3.10–3.14 matrix across Linux, Windows, and Arm64 macOS, the Windows package checks below, and the macOS disk image under [D112](DECISIONS.md#d112--2026-12-22--keep-macos-checks-available-during-arm64-capacity-limits). Review the run summary and try the downloaded files.
 4. Record supported platforms and outstanding permission, installation, upgrade and uninstall checks for this commit following [M8](ROADMAP.md) and the [evaluation protocol](EVALUATION.md). Automated virtual checks cannot establish real desktop success.
 
 | Git tag | Desktop version | Python version | GitHub release |

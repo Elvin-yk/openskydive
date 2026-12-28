@@ -551,6 +551,62 @@ def test_daemon_with_embedded_gateway_and_loopback_origin(tmp_path: Path):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("embedded", [False, True], ids=["direct", "embedded-gateway"])
+def test_daemon_stops_promptly_with_connections_open(tmp_path: Path, embedded: bool):
+    """A connected window or the daemon's own gateway client must not hold shutdown open."""
+    from openskydive.server import create_app
+
+    async def scenario():
+        settings = Settings(provider="mock", cursor_speed=0, step_delay_ms=0)
+        app = create_app(settings, runtime=VirtualRuntime(), store=Store(tmp_path / "daemon.db"),
+                         persist_settings=False, embed_gateway=embedded)
+        server = TestServer(app)
+        async with TestClient(server) as http:
+            if embedded:
+                settings.gateway_url = str(server.make_url("/gateway/v1/ws")).replace("http://", "ws://")
+            window = await http.ws_connect("/ws")
+            await window.send_json({"type": "frames", "enabled": False})
+            await window.send_json({"type": "task", "text": "Write a note: stop promptly"})
+            while True:
+                msg = await window.receive_json(timeout=10)
+                if msg.get("type") == "event" and msg["event"]["type"] == "session_end":
+                    break
+            sockets = [window]
+            if embedded:
+                sockets.append(await http.ws_connect("/gateway/v1/ws"))
+            closed = asyncio.gather(*(ws.receive(timeout=10) for ws in sockets))
+            # Without the shutdown hook this lasts until the 20 second heartbeat fails.
+            await asyncio.wait_for(server.close(), timeout=8)
+            await closed
+            assert all(ws.closed for ws in sockets)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("path", ["/gateway/v1/ws", "/gateway/v1/audio/stream"])
+def test_gateway_stops_promptly_with_a_client_connected(path: str):
+    from types import SimpleNamespace
+
+    stt = SimpleNamespace(supports_streaming=True, backend_name="fake", create_stream_session=lambda _lang: object())
+
+    async def scenario():
+        app = create_gateway_app(Settings(provider="mock"), stt=stt)
+        server = TestServer(app)
+        async with TestClient(server) as http:
+            ws = await http.ws_connect(path)
+            if path.endswith("stream"):
+                assert (await ws.receive_json(timeout=5))["type"] == "ready"
+            else:
+                await ws.send_json({"type": "hello"})
+                assert (await ws.receive_json(timeout=5))["type"]
+            closed = asyncio.create_task(ws.receive(timeout=10))
+            await asyncio.wait_for(server.close(), timeout=8)
+            await closed
+            assert ws.close_code == 1001
+
+    asyncio.run(scenario())
+
+
 def test_deepseek_simulated_realtime_frames_and_interrupt_without_audio(tmp_path: Path):
     """A keyboard session retains frames and corrections without negotiating audio."""
     from aiohttp import web

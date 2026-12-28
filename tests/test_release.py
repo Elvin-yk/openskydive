@@ -94,6 +94,8 @@ def workflow(name):
 def test_runner_selection_preserves_python_coverage_and_arm_release_checks():
     ci = workflow("ci")
     assert ci["on"]["workflow_call"]["inputs"]["stage-release"] == {"type": "boolean", "default": "false"}
+    # A newer push replaces an ordinary run. A rehearsal or tag must finish.
+    assert ci["concurrency"]["cancel-in-progress"] == "${{ !inputs.stage-release }}"
     job = ci["jobs"]["test"]
     assert job["runs-on"] == "${{ matrix.os }}"
     assert job["strategy"]["matrix"] == {
@@ -127,14 +129,17 @@ def test_windows_suites_cover_every_opt_in_module_before_building_packages():
     jobs = workflow("ci")["jobs"]
     checks, packages = jobs["windows-integration"], jobs["desktop"]
     assert checks["runs-on"] == packages["runs-on"] == "windows-latest"
-    assert packages["needs"] == "windows-integration" and "if" not in packages
+    assert packages["needs"] == "windows-integration" and packages["if"] == "inputs.stage-release"
+    assert checks["strategy"]["fail-fast"] == "false" and "if" not in checks
     assert "permissions" not in checks and "continue-on-error" not in checks
     steps = checks["steps"]
     assert all("continue-on-error" not in s and "upload-artifact" not in s.get("uses", "") for s in steps)
     [pytest_step] = [s for s in steps if "-m pytest " in s.get("run", "")]
     assert pytest_step["env"]["OPENSKYDIVE_TEST_HUD"] == "1"
     assert pytest_step["env"]["OPENSKYDIVE_TEST_BROWSER"] == "1"
-    selected = pytest_step["env"]["TEST_MODULES"].split()
+    assert pytest_step["env"]["TEST_MODULES"] == "${{ matrix.modules }}"
+    legs = checks["strategy"]["matrix"]["include"]
+    selected = [module for leg in legs for module in leg["modules"].split()]
     modules = set()
     for path in (release.ROOT / "tests").rglob("test_*.py"):
         if path.name == Path(__file__).name:
@@ -150,6 +155,9 @@ def test_windows_suites_cover_every_opt_in_module_before_building_packages():
     assert command.index("-m pytest ") < command.index("scripts/check_ui_suite.py")
     [build] = [s for s in steps if "npm --prefix desktop run build:web" in s.get("run", "")]
     assert steps.index(build) < steps.index(pytest_step)
+    # The private Win32 checks need one leg only. A renamed leg must not drop them.
+    [native] = [s for s in steps if "benchmarks.windows_uia_smoke" in s.get("run", "")]
+    assert [leg["suite"] for leg in legs if native["if"] == f"matrix.suite == '{leg['suite']}'"] == ["isolated apps"]
 
 
 def test_isolated_linux_leg_runs_private_wayland_smoke():
@@ -766,6 +774,7 @@ def test_portable_check_uses_the_tested_zip_before_staging():
     ids = [s.get("id") for s in steps]
     assert ids.index("build") < steps.index(check) < ids.index("upload")
     assert "if" not in check and not check.get("continue-on-error")
+    assert "if" not in steps[ids.index("upload")]
 
 
 def test_macos_image_is_built_only_for_releases_from_pinned_inputs():

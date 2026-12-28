@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 
 from .. import __version__
 from ..config import Settings, load_settings
@@ -309,6 +309,7 @@ class GatewayServer:
         self.heartbeat_ms = int(heartbeat_ms)
         self.stt = stt if stt is not None else GatewaySTT()
         self.sessions: dict[str, GatewaySessionState] = {}
+        self.sockets: set[web.WebSocketResponse] = set()
 
     @property
     def active_sessions(self) -> int:
@@ -367,6 +368,13 @@ class GatewayServer:
         for sess in expired:
             await self._close_session(sess, notify=False)
 
+    async def close_sockets(self) -> None:
+        """End open connections before aiohttp waits for their handlers to return."""
+        await asyncio.gather(
+            *(ws.close(code=WSCloseCode.GOING_AWAY, message=b"Server shutdown") for ws in tuple(self.sockets)),
+            return_exceptions=True,
+        )
+
     async def close_all(self) -> None:
         closing = [self._begin_close(sess, notify=False) for sess in list(self.sessions.values())]
         if closing:
@@ -403,6 +411,7 @@ class GatewayServer:
         attached_sessions: dict[str, GatewaySessionState] = {}
         active_audio_session_id: str | None = None
 
+        self.sockets.add(ws)
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY:
@@ -606,6 +615,7 @@ class GatewayServer:
                         ProtocolError(INTERNAL, f"{type(exc).__name__}: {exc}").to_payload(),
                     )
         finally:
+            self.sockets.discard(ws)
             for sess in attached_sessions.values():
                 if sess.ws is ws:
                     if sess.live or sess.audio_active:
@@ -1497,6 +1507,7 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
             }
         )
 
+        gateway.sockets.add(ws)
         try:
             async for msg in ws:
                 if msg.type == WSMsgType.BINARY and msg.data:
@@ -1541,9 +1552,13 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
             if not ws.closed:
                 await ws.send_json({"type": "error", "error": "Speech recognition failed. Repeat the command."})
         finally:
+            gateway.sockets.discard(ws)
             if not ws.closed:
                 await ws.close()
         return ws
+
+    async def on_shutdown(_app: web.Application) -> None:
+        await gateway.close_sockets()
 
     async def on_cleanup(_app: web.Application) -> None:
         await gateway.close_all()
@@ -1553,6 +1568,7 @@ def mount_gateway(app: web.Application, gateway: GatewayServer) -> GatewayServer
     app.router.add_get("/gateway/v1/health", health)
     app.router.add_post("/gateway/v1/audio/transcriptions", audio_transcribe)
     app.router.add_get("/gateway/v1/audio/stream", audio_stream)
+    app.on_shutdown.append(on_shutdown)
     app.on_cleanup.append(on_cleanup)
     return gateway
 

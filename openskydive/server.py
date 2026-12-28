@@ -1364,6 +1364,16 @@ def create_app(
             except Exception:  # noqa: BLE001
                 logger.debug("could not start Esc watcher", exc_info=True)
 
+    async def on_shutdown(app: web.Application) -> None:
+        # aiohttp waits for open handlers before on_cleanup. A connected window,
+        # a speech stream or the daemon's own gateway client would hold that wait.
+        await hub.close_all()
+        await asyncio.gather(*(stream.close() for stream in tuple(speech_streams)), return_exceptions=True)
+        try:
+            await engine.close()
+        except Exception:  # noqa: BLE001
+            pass
+
     async def on_cleanup(app: web.Application) -> None:
         await local_asr.configure(False)
         if ctx.stop_esc is not None:
@@ -1528,6 +1538,8 @@ def create_app(
     app.router.add_get("/api/frame.jpg", api_frame)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/ws/audio", ws_audio_handler)
+    # Before the embedded gateway, so its client leaves before its server closes.
+    app.on_shutdown.append(on_shutdown)
     if embed_gateway:
         # A later client connection change must not change the embedded service.
         gw_registry = build_default_registry(replace(settings))

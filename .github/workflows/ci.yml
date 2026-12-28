@@ -24,7 +24,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer push replaces an unfinished run. Rehearsals and tags always finish.
+  cancel-in-progress: ${{ !inputs.stage-release }}
 
 defaults:
   run:
@@ -166,9 +167,17 @@ jobs:
           npm --prefix desktop run build:web
 
   windows-integration:
-    name: Windows HUD & isolated apps
+    name: Windows ${{ matrix.suite }}
     runs-on: windows-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: HUD & settings
+            modules: tests/test_hud_integration.py tests/test_settings_integration.py
+          - suite: isolated apps
+            modules: tests/test_windows_apps.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -191,7 +200,7 @@ jobs:
         env:
           OPENSKYDIVE_TEST_HUD: "1"
           OPENSKYDIVE_TEST_BROWSER: "1"
-          TEST_MODULES: "tests/test_hud_integration.py tests/test_settings_integration.py tests/test_windows_apps.py"
+          TEST_MODULES: ${{ matrix.modules }}
         run: |
           python -m venv .venv
           .venv/Scripts/python.exe -m pip install -e ".[dev,browser]" "pytest>=9.2"
@@ -199,12 +208,15 @@ jobs:
           .venv/Scripts/python.exe -m pytest -vv --durations=10 -o faulthandler_timeout=90 -o faulthandler_exit_on_timeout=true --junitxml=.venv/ui-tests.xml "${modules[@]}"
           .venv/Scripts/python.exe scripts/check_ui_suite.py .venv/ui-tests.xml "${modules[@]}"
       - name: Check UI Automation on a private Win32 desktop
+        if: matrix.suite == 'isolated apps'
         run: |
           .venv/Scripts/python.exe -m benchmarks.windows_uia_smoke
           .venv/Scripts/python.exe -m benchmarks.windows_apps.win32
 
   desktop:
     name: Desktop release package · Windows x64
+    # Rehearsals and tags build and install the package, ordinary CI does not.
+    if: inputs.stage-release
     needs: windows-integration
     runs-on: windows-latest
     timeout-minutes: 25
@@ -241,7 +253,6 @@ jobs:
         run: python scripts/check_install.py --portable dist/release/OpenSkydive-*-windows-x64.zip
       - name: Stage verified release files
         id: upload
-        if: inputs.stage-release
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ github.sha }}-${{ github.run_attempt }}

@@ -1,7 +1,7 @@
 # Gate Windows packaging on complete opt-in UI suites and packaged renderer smoke
 
 - **Date:** 2026-12-26
-- **Status:** Accepted
+- **Status:** Accepted, with packaging limited to releases and the suites split since [Package Windows only for rehearsals and tags](2026-12-27-package-windows-only-for-releases.md)
 
 ## Context and evidence
 
