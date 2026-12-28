@@ -37,6 +37,7 @@ def flash_settings() -> Settings:
     # Inherit only the key, and only for the same official recipient.
     settings = Settings(
         provider="deepseek", model="deepseek-flash", base_url="https://api.deepseek.com/v1",
+        openai_tool_calling=False, openai_json_format="compact",
         voice_input="off", vision_only=True, local_fast_commands=False, memory_enabled=False,
         max_steps=MAX_REQUESTS, step_delay_ms=0, auto_overlay=False,
     )
@@ -51,7 +52,7 @@ def flash_settings() -> Settings:
 
 
 class EpisodeFlash(OpenAICompatProvider):
-    """Use Direct's native tool route and bound actual posting attempts, including retries."""
+    """Use Direct's configured codec and bound actual posting attempts, including retries."""
 
     def __init__(self, settings: Settings, runtime: TideRuntime):
         super().__init__(model=settings.effective_model, base_url=settings.effective_base_url,
@@ -60,6 +61,12 @@ class EpisodeFlash(OpenAICompatProvider):
         self.runtime = runtime
         self.requests = 0
         self._pending_payload = None
+
+    def _direct_compact_payload(self, ctx, **options):
+        result = super()._direct_compact_payload(ctx, **options)
+        self._pending_payload = result[0]
+        self._add_clock(self._pending_payload["messages"])
+        return result
 
     def _tool_payload(self, messages, **options):
         # Let Direct choose thinking per turn. Check the actual payload on every HTTP attempt.
@@ -72,14 +79,18 @@ class EpisodeFlash(OpenAICompatProvider):
             raise ProviderError("Episode request budget closed.")
         # A compatibility retry can remove effort or switch to plain JSON.
         payload = self._pending_payload
-        if not self._tools_supported or not payload or not payload.get("tools"):
+        if self.tool_calling and not (self._tools_supported and payload and payload.get("tools")):
             raise ProviderError("Episode requires tools on every request.")
+        if not self.tool_calling and not (self._direct_compact and payload and "tools" not in payload
+                                          and "response_format" not in payload):
+            raise ProviderError("Episode requires Compact on every request.")
         effort = payload.get("reasoning_effort")
         if not ((payload.get("thinking") == {"type": "disabled"} and effort is None)
                 or (payload.get("thinking") == {"type": "enabled"} and effort == "low")):
             raise ProviderError("Unexpected Flash thinking configuration.")
         self.requests += 1
-        log("request", number=self.requests, tools=True, thinking=payload["thinking"]["type"],
+        log("request", number=self.requests, tools=self.tool_calling, thinking=payload["thinking"]["type"],
+            output="tools" if self.tool_calling else "compact",
             reasoning_effort=effort)
         self.started = time.monotonic()
         return super()._headers()
@@ -112,12 +123,15 @@ class EpisodeFlash(OpenAICompatProvider):
 
     def _build_tool_messages(self, ctx):
         messages = super()._build_tool_messages(ctx)
+        self._add_clock(messages)
+        return messages
+
+    def _add_clock(self, messages):
         if self.runtime.remaining_s is not None:
             # The official Flash adapter strips ephemeral text after this turn.
             messages[-1]["content"].append(
                 {"type": "text", "text": f"Time left at capture: {self.runtime.remaining_s:.1f} s."}
             )
-        return messages
 
 
 def tide_action(action: Action, size: tuple[int, int]) -> dict:
@@ -281,10 +295,18 @@ async def play(sheet: dict, call, notices, settings: Settings) -> None:
     runtime = TideRuntime(sheet, call)
     provider = EpisodeFlash(settings, runtime)
     store = Store(":memory:")
+    inputs = (runtime.allowed & runtime.SUPPORTED_ACTIONS) | {"wait"}
+    if "hold_key" in runtime.allowed:
+        inputs.add("key")
     settings.custom_instructions = (
-        "The virtual desktop runs in real time while you decide. Operate only the task application. "
-        "Use one click, move, drag, wheel scroll, key, type or wait per turn."
+        "The virtual desktop runs in real time. Check the current state and any deadline before acting. "
+        "Stay inside the task application. In a browser use page content only. Avoid the address bar, "
+        "browser controls and shortcuts for history, reload, tabs or navigation. "
+        f"Allowed actions are {', '.join(sorted(inputs))}. Use one per turn. Ignore examples of unavailable actions. "
+        "Check each requested outcome on the latest screen before finishing."
     )
+    if "hold_key" in runtime.allowed:
+        settings.custom_instructions += " For a timed press use key with hold_ms."
     if sheet.get("keys"):
         settings.custom_instructions += " Available keys: " + ", ".join(sheet["keys"])
 

@@ -1476,7 +1476,7 @@ test("simplified 3-mode helpers derive state without persisting preset names", (
   const welcome = initialWelcomeDraft(fresh);
   assert.equal(uiModeOf(welcome), "cloud_a");
   assert.equal(welcome.provider, "deepseek");
-  assert.equal(welcome.output, "tools");
+  assert.equal(welcome.output, "compact");
   assert.equal(welcome.voice, "stream");
   assert.equal(welcome.sttUrl, LOCAL_ASR);
   assert.equal(welcome.clearSttKey, true);
@@ -1513,12 +1513,17 @@ test("simplified 3-mode helpers derive state without persisting preset names", (
   const backCloud = applyUiMode(localB, "cloud_a", fresh, { cloud_a: welcome });
   assert.equal(uiModeOf(backCloud), "cloud_a");
   assert.equal(backCloud.provider, "deepseek");
-  assert.equal(backCloud.output, "tools");
+  assert.equal(backCloud.output, "compact");
   assert.equal(backCloud.voice, "stream");
   assert.equal(backCloud.sttUrl, LOCAL_ASR);
 
   // Saved patch never emits UI mode / preset fields.
   const patch = settingsPatch(backCloud, fresh);
+  assert.equal(patch.openai_tool_calling, false);
+  assert.equal(patch.openai_json_format, "compact");
+  const savedFlash = { ...fresh, ...patch, has_api_key: true };
+  assert.equal(connectionDraft(savedFlash).output, "compact");
+  assert.equal(initialWelcomeDraft({ ...savedFlash, openai_tool_calling: true }).output, "tools");
   assert.equal("ui_mode" in patch || "mode" in patch || "preset" in patch, false);
   const bPatch = settingsPatch(localB, fresh);
   assert.equal(bPatch.gateway_profile, "continuous");

@@ -174,6 +174,12 @@ A direct Codex task owns an ephemeral thread in a reusable process. Changes to i
 
 ### Flash desktop turns on A Direct
 
+New DeepSeek desktop connections use Compact in screenshot pixels
+(`openai_tool_calling=false`, `openai_json_format=compact`). Direct selects
+thinking per request. Ordinary turns and format retries disable thinking.
+Selected recovery turns use low effort. Existing saved choices remain in
+effect, including native tools for users who prefer the drawing tool.
+
 [D063](DECISIONS.md#d063--2026-12-17--add-an-opt-in-flash-desktop-turn) originally added a stateless Flash codec (retired, see [the retirement ADR](decisions/2026-12-26-retire-legacy-routes-and-modules.md)). Active direct turns continue to support tool calling separately from `openai_json_format` (`compact`, `json_object`, `json_schema`, and `pixel`) on the OpenAI-compatible adapter, including for Flash models. The remaining paragraphs in this section document the historical design. One request carries a single current image, the task, corrections and up to ten action kinds with bounded feedback. It uses JSON object output and buffers the complete response. Private reasoning, native IDs, past target numbers, application receipts and previous images never enter the next request. The optional safety monitor and confirmations still run separately.
 
 Under [D069](DECISIONS.md#d069--2026-12-17--give-flash-bounded-action-feedback), recent key actions distinguish a small set of navigation shortcuts, including address-bar focus and Enter. The summary omits arbitrary keys, typed text, control labels and coordinates. Browser guidance uses the visible focus and the latest instruction to separate entry from submission. With UI settling enabled, real vision-only turns can report a change detected between two frames. They exclude control state and backend details. An unchanged screen after typing or pressing a key is inconclusive. Automatic thinking gives fresh guidance one initial boost. Other ambiguity and error signals remain independent.

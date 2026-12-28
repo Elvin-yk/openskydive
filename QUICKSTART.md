@@ -52,7 +52,7 @@ Check the first `state` event for `runtime=virtual`, `gateway_mode=false`, and `
 
 To watch a separate trial, launch the [virtual HUD](#launch-the-virtual-hud). Select **A → Direct API**, DeepSeek, `deepseek-flash`, JSON Object, and keyboard-only input. Save and check the target before submitting the task in the HUD.
 
-New DeepSeek presets use tool calling. To test the [drawing tool](docs/protocols/README.md#drawing-integration) on an existing Compact connection, select tool calling under Advanced and save. Select **Compact fast-action** to switch back. Both use screenshot pixels and [actions.v3.1](docs/protocols/README.md). The model receives a 1920 by 1080 screenshot on a 16:9 desktop at 1080p or above. Virtual vision-only trials cannot establish Windows control accuracy.
+New DeepSeek presets use **Compact fast-action** with automatic thinking. Existing connections keep their saved format. To test the [drawing tool](docs/protocols/README.md#drawing-integration), select tool calling under Advanced and save. Select Compact to switch back. Both use screenshot pixels and [actions.v3.1](docs/protocols/README.md). The model receives a 1920 by 1080 screenshot on a 16:9 desktop at 1080p or above. Virtual vision-only trials cannot establish Windows control accuracy.
 
 ## Try Codex CLI
 

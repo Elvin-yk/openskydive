@@ -171,16 +171,17 @@ memory, desktop capture, microphone or verification tools. The model receives
 the task, visible frames, time remaining and action history. The loopback
 Tide HTTP interface binds one input to the current frame and decision. A
 local wait consumes real time and settles as `no_action`. A question or
-confirmation stops input. Version `0.1.3+rtb5` uses the preset's `desktop`
-tool with Direct's automatic thinking policy. Ordinary turns disable
+confirmation stops input. Version `0.1.3+rtb6` uses the preset's Compact
+output with Direct's automatic thinking policy. Ordinary turns disable
 thinking. Selected recovery turns enable [low effort](https://api-docs.deepseek.com/guides/thinking_mode/).
 An action-format retry uses the ordinary setting. The adapter checks the
 actual payload before each attempt, including compatibility retries, and
 refuses a plain JSON fallback or an enabled request without low effort.
-Request logs record each attempt's thinking mode and effort. Response logs
+Request logs record each attempt's format, thinking mode and effort. Response logs
 distinguish a returned tool call from an available tool without saving
 model text or reasoning. The clock is attached to the current screenshot only.
-Version `0.1.3+rtb4` forced low effort on every request. Version
+Version `0.1.3+rtb5` used the `desktop` tool with automatic thinking.
+Version `0.1.3+rtb4` forced low effort on every tool request. Version
 `0.1.3+rtb3` used Auto before the validation fix. Earlier runs used Compact.
 Since `0.1.3+rtb2`, the adapter converts pixel scrolling
 to signed wheel notches using the Windows backend's 100-pixel convention.
@@ -192,6 +193,15 @@ input. The controller settles the decision and observes a fresh frame.
 Repeated invalid proposals stop input until the referee ends the task.
 Read-only restrictions, provider and transport errors retain their original
 handling. The ordinary Direct route is unchanged.
+
+Version `0.1.3+rtb6` keeps Auto and the same retry budget. The Direct
+desktop and Compact prompts now show independent examples of the same
+actions in each format. The examples follow the current turn's restrictions.
+The benchmark also lists the available inputs and describes the page
+boundary. Rejection hints are limited to the retry request. Run
+`python -m pytest tests/test_direct_prompts.py tests/test_realtime_bench.py`
+to check both decoders and the adapter offline. The records below predate
+these prompt changes.
 
 Use each trial's `verifier/evaluation.json` for outcomes. Separate invalid
 episodes from scored failures. For applied inputs, use `frame_age_at_action_s`
@@ -291,6 +301,16 @@ rtb4, closed without the target fill. Median response time was 1.077
 seconds over the first seven tasks and 3.045 seconds over the final eight.
 The task mix, changing response times and one trial per task limit any
 conclusion about the effect of the thinking policy.
+
+For a format comparison, count `model_format` events separately from
+rejected dispatches and referee outcomes. In the archived Compact Auto
+run (rtb2), 257 attempts produced seven format errors (four invalid steps
+and three syntax errors). Tool Auto (rtb5) had 13 in 311 attempts (seven
+extra-field errors and six invalid steps). Each run exhausted the format
+retry on two tasks and passed none. These are event counts per request
+attempt, including retries and interrupted calls. The runs used different
+revisions and observation histories. A comparison of the revised prompts
+needs matched builds and separate measurements of format and task success.
 
 ## Flash desktop comparison
 

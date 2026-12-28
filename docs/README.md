@@ -7,6 +7,7 @@ A provides turn-based inference. B is an independent experiment in continuous se
 | Question | Where to look |
 | --- | --- |
 | How do I try a real model? | [Quickstart](../QUICKSTART.md) · [Desktop launch modes](../desktop/README.md) |
+| Why does the DeepSeek preset use Compact? | [Compact and automatic thinking for Flash](decisions/2026-12-28-restore-compact-auto-for-flash.md) |
 | What are the development rules? | [AGENTS.md](../AGENTS.md) · [Claude entry point](../CLAUDE.md) · [Decisions](decisions/README.md) · [Windows UI & release gates](decisions/2026-12-26-gate-windows-packaging-on-complete-ui-suites.md) · [Release-only packaging](decisions/2026-12-27-package-windows-only-for-releases.md) · [Step speech revisions](decisions/2026-12-27-bind-step-speech-to-task-revisions.md) |
 | Which component owns each step and when does control return to the user? | [Architecture v1](ARCHITECTURE.md) |
 | How do models emit actions and clients normalize them (including MTP and confidence)? | [Action protocols](protocols/README.md) · [Model output v2.1](protocols/model-output-v2.md) · [Client compatibility v2.1](protocols/client-compat-v2.md) · [v1 (frozen)](protocols/model-output-v1.md) |

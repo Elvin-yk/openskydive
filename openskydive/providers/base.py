@@ -251,6 +251,10 @@ class PlanContext:
 
     @property
     def direction_instruction(self) -> str:
+        return self.direction_hint(f'{{"type":"key","keys":"{self.next_arrow}"}}')
+
+    def direction_hint(self, key_command: str) -> str:
+        """Keep the client count independent of the requested output format."""
         if self.metadata.get("read_only") or self.metadata.get("review_only"):
             return ""
         if self.next_arrow:
@@ -260,8 +264,10 @@ class PlanContext:
             if self.metadata.get("arrow_setup"):
                 setup = ("Complete the requested restart first. Click a visible control, wait briefly, or ask. "
                          "Check for a confirmation dialog. Start the keys only when the application is ready. ")
+                if not self.metadata.get("setup_sent"):
+                    return setup.strip()
             return (setup + f"The client has sent {index} of {total} requested directions. "
-                    f'The next key must be {{"type":"key","keys":"{self.next_arrow}"}}. '
+                    f"The next key must be {key_command}. "
                     "Follow the client count even for repeated keys. Do not infer progress from the screen. "
                     "Send one action or ask for clarification. Never report completion early.")
         if self.stalled_arrows >= 3:

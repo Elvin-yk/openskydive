@@ -46,7 +46,8 @@ def receipt(body):
     }}
 
 
-def test_direct_tide_episode(monkeypatch, capsys):
+@pytest.mark.parametrize("tools", [False, True])
+def test_direct_tide_episode(monkeypatch, capsys, tools):
     async def exercise():
         seen, looks, inputs = [], [], []
         finished = asyncio.Event()
@@ -63,24 +64,38 @@ def test_direct_tide_episode(monkeypatch, capsys):
             assert request.headers["Authorization"] == "Bearer model-secret"
             payload = await request.json()
             assert payload["model"] == "deepseek-flash"
-            assert [t["function"]["name"] for t in payload["tools"]] == ["desktop"]
+            if tools:
+                assert [t["function"]["name"] for t in payload["tools"]] == ["desktop"]
+            else:
+                assert "tools" not in payload and "response_format" not in payload
+                assert "[MODE: FAST_ACTION]" in repr(payload["messages"][-1])
             assert payload["thinking"] == {"type": "disabled"}
             assert "reasoning_effort" not in payload
             context = json.dumps(payload["messages"])
             assert "private-" not in context and "episode-secret" not in context
+            assert "use page content only" in context and "browser controls" in context
+            assert "Allowed actions are click, key, wait." in context
+            assert "For a timed press" not in context
+            assert "Independent examples" in payload["messages"][0]["content"]
             latest = json.dumps(payload["messages"][-1])
-            assert "image_url" in latest and SHEET["goal"] in latest
+            assert "image_url" in latest and SHEET["goal"] in context
+            if tools or not seen:
+                assert SHEET["goal"] in latest
             assert f"Time left at capture: {29-len(seen)}.0 s." in latest
             assert context.count("Time left at capture:") == 1
-            if seen:
+            if seen and tools:
                 receipt_message = payload["messages"][-2]
                 assert receipt_message["role"] == "tool"
                 assert receipt_message["tool_call_id"] == f"call_{len(seen)}"
+            elif seen:
+                assert payload["messages"][-2]["role"] == "assistant"
             seen.append(context)
             steps = [{"type": "click", "x": 160, "y": 90}, {"type": "wait", "duration_ms": 1},
                      {"type": "key", "keys": "down"}]
             message = {"role": "assistant", "content": "Finished"}
-            if len(seen) <= len(steps):
+            if not tools:
+                message["content"] = ["click 160 90", "wait 1", "key down", "done Finished"][len(seen)-1]
+            elif len(seen) <= len(steps):
                 message.update(content=None, tool_calls=[{
                     "id": f"call_{len(seen)}", "type": "function",
                     "function": {"name": "desktop", "arguments": json.dumps({"steps": [steps[len(seen)-1]]})},
@@ -116,7 +131,8 @@ def test_direct_tide_episode(monkeypatch, capsys):
             monkeypatch.setenv("DEEPSEEK_API_KEY", "model-secret")
             settings = bench.flash_settings()
             assert settings.vision_only and not settings.local_fast_commands and settings.policy == "balanced"
-            assert settings.openai_tool_calling
+            assert not settings.openai_tool_calling and settings.openai_json_format == "compact"
+            settings.openai_tool_calling = tools
             # Keep the official Flash message policy but send requests only to the test server.
             monkeypatch.setattr("openskydive.providers.openai_compat._chat_url",
                                 lambda _: str(server.make_url("/v1/chat/completions")))
@@ -134,11 +150,12 @@ def test_direct_tide_episode(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "secret" not in output and "private-" not in output
     rows = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
-    assert [r["tools"] for r in rows if r["event"] == "request"] == [True] * 4
+    assert [r["tools"] for r in rows if r["event"] == "request"] == [tools] * 4
+    assert [r["output"] for r in rows if r["event"] == "request"] == ["tools" if tools else "compact"] * 4
     assert [(r["thinking"], r["reasoning_effort"]) for r in rows if r["event"] == "request"] == [
         ("disabled", None)
     ] * 4
-    assert [r["tool_call"] for r in rows if r["event"] == "response"] == [True, True, True, False]
+    assert [r["tool_call"] for r in rows if r["event"] == "response"] == [tools, tools, tools, False]
     assert sum(r["input_tokens"] for r in rows if r["event"] == "response") == 400
     assert '"requests": 4' in output
     assert output.index('"event": "controller"') < output.index('"event": "referee"')
@@ -236,7 +253,7 @@ def test_flash_auto_thinking_follows_direct_recovery(monkeypatch, capsys):
         ([{"ok": True, "screen_changed": True}], {}, False),
     ]:
         ctx.history, ctx.metadata = history, metadata
-        payload = provider._tool_payload([], thinking_enabled=provider._should_escalate_thinking(ctx))
+        payload = provider._direct_compact_payload(ctx)[0]
         assert payload["thinking"] == {"type": "enabled" if enabled else "disabled"}
         assert payload.get("reasoning_effort") == ("low" if enabled else None)
         provider._headers()
@@ -244,27 +261,42 @@ def test_flash_auto_thinking_follows_direct_recovery(monkeypatch, capsys):
     assert [r["reasoning_effort"] for r in rows] == [None, "low", None, "low", None]
 
 
-def test_flash_cap_and_binding(monkeypatch):
+@pytest.mark.parametrize("tools", [False, True])
+def test_flash_cap_and_binding(monkeypatch, tools):
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     saved = Settings(provider="deepseek", base_url="https://unrelated.invalid", api_key="private-key")
     monkeypatch.setattr(bench, "load_settings", lambda: saved)
     with pytest.raises(ValueError):
         bench.flash_settings()
     saved.base_url = "https://api.deepseek.com/v1"
-    provider = bench.EpisodeFlash(bench.flash_settings(), bench.TideRuntime(SHEET, None))
-    payload = provider._tool_payload([], thinking_enabled=True)
+    settings = bench.flash_settings()
+    settings.openai_tool_calling = tools
+    provider = bench.EpisodeFlash(settings, bench.TideRuntime(SHEET, None))
+
+    def request_payload(enabled):
+        if tools:
+            return provider._tool_payload([], thinking_enabled=enabled)
+        ctx = PlanContext("Visible controls", 1, Image.new("RGB", SIZE), SIZE)
+        ctx.history = [{"ok": False}] if enabled else []
+        return provider._direct_compact_payload(ctx)[0]
+
+    payload = request_payload(True)
     del payload["reasoning_effort"]
     with pytest.raises(ProviderError, match="thinking"):
         provider._headers()
-    payload = provider._tool_payload([])
+    payload = request_payload(False)
     payload["reasoning_effort"] = "low"
     with pytest.raises(ProviderError, match="thinking"):
         provider._headers()
-    provider._tool_payload([])
-    provider._tools_supported = False
-    with pytest.raises(ProviderError, match="requires tools"):
+    payload = request_payload(False)
+    if tools:
+        provider._tools_supported = False
+    else:
+        payload["response_format"] = {"type": "json_object"}
+    with pytest.raises(ProviderError, match="requires tools" if tools else "requires Compact"):
         provider._headers()
-    provider._tools_supported = True
+    provider._tools_supported = tools
+    request_payload(False)
     assert provider.requests == 0
     for _ in range(60):
         provider._headers()
@@ -294,6 +326,9 @@ def test_pixel_wheel_units():
 
 
 @pytest.mark.parametrize("steps,reason", [
+    ("click 9999 9999", "invalid_step"),
+    ("click 60 75\nclick 60 75", "batch"),
+    ('{"action":{"type":"wait"}}', "syntax"),
     ([{"type": "click", "x": 60, "y": 75, "unexpected": True}], "extra_fields"),
     ([{"type": "click", "x": SIZE[0], "y": 75}], "invalid_step"),
     ([{"type": "click", "x": 60, "y": 75}] * 2, "invalid_step"),
@@ -302,6 +337,8 @@ def test_pixel_wheel_units():
 ])
 @pytest.mark.parametrize("recover", [False, True])
 def test_invalid_steps_reobserve_once_before_recovery_or_stop(monkeypatch, steps, reason, recover):
+    compact = isinstance(steps, str)
+
     async def exercise():
         done = asyncio.Event()
         looks, events, inputs = [], [], []
@@ -315,8 +352,22 @@ def test_invalid_steps_reobserve_once_before_recovery_or_stop(monkeypatch, steps
 
         async def malformed(request):
             payload = await request.json()
-            assert payload["tools"][0]["function"]["name"] == "desktop"
+            if compact:
+                assert "tools" not in payload
+            else:
+                assert payload["tools"][0]["function"]["name"] == "desktop"
             assert payload["thinking"] == {"type": "disabled"} and "reasoning_effort" not in payload
+            if len(looks) == 2:
+                hint = {"extra_fields": "Omit unused keys", "invalid_step": "integer pixel bounds"}.get(
+                    reason, "No comments or second proposal")
+                assert hint in repr(payload["messages"][-1])
+            else:
+                assert "rejected before execution" not in repr(payload["messages"])
+            if compact:
+                line = {2: "click 60 75", 3: "done Finished"}.get(len(looks), steps) if recover else steps
+                return web.json_response({"choices": [{
+                    "message": {"role": "assistant", "content": line}, "finish_reason": "stop",
+                }]})
             if recover and len(looks) == 3:
                 return web.json_response({"choices": [{
                     "message": {"role": "assistant", "content": "Finished"}, "finish_reason": "stop",
@@ -345,7 +396,9 @@ def test_invalid_steps_reobserve_once_before_recovery_or_stop(monkeypatch, steps
         async with TestServer(model) as server:
             monkeypatch.setattr("openskydive.providers.openai_compat._chat_url",
                                 lambda _: str(server.make_url("/v1/chat/completions")))
-            await asyncio.wait_for(bench.play(SHEET, call, notices(), bench.flash_settings()), 5)
+            settings = bench.flash_settings()
+            settings.openai_tool_calling = not compact
+            await asyncio.wait_for(bench.play(SHEET, call, notices(), settings), 5)
         assert events[-1][0] == "referee"
         if recover:
             assert sum(event == "request" for event, _ in events) == 3

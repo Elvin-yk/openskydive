@@ -1477,6 +1477,10 @@ class AgentEngine:
                     turn.context.metadata["retry_truncated"] = True
                 elif turn.context.drawing and rejection in DRAWING_REPAIRS:
                     turn.context.metadata["drawing_rejection"] = rejection
+                elif link is None and not turn.context.drawing and (
+                    rejection in ActionEnvelopeError.diagnostics or rejection == "read_only"
+                ):
+                    turn.context.metadata["action_rejection"] = rejection
             self._turn = turn
             outcome = "error"
             retry_transient: ProviderError | None = None
