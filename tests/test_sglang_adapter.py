@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import struct
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ import pytest
 from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
+from openskydive.drawing import DRAWING_GUIDE
 from openskydive.gateway import (
     AdapterRegistry,
     SGLangRealtimeAdapter,
@@ -841,6 +843,59 @@ def test_sglang_persistent_user_messages_and_json_retry():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("fmt", ["compact", "json"])
+@pytest.mark.parametrize("coord_space", ["norm1000", "pixels"])
+def test_sglang_drawing_constraints_follow_the_negotiated_limit(fmt, coord_space):
+    async def scenario():
+        calls = []
+        limits = [8, 3, 1]
+        command = "circle 450 300 25"
+
+        async def reply(request):
+            body = await request.json()
+            count = limits[len(calls)]
+            calls.append(body)
+            mark = dict(type="annotate", shape="circle", x=450, y=300, radius=25)
+            content = ("\n".join([command] * count) if fmt == "compact"
+                       else json.dumps({"actions": [mark] * count}))
+            return web.json_response({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]})
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", reply)
+        async with TestServer(app) as server:
+            adapter = SGLangRealtimeAdapter(base_url=str(server.make_url("/v1")), format=fmt,
+                                             constrained=True, coord_space=coord_space)
+            session = await adapter.open(SessionConfig(session_id="s", mode="step", task="Draw over a line"))
+            try:
+                for step, limit in enumerate(limits, 1):
+                    request = TurnRequest("s", f"t{step}", step, step, _make_frame("s", step), metadata={
+                        "drawing": True, "read_only": True, "drawing_action_limit": limit,
+                    })
+                    events = [event async for event in session.infer(request)]
+                    assert len([event for event in events if event.kind == "action"]) == limit, events
+                    body = calls[-1]
+                    system, user = body["messages"]
+                    assert system["content"].count(DRAWING_GUIDE) == 1 and "open_app" not in system["content"]
+                    text = "\n".join(part["text"] for part in user["content"] if part["type"] == "text")
+                    assert f"at most {limit} command" in text
+                    if fmt == "compact":
+                        assert re.fullmatch(body["regex"], "\n".join([command] * limit))
+                        assert not re.fullmatch(body["regex"], "\n".join([command] * (limit + 1)))
+                        assert re.fullmatch(body["regex"], "pen7 500,300 300,500")
+                        assert re.fullmatch(body["regex"], "done")
+                        assert not re.fullmatch(body["regex"], "click 450 300")
+                    else:
+                        actions = body["response_format"]["json_schema"]["schema"]["properties"]["actions"]
+                        assert actions["maxItems"] == limit
+                        fields = actions["items"]["properties"]
+                        assert set(fields["type"]["enum"]) == {"ink", "annotate", "ask", "done"}
+                        assert fields["y"]["maximum"] == (1000 if coord_space == "norm1000" else 799)
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
+
+
 def test_sglang_flushes_history_on_repeat_and_detects_unchanged_screen():
     """Verify repeated identical actions flush assistant copy-paste history and flag unchanged screen."""
 
@@ -892,7 +947,7 @@ def test_sglang_flushes_history_on_repeat_and_detects_unchanged_screen():
                               history=[{"action": mark, "ok": True}] * 2)
             _ = [e async for e in sess.infer(req)]
             t3_text = "\n".join(c["text"] for c in captured[2]["messages"][-1]["content"] if c.get("type") == "text")
-            assert "ellipse box=0,0..1000,1000" in t3_text and "rotation_degrees=35" in t3_text
+            assert t3_text.count("ellipse 0 0 1000 1000 rotation_degrees=35") == 2
             assert "UNCHANGED" not in t3_text and "WARNING: You repeated" not in t3_text
             await sess.close()
 

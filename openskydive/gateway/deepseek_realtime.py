@@ -25,7 +25,7 @@ import aiohttp
 from PIL import Image
 
 from ..control_hints import control_context
-from ..drawing import JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_instructions, drawing_sequence
+from ..drawing import JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_history, drawing_instructions, drawing_sequence
 from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
@@ -328,7 +328,11 @@ class _DeepSeekRealtimeSession(AdapterSession):
             lines.append("Live desktop state:")
             lines.append(json.dumps(vstate, ensure_ascii=False))
 
-        if req.history:
+        if req.metadata.get("drawing") is True:
+            marks = drawing_history(req.history, (frame.screen_width, frame.screen_height), (frame.width, frame.height))
+            if marks:
+                lines.extend(["Delivered overlay marks (Compact):", *marks])
+        elif req.history:
             lines.append("Recent steps:")
             for item in req.history[-12:]:
                 st = item.get("step", "?")

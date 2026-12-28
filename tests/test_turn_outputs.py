@@ -86,8 +86,16 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                 if finish:
                     actions.append({"type": "done", "text": "end"})
             if format == "tools":
+                name = "desktop" if kind == "click" else "draw"
+                assert payload["tools"][0]["function"]["name"] == name
+                if group:
+                    # Draw takes center and radii in image pixels. Other encodings
+                    # describe the very same ellipse by its opposite corners.
+                    actions[1] = {"type": "annotate", "shape": "ellipse", "x": x + x // 4, "y": y + y // 4,
+                                  "rx": x // 4, "ry": y // 4, "fill": "#ff0000"}
+                arguments = {"steps": actions} if kind == "click" else {"actions": actions}
                 message = {"tool_calls": [{"type": "function", "id": f"call_{len(calls)}", "index": 0,
-                                           "function": {"name": "desktop", "arguments": json.dumps({"steps": actions})}}]}
+                                           "function": {"name": name, "arguments": json.dumps(arguments)}}]}
             elif format == "compact":
                 command = f"pen color=blue 0,0 {x},{y}" if kind != "click" else f"click {x} {y} Center"
                 if group:
@@ -128,6 +136,14 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                     if grouped:
                         task = "把这七个错误标出来" if finish else "把这八个错误标出来"
                     result = await asyncio.wait_for(engine.run_task(task), 8)
+                    if format == "tool_content" and kind != "click":
+                        # Even valid JSON content is not a draw call. A fresh
+                        # attempt must keep the selected tool and paint nothing.
+                        assert result["status"] == "error"
+                        assert len(calls) == 2
+                        assert all(call["tools"][0]["function"]["name"] == "draw" for call in calls)
+                        runtime.execute.assert_not_awaited()
+                        return
                     assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
                     assert runtime.execute.await_count == (7 if finish else 8 if grouped else 1)
                     action = runtime.execute.await_args_list[0].args[0]
@@ -166,24 +182,23 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                     if kind == "group":
                         cx, cy = frames[0]
                         text = " ".join(p["text"] for p in calls[1]["messages"][-1]["content"] if p["type"] == "text")
-                        assert f"ellipse box={cx},{cy}..{cx + cx // 2},{cy + cy // 2}" in text
-                        assert f"pen 0,0..{cx},{cy}" in text
+                        assert f"ellipse {cx} {cy} {cx + cx // 2} {cy + cy // 2} fill=#ff0000" in text
+                        assert f"pen color=blue 0,0 {cx},{cy}" in text
                         assert "2880,1620" not in text
                     assert ("tools" in calls[0]) == (format in {"tools", "tool_content"})
                     assert ("response_format" in calls[0]) == (format in {"json_schema", "json_object"})
                     if format == "json_object":
                         assert calls[0]["response_format"] == {"type": "json_object"}
                         assert "integer pixels" in calls[0]["messages"][0]["content"]
-                    if format == "tool_content" and not finish:
+                    if format == "tool_content":
                         messages = calls[1]["messages"]
-                        if kind == "click":
-                            assert any(msg["role"] == "assistant" and "Center" in msg["content"] for msg in messages)
-                        else:
-                            # A drawing carries actual execution receipts instead of old proposals and images.
-                            assert [msg["role"] for msg in messages] == ["system", "user"]
-                            text = " ".join(part["text"] for part in messages[-1]["content"] if part["type"] == "text")
-                            assert "pen" in text and "OK" in text
-                            assert sum(part["type"] == "image_url" for part in messages[-1]["content"]) == 1
+                        assert any(msg["role"] == "assistant" and "Center" in msg["content"] for msg in messages)
+                    if format == "tools" and kind in {"ink", "group"}:
+                        messages = calls[1]["messages"]
+                        assert [msg["role"] for msg in messages] == ["system", "user"]
+                        text = "\n".join(part["text"] for part in messages[-1]["content"] if part["type"] == "text")
+                        assert "Delivered overlay marks (Compact):\npen color=blue 0,0" in text
+                        assert sum(part["type"] == "image_url" for part in messages[-1]["content"]) == 1
                     if format == "json_schema":
                         assert calls[0]["response_format"]["type"] == "json_schema"
                         assert "open_app" not in json.dumps(calls[0]["response_format"])

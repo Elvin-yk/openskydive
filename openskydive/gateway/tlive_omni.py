@@ -24,7 +24,8 @@ from typing import Any, AsyncIterator
 
 from ..actions import Action
 from ..drawing import (
-    MAX_DRAWING_ACTIONS, drawing_sequence, drawing_action_limit, drawing_budget, drawing_instructions, drawing_note,
+    MAX_DRAWING_ACTIONS, drawing_sequence, drawing_action_limit, drawing_budget, drawing_history, drawing_instructions,
+    drawing_note,
 )
 from ..providers.base import ActionEnvelopeError
 from ..compact_v2 import encode_action_compact_v2
@@ -287,8 +288,8 @@ class _TLiveOmniSession(AdapterSession):
         screen_w = int(getattr(frame, "screen_width", 0) or frame.width)
         screen_h = int(getattr(frame, "screen_height", 0) or frame.height)
         drawing = req.metadata.get("drawing") is True
-        history_lines = _history_to_compact(req.history, (screen_w, screen_h),
-                                            max_items=MAX_DRAWING_ACTIONS if drawing else 3)
+        history_lines = (drawing_history(req.history, (screen_w, screen_h), None) if drawing
+                         else _history_to_compact(req.history, (screen_w, screen_h)))
         cancel_ev = threading.Event()
         self._active_cancels[req.turn_id] = cancel_ev
         loop = asyncio.get_running_loop()
@@ -306,7 +307,7 @@ class _TLiveOmniSession(AdapterSession):
                     or sys.platform
                 )
                 user_messages = list(req.user_messages or [])
-                if (req.metadata or {}).get("retry_envelope") is True:
+                if not drawing and (req.metadata or {}).get("retry_envelope") is True:
                     user_messages.append(
                         "Previous output was invalid. Reply with one valid compact action only."
                     )

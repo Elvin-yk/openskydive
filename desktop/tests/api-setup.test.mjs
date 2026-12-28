@@ -27,10 +27,10 @@ test("a service and a key are enough to save a direct connection", () => {
     assert.equal(patch.base_url, service.url);
     assert.equal(patch.model, service.models[0]);
     assert.equal(patch.gateway_url, "");
-    // OpenRouter and DeepSeek answer without tool calls; DeepSeek defaults to compact fast-action.
+    // DeepSeek offers native drawing calls. OpenRouter retains plain JSON.
     if (["openai", "deepseek"].includes(service.provider))
-      assert.equal(patch.openai_tool_calling, !["openrouter", "deepseek"].includes(service.id));
-    if (service.id === "deepseek") assert.equal(patch.openai_json_format, "compact");
+      assert.equal(patch.openai_tool_calling, service.id !== "openrouter");
+    if (service.id === "deepseek") assert.equal(patch.openai_json_format, "pixel");
     assert.equal(serviceOf({ provider: service.provider, baseUrl: `${service.url}/` }), service);
   }
   assert.equal(serviceOf({ provider: "openai", baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" }).id, "qwen");

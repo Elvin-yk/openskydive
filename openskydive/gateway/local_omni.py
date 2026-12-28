@@ -51,8 +51,8 @@ from PIL import Image
 
 from ..actions import ActionError
 from ..drawing import (
-    DRAWING_GUIDE, JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_action_limit, drawing_budget, drawing_instructions,
-    drawing_sequence,
+    DRAWING_GUIDE, JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, SKETCH_GUIDE, drawing_action_limit, drawing_budget,
+    compact_drawing_prompt, drawing_history, drawing_instructions, drawing_sequence,
 )
 from ..compact_v2 import compact_system_prompt
 from ..control_hints import control_context
@@ -702,13 +702,21 @@ class _LocalOmniRuntime:
         normalized: bool = False,
     ) -> str:
         sw, sh = screen_size
+        if normalized and self.compact and DRAWING_GUIDE in instructions:
+            text = compact_drawing_prompt(
+                task, screen_size, history_lines, user_messages, observation=observation,
+                instructions=instructions, incremental=is_incremental, has_audio=has_audio,
+            )
+            return self._media_prefix(num_images, has_audio) + text + "<|im_end|>\n<|im_start|>assistant\n"
         user_lines: list[str] = []
         if is_incremental:
             if has_audio:
                 user_lines.append("Listen to the spoken instruction in the audio clip and act on the screenshot.")
             if task.strip():
                 user_lines.append(f"Task: {task}")
-            if history_lines:
+            if history_lines and DRAWING_GUIDE in instructions:
+                user_lines.extend(["Delivered overlay marks (Compact):", *history_lines])
+            elif history_lines:
                 user_lines.append(f"Previous step result: {history_lines[-1]}")
             if user_messages:
                 user_lines.append("New instructions from the user (highest priority):")
@@ -725,7 +733,9 @@ class _LocalOmniRuntime:
             user_lines.append(f"Screen size: {sw}x{sh} pixels.")
             if instructions.strip():
                 user_lines.append(f"Custom instructions: {instructions.strip()}")
-            if history_lines:
+            if history_lines and DRAWING_GUIDE in instructions:
+                user_lines.extend(["Delivered overlay marks (Compact):", *history_lines[-10:]])
+            elif history_lines:
                 user_lines.append("Previous steps:")
                 user_lines.extend(f"- {h}" for h in history_lines[-10:])
             if user_messages:
@@ -1367,14 +1377,16 @@ class _LocalOmniSession(AdapterSession):
 
         normalized = self._state.normalized
         drawing = req.metadata.get("drawing") is True
-        hist_lines: list[str] = []
-        for item in req.history[-10:]:
-            desc, detail = history_feedback(
-                item, normalized=normalized, screen_size=(req.frame.screen_width, req.frame.screen_height),
-                frame_size=None if normalized else (req.frame.width, req.frame.height),
-            )
-            ok = "ok" if item.get("ok") else "FAILED"
-            hist_lines.append(f"{desc} -> {ok}: {detail}")
+        screen_size = (req.frame.screen_width, req.frame.screen_height)
+        units = None if normalized else (req.frame.width, req.frame.height)
+        if drawing:
+            hist_lines = drawing_history(req.history, screen_size, units)
+        else:
+            hist_lines = []
+            for item in req.history[-10:]:
+                desc, detail = history_feedback(item, normalized=normalized, screen_size=screen_size, frame_size=units)
+                ok = "ok" if item.get("ok") else "FAILED"
+                hist_lines.append(f"{desc} -> {ok}: {detail}")
 
         audio_snapshot: bytes | None = None
         if self.cfg.media and self.cfg.media.complete:
@@ -1411,10 +1423,11 @@ class _LocalOmniSession(AdapterSession):
         if drawing:
             instructions = drawing_instructions(instructions, compact=self.runtime.compact)
         elif spoken_start:
-            instructions += ("\nFor free drawing plan the whole silhouette. Start with one background outline "
-                             "or a short smooth pen stroke, leaving foreground details for later. "
-                             "Later images show the desktop with your overlay marks. To point at a desktop target, "
-                             "use a circle with a label and no radius. Only open a drawing app if requested.")
+            instructions += (
+                f"\n{SKETCH_GUIDE} If drawing on the overlay, propose one initial mark. "
+                "The next image will include that mark. To point at a desktop target, "
+                "use a circle with a label and no radius. Only open a drawing app if requested."
+            )
             if req.metadata.get("retry_truncated"):
                 instructions += "\nOutput was truncated. Return one short action. Limit pen strokes to 8 points."
         loop = asyncio.get_running_loop()

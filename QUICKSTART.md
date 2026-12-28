@@ -46,13 +46,13 @@ python -m openskydive run "Open Notes" --virtual --vision-only --provider deepse
 
 The temporary configuration selects keyboard input, the specified vision API, and [JSON object output](https://api-docs.deepseek.com/guides/json_mode/). OpenSkydive asks for one action with integer coordinates on the supplied screenshot, up to 1920 pixels wide. The client maps these to the screen, including both edges. This option does not require JSON Schema. The CLI's `--json` flag controls the printed report.
 
-Tool calling also uses screenshot pixels. For these two modes the adapter disables [thinking](https://api-docs.deepseek.com/guides/thinking_mode/) on the official `api.deepseek.com` endpoint with `deepseek-flash`. This lets the client send tool results without storing reasoning history.
+Tool calling also uses screenshot pixels. For a direct tool request to sketch freely, official `deepseek-flash` can use low reasoning effort. Targeted annotations and drawing retries keep thinking off.
 
 Check the first `state` event for `runtime=virtual`, `gateway_mode=false`, and `model=deepseek-flash`. The compatible adapter reports `provider=openai`. Look for a successful click with `detail="Opened Notes."` followed by completion. A `done` message alone cannot verify the result. Close the test shell to stop using the temporary settings. The local session database remains under the temporary `OPENSKYDIVE_HOME`.
 
 To watch a separate trial, launch the [virtual HUD](#launch-the-virtual-hud). Select **A → Direct API**, DeepSeek, `deepseek-flash`, JSON Object, and keyboard-only input. Save and check the target before submitting the task in the HUD.
 
-To use the DeepSeek preset, choose **Compact fast-action** or set `"openai_json_format":"compact"` in the isolated configuration. Both formats use the same pixel coordinates and [actions.v3](docs/protocols/README.md). The model receives a 1920 by 1080 screenshot on a 16:9 desktop at 1080p or above. Virtual vision-only trials cannot establish Windows control accuracy.
+New DeepSeek presets use tool calling. To test the [drawing tool](docs/protocols/README.md#drawing-integration) on an existing Compact connection, select tool calling under Advanced and save. Select **Compact fast-action** to switch back. Both use screenshot pixels and [actions.v3.1](docs/protocols/README.md). The model receives a 1920 by 1080 screenshot on a 16:9 desktop at 1080p or above. Virtual vision-only trials cannot establish Windows control accuracy.
 
 ## Try Codex CLI
 

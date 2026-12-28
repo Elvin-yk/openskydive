@@ -706,15 +706,15 @@ def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native)
                     with Image.open(io.BytesIO(jpeg)) as image:
                         assert image.getpixel((5, 5))[1] > 190
             assert probe.budgets == [384, 768, 384, 384]
-            assert "already drawn" in probe.observations[-1]
-            assert "1 drawing action" in probe.observations[-1]
+            assert "already drawn" not in probe.observations[-1]
+            assert "2 drawing actions" in probe.observations[-1]
             assert SKETCH_GUIDE in probe.observations[-1]
             assert (TARGET_GUIDE in probe.observations[-1]) == native
             assert "(cx-rx,cy-ry)" in probe.instructions[-1]
             assert "bare name=value" in probe.instructions[-1]
-            runtime.execute.assert_awaited_once()
-            stroke = runtime.execute.await_args.args[0]
+            stroke, reverse = [call.args[0] for call in runtime.execute.await_args_list]
             assert stroke.type == "ink" and stroke.points == [[128, 400], [1151, 400]]
+            assert reverse.tool == "pen7" and reverse.points == stroke.points[::-1]
             for index, (_, _, frame) in enumerate(probe.goals):
                 with Image.open(io.BytesIO(frame)) as image:
                     center = image.getpixel((image.width // 2, image.height // 2))
@@ -802,7 +802,9 @@ def test_continuous_mark_requires_the_target_to_be_visible_in_the_original_obser
     asyncio.run(run())
 
 
-def test_continuous_compact_uses_the_negotiated_eight_mark_limit():
+def test_continuous_compact_uses_the_negotiated_eight_mark_limit(tmp_path):
+    from training.export_drawing import export_drawing
+
     class GroupProbe(ProbeRuntime):
         compact = True
 
@@ -817,8 +819,9 @@ def test_continuous_compact_uses_the_negotiated_eight_mark_limit():
     async def run():
         probe = GroupProbe()
         async with deployment(runtime=probe) as (url, _, _), daemon(
-            url, "off", takeover_guard=False, max_steps=9, ui_settle=False,
+            url, "off", takeover_guard=False, max_steps=9, ui_settle=False, record_trajectory=True,
         ) as (engine, _, _):
+            engine._recordings_dir = tmp_path
             runtime = engine.runtime
             runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
             result = await asyncio.wait_for(engine.run_task("Draw eight circles"), 6)
@@ -827,21 +830,32 @@ def test_continuous_compact_uses_the_negotiated_eight_mark_limit():
             sent = [call.args[0] for call in runtime.execute.await_args_list]
             assert len(sent) == 8 and all(mark.shape == "circle" for mark in sent)
             assert [mark.x for mark in sent] == [round(1279 * i / 10) for i in range(1, 9)]
+            session, = tmp_path.iterdir()
+            turns = [json.loads(line) for line in (session / "drawing_turns.jsonl").read_text("utf-8").splitlines()]
+            assert [t["codec"] for t in turns] == ["gateway_norm1000", "gateway_norm1000"]
+            assert [a["x"] for a in turns[0]["proposal"]] == list(range(100, 801, 100))
+            assert turns[1]["history"][0] == "circle 100 500 25"
+            assert turns[1]["proposal"] == [{"type": "done", "text": "Finished"}]
+            dest = tmp_path / "reviewed"
+            assert export_drawing(session, dest, approved_turns=[t["frame_seq"] for t in turns]) == 4
+            rows = [json.loads(line) for line in (dest / "examples.jsonl").read_text("utf-8").splitlines()]
+            assert rows[0]["compact_v2"].splitlines()[0] == rows[-1]["history"][0] == "circle 100 500 25"
+            assert rows[-1]["compact_v2"] == "done Finished"
 
     asyncio.run(run())
 
 
-def test_continuous_can_restore_only_a_hidden_detail_after_grouped_done():
+@pytest.mark.parametrize("copies", [1, 3], ids=["single", "repaint"])
+def test_continuous_preserves_opaque_layers_without_forcing_a_redraw_after_done(copies):
     class LayerProbe(ProbeRuntime):
         compact = True
 
         def generate(self, **kwargs):
             super().generate(**kwargs)
             center = "circle 500 500 42 fill=#522211"
-            if len(self.goals) == 1:
-                return (f"{center}\nellipse 380 380 500 620 fill=#ffd54f\n"
-                        "ellipse 500 380 620 620 fill=#ffd54f\ndone Done"), 10, 7, 0
-            return f"{center}\ndone Done", 10, 5, 0
+            assert len(self.goals) == 1
+            return (f"{center}\n" * copies + "ellipse 380 380 500 620 fill=#ffd54f\n"
+                    "ellipse 500 380 620 620 fill=#ffd54f\ndone Done"), 10, 7, 0
 
     async def run():
         probe = LayerProbe()
@@ -853,15 +867,15 @@ def test_continuous_can_restore_only_a_hidden_detail_after_grouped_done():
             runtime.execute = AsyncMock(wraps=runtime.execute)
             result = await asyncio.wait_for(engine.run_task("Draw a badge"), 6)
             assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
-            assert len(probe.goals) == 2 and "restore only" in probe.observations[1]
+            assert len(probe.goals) == 1
             sent = [call.args[0] for call in runtime.execute.await_args_list]
-            assert [a.shape for a in sent] == ["circle", "ellipse", "ellipse", "circle"]
-            assert sent[0].to_dict() == sent[-1].to_dict()
+            assert [a.shape for a in sent] == ["circle"] * copies + ["ellipse", "ellipse"]
+            assert [e["data"]["marks"] for e in result["events"] if e["type"] == "drawing_checked"] == [copies + 2]
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("case", ["bounds", "decimal_radius", "limit", "syntax", "twice"])
+@pytest.mark.parametrize("case", ["bounds", "decimal_radius", "limit", "syntax", "brackets", "twice"])
 def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case):
     class RepairProbe(ProbeRuntime):
         compact = True
@@ -876,6 +890,7 @@ def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case)
                     "decimal_radius": "circle 250 300 20.0",
                     "limit": "circle 230 200 20\n" * 4,
                     "syntax": "oops_untrusted 1",
+                    "brackets": "circle 210 200 20 [color=red]",
                     "twice": "oops_untrusted 1",
                 }[case]
                 return "circle 200 200 20\n" + bad, 10, 6, 0
@@ -921,10 +936,9 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(c
                     tail = "done Finished\n" + tail
                 return f"pen color=#00ff00 width=9 100,500 900,500\n{tail}", 10, 8, 0
             history = "\n".join(kwargs["history_lines"])
-            # Report the delivered points. On an 800-pixel screen, y=400
-            # maps to pixel 320 and back to 401 in inclusive norm1000.
-            assert "ellipse box=200,200..400,401 center=300,300.5 radii=100,100.5" in history
-            assert "pen 100,501..900,501" in history
+            # Preserve the original anchors even when native pixels have a coarser grid.
+            assert "ellipse 200 200 400 400 fill=#ff0000" in history
+            assert "pen color=#00ff00 width=9 100,500 900,500" in history
             assert "1151,400" not in history
             return "done Finished", 10, 4, 0
 

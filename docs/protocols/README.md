@@ -34,7 +34,16 @@ with the [eight paired examples](drawing-v3.1.jsonl). The new shape belongs to
 | Freehand curve | `pen` | Interpolate the supplied landmarks without moving them |
 | Exact circular arc | `arc` | Use the center, radius and start/end angles |
 
-For example, direct vision on a 1920 × 1080 screenshot can propose
+The direct OpenAI-compatible drawing tool accepts one native `draw` call.
+For an ellipse, its arguments use the center and positive integer horizontal
+and vertical radii in the actual screenshot. For a 1920 × 1080 image, use
+
+```json
+{"actions":[{"type":"annotate","shape":"ellipse","x":720,"y":405,"rx":240,"ry":135,"rotation_degrees":30,"color":"#3366ff","width":4}]}
+```
+
+The adapter converts the box before scaling or rotating. The resulting
+pixel JSON action, also accepted directly by the pixel JSON codec, is
 
 ```json
 {"action":{"type":"annotate","shape":"ellipse","x":480,"y":270,"to_x":960,"to_y":540,"rotation_degrees":30,"color":"#3366ff","width":4}}
@@ -76,7 +85,7 @@ The glass brush tapers the tip of a long, open, opaque pen curve.
 Use a closed loop or a polyline for uniform width. For a filled sketch,
 paint the broad shapes first and place small foreground details last.
 
-Use the existing sequence envelope for up to eight complete commands.
+Use the existing gateway sequence envelope for up to eight complete commands.
 Respect the lowest limit in the client capabilities, adapter, model profile
 and current observation. A profile with no count defaults to three. Training
 runs that already emit one to three commands can continue unchanged. A
@@ -85,6 +94,12 @@ last available slot for `done` after the marks. The client checks delivery
 locally. To inspect the result first, stop after the marks and decide on
 `done` or further work from the next observation. Send `ask` alone. Keep
 application inputs, erasing and canvas operations out of drawing groups.
+For direct tool calling, `draw.actions` can contain up to 40 commands
+within the remaining task budget. The client validates the entire composition
+before execution and observes delivery between local groups of eight.
+The gateway never sends that larger array. A malformed response can get
+one format retry. Deliberate overlapping or reversed strokes are preserved.
+
 Here is the same three-command proposal in screenshot pixels and Compact
 norm1000 for the frame above.
 
@@ -109,6 +124,43 @@ The fixtures check encoding only and contain no training media or
 model quality measurements. Run `python -m pytest tests/test_provider_ink.py`
 from a matching checkout. The desktop, gateway and model profile must
 agree on their exact identifiers before reconnecting.
+
+### Reviewed drawing examples
+
+Recording is off by default. With local trajectory recording enabled,
+`drawing_turns.jsonl` stores the task, corrections, revision, shared drawing
+guidance, recent normalized mark history, codec, first observation number,
+validated proposal and outcome. The gateway entry describes the normalized
+wire representation. A parse rejection has a reason and no executable
+proposal. Compare `first_step` with `trajectory.jsonl` to see which actions
+actually ran. A successful receipt establishes delivery only.
+
+Review the task, screenshots, captions, corrections and resulting drawing
+locally for relevance, privacy and accuracy. From the project root, select
+only the approved `frame_seq` values in a completed session. For example,
+to convert the proposal that started on frame 1, run
+
+```sh
+python -m training.export_drawing path/to/session path/to/new-output --approve-turn 1 --max-actions 3
+```
+
+Repeat `--approve-turn` for additional reviewed proposals. The
+[exporter](../../training/export_drawing.py) accepts limits from 1 to 8
+and defaults to 3. It requires matching successful receipts and rejects
+revoked recordings, stale revisions, interrupted proposals and untranscribed
+audio. It writes local PNGs and `examples.jsonl` with canonical normalized
+actions, Compact targets and action tokens. Within an observation, a shorter
+training group can require a replayed frame showing preceding marks.
+`meta.replayed` identifies these reconstructions. The next recorded observation
+resets replay, so existing marks are never painted twice.
+
+For Compact targets the [v2 trainer](../../training/train_omni_v2.py) uses
+the same [normalized drawing prompt](../../openskydive/drawing.py) as
+Local Omni, with the task, current observation, history and corrections.
+The exporter excludes provider tool syntax, reasoning, unrelated memories,
+private system instructions and raw rejected replies from the training prompt.
+It performs no upload or training. Treat exported screenshots and user text
+as private. Keep samples from one session in the same data split.
 
 ## Current canonical summary (actions.v3.1)
 

@@ -73,6 +73,7 @@ from openskydive.compact_v2 import (  # noqa: E402
     encode_plan_compact_v2,
     parse_compact_plans_v2,
 )
+from openskydive.drawing import compact_drawing_prompt, drawing_note  # noqa: E402
 from openskydive.omni_images import configure_image_pixels  # noqa: E402
 from openskydive.protocol.actions_v3 import (  # noqa: E402
     CANONICAL_ACTION_SET,
@@ -1434,6 +1435,12 @@ def build_prompt_text(
         width, height = int(size[0]), int(size[1])
     except (TypeError, ValueError, IndexError):
         width, height = 1280, 800
+    drawing = record.get("drawing_context")
+    if output_format == "compact" and isinstance(drawing, Mapping):
+        return compact_drawing_prompt(
+            str(task), (width, height), list(record.get("history") or []), list(drawing.get("corrections") or []),
+            observation=drawing_note(dict(drawing)),
+        )
     lines: list[str] = []
     if record.get("prev_image"):
         lines.append(

@@ -20,7 +20,7 @@ import logging
 import re
 import time
 import uuid
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -43,12 +43,13 @@ from .config import Settings
 from .control_hints import observation_metadata
 from .diagnostics import redact
 from .drawing import (
-    DRAWING_FEEDBACK, DRAWING_REPAIRS, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, drawing_action_limit,
-    drawing_sequence, ellipse_rotation, mark_anchor, polyline_key, similar_outlines, stroke_key,
+    DRAWING_REPAIRS, MAX_DRAWING_ACTIONS, OBSCURED_MARK, additive_marks, drawing_action_limit,
+    drawing_sequence, mark_anchor,
 )
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
 from .local_commands import LocalCommandRouter
+from .protocol.actions_v3 import PEN_TOOLS
 from .protocol.client_v2 import DEFAULT_MAX_ACTIONS
 from .protocol import (
     INVALID_ACTION,
@@ -93,13 +94,12 @@ _MEMORY_RE = re.compile(r"^(?:remember(?:\s+that)?|请?记住|记一下)\s*[:：
 
 @dataclass(frozen=True)
 class GuideMarker:
-    """Local identity after grounding. Ignore label and TTL churn for a drawn shape."""
+    """Local identity for ordinary guidance and previews after grounding."""
 
     surface: tuple
     shape: str | None
     points: tuple[int | None, ...]
     literal: str | None
-    item_id: str | None = None
 
     @classmethod
     def from_action(cls, action: Action, surface: tuple) -> GuideMarker:
@@ -134,9 +134,7 @@ class SessionInfo:
     drawing_surface: tuple | None = None
     resume_surface: tuple | None = None
     drawing_marks: int = 0
-    last_stroke: tuple[tuple[int, int], ...] = field(default=(), repr=False)
     drawing_feedback: str = ""
-    drawing_review_marks: int | None = None
     guide_markers: list[GuideMarker] = field(default_factory=list, repr=False)
     input_tokens: int = 0
     output_tokens: int = 0
@@ -564,9 +562,7 @@ class AgentEngine:
         session.revision += 1
         session.planner = session.first_proposal = ""
         session.guide_markers.clear()
-        session.last_stroke = ()
         session.drawing_feedback = ""
-        session.drawing_review_marks = None
         self.last_tier = None
 
     async def _publish_revision(self, session: SessionInfo) -> None:
@@ -1098,7 +1094,7 @@ class AgentEngine:
         # Receipts can reveal file names, window titles or even a simulator's
         # exact state. A delivered input is not proof of completing the task.
         return [
-            {k: item[k] for k in ("step", "action", "describe", "ok", "kind", "screen_changed", "repeat_warning") if k in item}
+            {k: item[k] for k in ("step", "action", "norm_action", "describe", "ok", "kind", "screen_changed", "repeat_warning") if k in item}
             for item in events
         ]
 
@@ -1740,11 +1736,6 @@ class AgentEngine:
             )
             if not session.spoken:
                 meta["drawing_targets"] = session.scope.multi_location
-            if self.settings.active_loop_guard and not session.scope.multi_location and not session.drawing_feedback:
-                if session.drawing_review_marks == session.drawing_marks:
-                    meta["drawing_feedback"] = "covered_detail"
-                elif session.drawing_marks >= 2 and similar_outlines(session.history):
-                    meta["drawing_feedback"] = "similar_outlines"
         elif session.pending_inspect_crop is not None:
             crop_box = session.pending_inspect_crop
             session.pending_inspect_crop = None
@@ -1808,6 +1799,9 @@ class AgentEngine:
             # Remove only the corrections actually sent. A new one can arrive
             # while encoding a frame or awaiting the socket write.
             if ctx.drawing:
+                cap = link.client.session_capabilities.get("max_actions", DEFAULT_MAX_ACTIONS)
+                if type(cap) is int and 1 <= cap <= MAX_DRAWING_ACTIONS:
+                    ctx.metadata["drawing_action_limit"] = drawing_action_limit(ctx.metadata, cap)
                 turn.request_started = time.perf_counter()
             jpeg = await link.request(
                 turn,
@@ -1819,18 +1813,7 @@ class AgentEngine:
             self._active_turn_id = turn.turn_id
         else:
             turn.obs_seq = (self._last_frame_seq or 0) + 1
-        self._last_frame_seq = turn.obs_seq
-        recorder = self._recorder
-        if recorder is not None:
-            if jpeg is None:
-                jpeg = await asyncio.to_thread(encode_jpeg, ctx.screen, 72)
-            if recorder is self._recorder:
-                frame_rel = await asyncio.to_thread(recorder.save_frame, turn.obs_seq, jpeg)
-                if recorder is self._recorder:
-                    self._last_recorded_frame_seq = turn.obs_seq
-                    self._last_frame_rel = frame_rel
-                    if frame_rel is not None:
-                        recorder.evidence.observed(turn.obs_seq, turn.revision)
+        await self._record_observation(turn, jpeg)
         # Identify the selected adapter separately from a returned proposal.
         # A connection, a screenshot or even an HTTP request can fail before one arrives.
         if isinstance(link, ContinuousTurns):
@@ -1859,11 +1842,28 @@ class AgentEngine:
             "control_count": len(turn.controls.items) if turn.controls else 0,
             **({"control_hint_count": len(ctx.metadata.get("control_hints", []))} if self._can_share_controls() else {}),
         })
-        if link is None:
-            if ctx.drawing:
-                turn.request_started = time.perf_counter()
-            return await self._direct_turn(session, ctx)
+        recorder = self._recorder if ctx.drawing else None
+        outcome = "error"
+        try:
+            if link is None:
+                if ctx.drawing:
+                    turn.request_started = time.perf_counter()
+                    ctx.draw_capacity = self.settings.max_steps - session.step
+                outcome = await self._direct_turn(session, ctx)
+            else:
+                outcome = await self._gateway_response(session, turn, link)
+            return outcome
+        finally:
+            if recorder is not None and recorder is self._recorder:
+                await asyncio.to_thread(
+                    recorder.record_drawing_turn, turn, planner=planner,
+                    provider=self.settings.provider if link is None else "gateway",
+                    model=self.settings.effective_model if link is None else "",
+                    spoken=session.spoken, outcome=outcome,
+                    interrupted=self._cancel.is_set() or turn.revision != session.revision,
+                )
 
+    async def _gateway_response(self, session: SessionInfo, turn: Turn, link: GatewayTurns) -> str:
         outcome = await self._consume_gateway_turn(
             session, link.client, turn.turn_id, link.executed, pump_allowed=link.stream_enabled,
         )
@@ -1877,6 +1877,21 @@ class AgentEngine:
                 await link.send_guidance(turn.turn_id, session.corrections, self._cancel)
                 await self._emit("interrupted", {"turn_id": turn.turn_id, "reason": "user_message"})
         return outcome
+
+    async def _record_observation(self, turn: Turn, jpeg: bytes | None = None) -> None:
+        self._last_frame_seq = turn.obs_seq
+        recorder = self._recorder
+        if recorder is None:
+            return
+        if jpeg is None:
+            jpeg = await asyncio.to_thread(encode_jpeg, turn.context.screen, 72)
+        if recorder is self._recorder:
+            frame_rel = await asyncio.to_thread(recorder.save_frame, turn.obs_seq, jpeg)
+            if recorder is self._recorder:
+                self._last_recorded_frame_seq = turn.obs_seq
+                self._last_frame_rel = frame_rel
+                if frame_rel is not None:
+                    recorder.evidence.observed(turn.obs_seq, turn.revision)
 
     async def _direct_turn(self, session: SessionInfo, ctx: PlanContext) -> str:
         assert self._provider is not None
@@ -2155,8 +2170,12 @@ class AgentEngine:
                             or n > drawing_action_limit(self._turn.context.metadata, limit)
                             or any(type(count) is not int or count != n for count in counts)
                             or (n > 1 and not drawing_sequence([e["action"] for e in group]))):
+                        if self._turn is not None:
+                            self._turn.context.metadata["rejection"] = "batch"
                         await self._emit("model_format", {"reason": "batch", "step": first_step + 1})
                         return "invalid_envelope"
+                    if self._recorder is not None:
+                        self._turn.drawing_proposal = [e["action"] for e in group]
                     ready.extend({**action, "response_action_count": n} for action in group)
                     ready.append(ev)
                     marks.clear()
@@ -2418,8 +2437,37 @@ class AgentEngine:
                     hint="Ask the model to answer with JSON only, or try a stronger model.",
                 )
             for obj_text in objects:
-                for p in self._parse_objects(obj_text, ctx):
-                    outcome = await self._handle_plan(session, ctx, p)
+                plans = self._parse_objects(obj_text, ctx)
+                if ctx.drawing and self._recorder is not None and self._turn is not None:
+                    try:
+                        self._turn.drawing_proposal = [
+                            action_pixel_to_v3(p.action, *ctx.screen_size) for p in plans
+                        ]
+                    except ProtocolError:
+                        # The ordinary dispatch checks still report invalid single proposals.
+                        self._turn.drawing_proposal = None
+                active = ctx
+                for index, p in enumerate(plans):
+                    if ctx.drawing and index and index % MAX_DRAWING_ACTIONS == 0:
+                        # Only a validated direct draw call can span multiple local groups.
+                        if self._turn is None or self._interrupted(session):
+                            return "replan"
+                        fresh = await self._check_drawing_delivery(
+                            session, self._turn, MAX_DRAWING_ACTIONS, completing=False,
+                        )
+                        if fresh is None or self._interrupted(session):
+                            return "replan"
+                        fresh.obs_seq = (self._last_frame_seq or 0) + 1
+                        fresh.context.coordinate_source = ctx.coordinate_source
+                        fresh.context.request_frame_size = ctx.request_frame_size
+                        self._turn = fresh
+                        active = fresh.context
+                        self._prev_frame_rel = self._last_frame_rel
+                        await self._record_observation(fresh)
+                        await self._emit("drawing_checked", {
+                            "step": session.step, "marks": MAX_DRAWING_ACTIONS, "drawing_stats": fresh.drawing_stats(),
+                        })
+                    outcome = await self._handle_plan(session, active, p)
                     if outcome == "takeover":
                         await self._wait_for_mouse_idle(session, self._safe_cursor_pos() or (0, 0))
                         return "replan"
@@ -2547,9 +2595,18 @@ class AgentEngine:
                     for plan in plans
                 ]
             if ctx.drawing and len(plans) > 1:
-                if not drawing_sequence([p.action.to_dict() for p in plans], drawing_action_limit(ctx.metadata)):
+                limit = ctx.draw_limit if ctx.coordinate_source == "draw_pixel" else drawing_action_limit(ctx.metadata)
+                if len(plans) > limit:
+                    raise ActionError("Overlay proposal exceeds the remaining task budget.")
+                marks = [p.action.to_dict() for p in plans]
+                if marks[-1]["type"] == "done":
+                    marks.pop()
+                if not all(additive_marks(marks[i:i + MAX_DRAWING_ACTIONS])
+                           for i in range(0, len(marks), MAX_DRAWING_ACTIONS)):
                     raise ActionError("Expected overlay marks with an optional final done.")
-                for p in plans:
+                for i, p in enumerate(plans):
+                    start = i - i % MAX_DRAWING_ACTIONS
+                    p.response_action_count = min(MAX_DRAWING_ACTIONS, len(plans) - start)
                     try:
                         action_pixel_to_v3(p.action, *native_size)
                     except ProtocolError as exc:
@@ -2562,11 +2619,11 @@ class AgentEngine:
             raise
 
     async def _check_drawing_delivery(
-        self, session: SessionInfo, turn: Turn, expected: int,
-    ) -> dict[str, float | int | bool] | None:
+        self, session: SessionInfo, turn: Turn, expected: int, *, completing: bool = True,
+    ) -> Turn | None:
         """Check receipts and the live overlay locally. Never use a model claim as visual proof."""
         receipts = session.history[-expected:]
-        if (not session.drawing_overlay or session.step != turn.context.step + expected
+        if (not session.drawing_overlay or session.step != turn.context.step + expected - 1 + int(completing)
                 or len(receipts) != expected
                 or any(row.get("step") != turn.context.step + index or row.get("ok") is not True
                        for index, row in enumerate(receipts))):
@@ -2582,7 +2639,7 @@ class AgentEngine:
                 or self.runtime.drawing_overlay() is not session.drawing_overlay
                 or not self._same_display(turn.display_layout) or self._foreground_id() != turn.window_id):
             return None
-        return fresh.drawing_stats()
+        return fresh
 
     async def _finish_usage(self, session: SessionInfo, ctx: PlanContext | None) -> str | None:
         """Drain late usage on ordinary and locally verified completion without executing queued actions."""
@@ -2780,6 +2837,9 @@ class AgentEngine:
         else:
             prior = history
         if action.type in {"scroll", "wait", "noop", "done", "ask", "annotate"}:
+            return 0
+        if session.scope.drawing and action.type == "ink":
+            # Layering the same stroke is valid on the overlay.
             return 0
         if action.type == "key" and (action.keys or "").strip().lower() in self._LOOP_EXEMPT_KEYS:
             return 0
@@ -3165,7 +3225,7 @@ class AgentEngine:
 
         # Native audio has no trusted transcript. Unlabelled drawing primitives
         # can narrow the goal. A point marker or an arrow still needs the desktop.
-        stroke = stroke_key(action)
+        stroke = action.type == "ink" and action.tool in PEN_TOOLS and bool(action.points)
         drawing_shape = action.type == "annotate" and not action.text and (
             action.shape in {"ellipse", "arc", "polyline", "line", "rect"}
             or (action.shape == "circle" and bool(action.radius))
@@ -3176,7 +3236,6 @@ class AgentEngine:
             self._prev_frame = None
             if self._gateway_turns:
                 self._gateway_turns.stream_enabled.clear()
-        drawing_marker = None
         if session.scope.drawing:
             if (plan.action.type not in {"ink", "annotate", "ask", "done", "stop", "hangup", "release"}
                     and not (session.scope.multi_location and preview_only and action.type == "annotate")):
@@ -3184,38 +3243,17 @@ class AgentEngine:
             if action.type in {"ink", "annotate"}:
                 if action.canvas_id or (action.type == "ink" and not (stroke or action.tool == "text1")):
                     return await refuse("task_scope", "Use a pen or shape on the active overlay.")
-                reason = ""
                 if self.runtime.input_obscured(action, observed):
                     if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                         return "replan"
                     if session.drawing_feedback:
                         return await refuse("client_obscured", "Move the client window away from the target.")
-                    reason = "obscured_mark"
-                elif self.settings.active_loop_guard and action.type == "annotate" and not preview_only:
-                    surface = (turn.window_id, turn.context.screen_size) if turn else (self.runtime.size,)
-                    path = polyline_key(action) if action.shape == "polyline" else tuple(map(tuple, action.points or []))
-                    surface += (action.radius, ellipse_rotation(action), action.start_degrees, action.end_degrees, path)
-                    drawing_marker = GuideMarker.from_action(action, surface)
-                    previous = next((m for m in reversed(session.guide_markers) if m.matches(drawing_marker)), None)
-                    if previous and not (session.drawing_overlay and
-                                         session.drawing_overlay.drawing_occluded(previous.item_id)):
-                        reason = "repeated_path" if action.shape == "polyline" else "repeated_shape"
-                if not reason and bracketed_style(action):
-                    reason = "bracketed_style"
-                elif not reason and self.settings.active_loop_guard and stroke and stroke == session.last_stroke:
-                    reason = "repeated_stroke"
-                if reason:
-                    detail = DRAWING_FEEDBACK[reason]
-                    if session.drawing_feedback:
-                        self.stop_reason = "loop_guard"
-                        await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
-                        return await refuse("loop_guard", detail)
-                    session.drawing_feedback = reason
+                    session.drawing_feedback = "obscured_mark"
                     await self._report_gateway_result(
                         gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
-                        ok=False, blocked=True, denied=True, detail=detail,
+                        ok=False, blocked=True, denied=True, detail=OBSCURED_MARK,
                     )
-                    await self._emit("reobserve", {"step": step_no, "reason": reason})
+                    await self._emit("reobserve", {"step": step_no, "reason": "obscured_mark"})
                     return "replan"
             if action.type == "done":
                 if not session.drawing_marks or not session.drawing_overlay:
@@ -3338,28 +3376,17 @@ class AgentEngine:
                 return outcome
             if drawing_group:
                 expected = group_size - 1
-                stats = await self._check_drawing_delivery(session, turn, expected)
+                checked = await self._check_drawing_delivery(session, turn, expected)
                 if self._interrupted(session):
                     return "replan"
                 if self._watch_mouse() and self._detect_mouse_takeover(self._cursor_baseline) is not None:
                     return "takeover"
-                if stats is None:
+                if checked is None:
                     return await refuse("missing_drawing", "The drawing changed before completion.")
-                await self._emit("drawing_checked", {"step": step_no, "marks": expected, "drawing_stats": stats})
+                await self._emit("drawing_checked", {
+                    "step": step_no, "marks": expected, "drawing_stats": checked.drawing_stats(),
+                })
                 if self._interrupted(session):
-                    return "replan"
-                # The model has not yet seen the marks in a terminal group.
-                # One optional review allows a hidden detail to be restored
-                # without reordering any user-requested layers on the client.
-                if (self.settings.active_loop_guard and not session.scope.multi_location
-                        and session.drawing_review_marks is None and self.settings.max_steps - session.step >= 2
-                        and session.drawing_overlay and session.drawing_overlay.covered_drawing_detail(expected)):
-                    session.drawing_review_marks = session.drawing_marks
-                    await self._report_gateway_result(
-                        gateway_turn_id=gateway_turn_id, gateway_action_id=gateway_action_id,
-                        ok=False, detail=DRAWING_FEEDBACK["covered_detail"],
-                    )
-                    await self._emit("reobserve", {"step": step_no, "reason": "covered_detail"})
                     return "replan"
             if self._should_verify_done(session, ctx):
                 session.system2_checks += 1
@@ -3534,7 +3561,7 @@ class AgentEngine:
                 )
 
         # ---- Safety review ------------------------------------------------
-        marker = drawing_marker
+        marker = None
         if (not session.scope.drawing or preview_only) and self.settings.active_loop_guard and action.type == "annotate":
             surface = (turn.window_id, turn.window, turn.context.screen_size) if turn else (self.runtime.size,)
             marker = GuideMarker.from_action(action, surface)
@@ -3942,8 +3969,6 @@ class AgentEngine:
                 dispatch_open = False
         latency_ms = round((time.perf_counter() - started) * 1000, 1)
         if marker is not None and result.ok and not result.cancelled and not self._interrupted(session):
-            if session.drawing_overlay is not None:
-                marker = replace(marker, item_id=session.drawing_overlay.last_drawing_id())
             session.guide_markers.append(marker)
         if self._recorder is not None and focus_blocked_detail is None and action.type in GUIDE_BLOCKED_INPUTS:
             self._recorder.evidence.receipt(step_no, canonical_action, ok=result.ok, cancelled=result.cancelled)
@@ -3967,7 +3992,12 @@ class AgentEngine:
                 session.last_pointer_xy = (int(px), int(py))
         elif result.ok and not result.cancelled and action.type in {"open_app", "key", "type", "scroll"}:
             session.last_pointer_xy = None
-        session.history.append({"step": step_no, "action": action.to_dict(), "describe": action.describe(), "ok": result.ok, "detail": result.detail})
+        entry = {"step": step_no, "action": action.to_dict(), "describe": action.describe(),
+                 "ok": result.ok, "detail": result.detail}
+        if session.scope.drawing and action.type in {"ink", "annotate"} and norm_action is not None:
+            # Preserve subpixel anchors on screens smaller than the normalized grid.
+            entry["norm_action"] = norm_action
+        session.history.append(entry)
         await self._report_gateway_result(
             gateway_turn_id=gateway_turn_id,
             gateway_action_id=gateway_action_id,
@@ -4023,7 +4053,6 @@ class AgentEngine:
         if session.scope.drawing and result.ok and action.type in {"ink", "annotate"}:
             session.drawing_marks += 1
             if turn is None or turn.revision == session.revision:
-                session.last_stroke = stroke
                 session.drawing_feedback = ""
         overlay_snap: dict[str, Any] | None = None
         if result.ok and action.type in overlay_action_types:

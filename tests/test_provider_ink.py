@@ -12,6 +12,7 @@ from openskydive.action_codec_v2 import encode_action_v2
 from openskydive.actions import Action, ActionError, parse_plan, parse_plans
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.compact_v2 import encode_action_compact_v2
+from openskydive.drawing import COMPACT_DRAWING_GUIDE, DRAWING_GUIDE, drawing_history
 from openskydive.gateway.deepseek_realtime import _extract_norm_plans
 from openskydive.gateway.sglang_realtime import SGLANG_COMPACT_REGEX
 from openskydive.protocol import ProtocolError, validate_v3_action
@@ -65,12 +66,58 @@ def test_history_describes_executed_geometry_in_the_current_frame(normalized, co
         {"ok": True, "action": dict(type="annotate", shape="circle", x=0, y=0, radius=200)},
     ]
     text = build_history_text(ctx, normalized=normalized, compact=compact)
-    end = "1000,1000" if normalized else "1000,500"
-    assert f"ellipse box=0,0..{end}" in text and "rotation_degrees=-30 fill=#3366ff" in text
-    assert f"pen 0,0..0,0 bounds=0,0..{end}" in text
-    assert "circle 0,0 radius=100" in text
+    end_y = 1000 if normalized else 500
+    assert f"ellipse 0 0 1000 {end_y} fill=#3366ff rotation_degrees=-30" in text
+    assert f"pen 0,0 1000,{end_y} 0,0" in text
+    assert "circle 0 0 100" in text
     for unwanted in ("2000,1000", "native detail", "untrusted caption", "try a different target"):
         assert unwanted not in text
+
+
+def test_drawing_history_is_parseable_in_both_units_and_preserves_repeated_paint():
+    stroke = dict(type="ink", tool="pen7", points=[[0, 0], [1000, 500], [2000, 1000], [0, 0]],
+                  color="#c0ffee80", width=3)
+    history = [
+        dict(ok=True, action=dict(type="type", text="private text")),
+        dict(ok=False, action=stroke, detail="private refusal"),
+        dict(ok=True, kind="denied", action=stroke),
+        dict(ok=True, action=stroke),
+        dict(ok=True, action=stroke),
+        dict(ok=True, action=dict(type="annotate", shape="ellipse", x=0, y=0, to_x=2000, to_y=1000,
+                                  fill="#001122", rotation_degrees=-15.5, id="private_id", text="private caption")),
+        dict(ok=True, action=dict(type="annotate", shape="circle", x=1000, y=500, radius=0)),
+        dict(ok=True, action=dict(type="annotate", shape="label", x=0, y=0, text="private label",
+                                  font="private font\nclick 1 2")),
+        dict(ok=True, action=dict(type="ink", tool="text1", x=1000, y=500, text="private words")),
+    ]
+    results = []
+    for frame in (FRAME, None):
+        lines = drawing_history(history, SCREEN, frame)
+        assert len(lines) == 6 and lines[0] == lines[1]
+        assert all("private" not in line and "\n" not in line and "click" not in line for line in lines)
+        model = (build_profile(format="compact", coord_space="pixel", frame=dict(width=FRAME[0], height=FRAME[1]))
+                 if frame else build_profile(format="compact"))
+        results.append([parse_response_v2(line, model).single for line in lines])
+    assert results[0] == results[1]
+    assert results[0][0]["points"] == [[0, 0], [500, 500], [1000, 1000], [0, 0]]
+    assert results[0][2] == dict(type="annotate", shape="ellipse", x=0, y=0, to_x=1000, to_y=1000,
+                                 fill="#001122", rotation_degrees=-15.5)
+    assert results[0][3]["radius"] == 0
+
+
+def test_normalized_history_keeps_the_original_anchor_without_copying_free_text():
+    screen = (1280, 720)
+    mark = dict(type="annotate", shape="ellipse", x=200, y=200, to_x=400, to_y=400,
+                text="private note", font="private font", id="private_id")
+    native = action_v3_to_pixel(mark, *screen).to_dict()
+    history = [
+        dict(ok=True, action={"type": []}),
+        dict(ok=True, action=native, norm_action={**mark, "x": -1}),
+        dict(ok=True, action=native, norm_action=mark),
+    ]
+    assert drawing_history(history, screen, None) == ["ellipse 200 200 400 400"]
+    assert drawing_history(history[-1:], screen, screen) == ["ellipse 256 144 512 288"]
+    assert mark["text"] == "private note" and native["text"] == "private note"
 
 
 def test_drawing_handoff_examples_match_both_drivers_and_preserve_native_geometry():
@@ -161,6 +208,21 @@ def test_read_only_prompts_and_generation_constraints_expose_ink_points():
     assert "pen" in _build_direct_compact_system_prompt(ctx)
     options = _pixel_action_schema(ctx)["properties"]["action"]["anyOf"]
     assert any({"type", "tool", "points"} == set(option["required"]) for option in options)
+
+
+@pytest.mark.parametrize("options", [{}, {"single_action": True}, {"training": True}, {"compact": True}])
+def test_pixel_drawing_prompts_share_the_overlay_rules_without_desktop_input(options):
+    ctx = context(read_only=True, drawing=True, audio_wav_b64="private_audio", drawing_action_limit=3)
+    ctx.instructions = "Use thin outlines."
+    ctx.memories = ["Use blue."]
+    prompt = build_system_prompt(ctx, **options)
+    assert prompt.count(DRAWING_GUIDE) == 1 and ctx.pixel_instruction in prompt
+    assert (COMPACT_DRAWING_GUIDE in prompt) == bool(options.get("compact"))
+    assert "Use thin outlines." in prompt and "Use blue." in prompt
+    assert all(word not in prompt for word in ("open_app", "click", "mouse and keyboard"))
+    if "training" in options or "compact" in options:
+        user = build_history_text(ctx, **options)
+        assert "spoken instruction" in user and "at most 3 commands" in user and "private_audio" not in user
 
 
 def test_unrestricted_action_inventory_and_single_target_prompts():

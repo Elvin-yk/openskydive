@@ -140,7 +140,9 @@ def validate_desktop_step(
 class DesktopCall:
     """Accumulate a bounded call. A valid prefix never authorizes an action."""
 
-    def __init__(self, *, vision_only: bool, frame_size: tuple[int, int] | None = None) -> None:
+    def __init__(self, *, vision_only: bool, frame_size: tuple[int, int] | None = None,
+                 expected_name: str = "desktop") -> None:
+        self.expected_name = expected_name
         self.frame_size = frame_size
         self.vision_only = vision_only
         self.call_id = ""
@@ -166,16 +168,19 @@ class DesktopCall:
         if any(value is not None and not isinstance(value, str) for value in (name, fragment)):
             raise ProviderError("Invalid desktop function delta.")
         self.name += name or ""
-        if not "desktop".startswith(self.name):
-            raise ProviderError("Unexpected function, expected desktop.")
+        if not self.expected_name.startswith(self.name):
+            raise ProviderError(f"Unexpected function, expected {self.expected_name}.")
         if self._args.tell() + len(fragment or "") > MAX_ARGUMENT_CHARS:
             raise ProviderError("Desktop arguments exceed the size limit.")
         self._args.write(fragment or "")
 
+    def arguments(self) -> str:
+        if self.name != self.expected_name:
+            raise ProviderError(f"Incomplete {self.expected_name} tool call.")
+        return self._args.getvalue()
+
     def finish(self, *, drawing: bool = False) -> dict[str, Any]:
-        if self.name != "desktop":
-            raise ProviderError("Incomplete desktop tool call.")
-        return decode_desktop(self._args.getvalue(), vision_only=self.vision_only, frame_size=self.frame_size,
+        return decode_desktop(self.arguments(), vision_only=self.vision_only, frame_size=self.frame_size,
                               drawing=drawing)
 
 
