@@ -25,7 +25,7 @@ import aiohttp
 from PIL import Image
 
 from ..control_hints import control_context
-from ..drawing import JSON_DRAWING_GUIDE, drawing_instructions
+from ..drawing import JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_instructions
 from ..json_stream import JsonObjectStream
 from ..protocol import (
     COORDINATE_SPACE,
@@ -39,6 +39,7 @@ from ..protocol import (
 )
 from ..protocol.client_v2 import build_profile, parse_response_v2
 from ..providers.action_schema import INK_GUIDE, V3_GUIDE
+from ..providers.catalog import is_official_flash
 from ..providers.base import ActionEnvelopeError, DIRECT_FRAME_MAX_WIDTH, history_feedback
 from .adapters import (
     AdapterCapabilities,
@@ -407,6 +408,8 @@ class _DeepSeekRealtimeSession(AdapterSession):
                     {"role": "user", "content": vision_content},
                 ],
             }
+            if drawing and is_official_flash(self.base_url, self.model):
+                p["thinking"] = {"type": "disabled"}
             if not is_reasoner:
                 p["temperature"] = 0.1
                 if options:
@@ -610,6 +613,7 @@ class DeepSeekRealtimeSimAdapter(InferenceAdapter):
             coordinate_space=COORDINATE_SPACE,
             max_fps=max_fps,
             max_frame_width=DIRECT_FRAME_MAX_WIDTH,
+            max_actions=MAX_DRAWING_ACTIONS,
             modes=("step", "realtime"),
         )
 

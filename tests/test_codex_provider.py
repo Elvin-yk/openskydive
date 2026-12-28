@@ -109,6 +109,26 @@ async def _collect(provider, ctx):
         await provider.aclose()
 
 
+def test_codex_drawing_does_not_carry_screenshots_in_a_reused_thread(cli):
+    provider = create_provider(Settings(provider="codex", model="vision-model"))
+    cli.answer = '{"steps":[{"type":"annotate","shape":"circle","x":960,"y":540,"radius":50}]}'
+
+    async def run():
+        try:
+            for step in (1, 2):
+                ctx = PlanContext("Draw a diagram", step, Image.new("RGB", (1920, 1080)), (1920, 1080),
+                                  prev_screen=Image.new("RGB", (1920, 1080), "red"),
+                                  metadata={"drawing": True, "read_only": True})
+                assert (await provider.plan(ctx)).action.type == "annotate"
+        finally:
+            await provider.aclose()
+
+    asyncio.run(run())
+    assert len(cli.params("thread/start")) == 2
+    for request in cli.params("turn/start"):
+        assert [item["type"] for item in request["input"]] == ["image", "text"]
+
+
 def test_codex_private_stdio_uses_images_in_memory_and_sends_only_final_answer(monkeypatch, cli):
     monkeypatch.setenv("OPENAI_API_KEY", "other-provider-secret")
     provider = create_provider(Settings(provider="codex", model="vision-model"))

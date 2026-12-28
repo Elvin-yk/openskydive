@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from PIL import Image
 
 from ..actions import Action
+from ..protocol.client_v2 import MAX_ACTIONS_LIMIT
 
 if TYPE_CHECKING:
     from .overlay_engine import OverlayEngine
@@ -89,7 +90,7 @@ class Runtime(ABC):
         "scroll", "type", "key", "wait", "annotate", "ask", "done", "noop",
     })
     SUPPORTED_FORMATS: tuple[str, ...] = ("json", "compact", "action_tokens")
-    MAX_ACTIONS: int = 3
+    MAX_ACTIONS: int = MAX_ACTIONS_LIMIT
 
     def supported_actions(self) -> list[str]:
         """Return the canonical action types this client can realize."""
@@ -155,6 +156,10 @@ class Runtime(ABC):
     def held_inputs(self) -> tuple[tuple[str, ...], bool]:
         """Local key names and button state owned by this runtime. Never query user input."""
         return (), False
+
+    def hud_bounds(self, *, for_input: bool = False) -> tuple[int, int, int, int] | None:
+        """Include capture-protected orbs only when checking a physical input target."""
+        return None
 
     def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
         """Is the destination hidden by the client's own controls?"""

@@ -17,7 +17,7 @@ const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
 const noop = () => {};
 
 // Exercise the actual IPC handlers without starting Electron or capturing pixels.
-function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [], focus } = {}) {
+function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [], focus, spawned = false } = {}) {
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => { ipcMain[name] = handler; };
   class Window extends EventEmitter {
@@ -61,6 +61,8 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
   const windows = vm.runInNewContext(main + `
     uiBaseUrl = "http://localhost";
     setupIpc();
+    daemonProc = ${spawned ? "{ pid: 78 }" : "null"};
+    configureCaptureVisibility();
     createOverlayWindow(uiBaseUrl);
     createHudWindow(uiBaseUrl);
     ({ buildTrayMenu, hudWin, overlayWin, openWelcomeWindow, get welcomeWin() { return welcomeWin; }, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
@@ -97,7 +99,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     onSnapshot: noop, onStatusPatch: noop, onConfirmRequest: noop,
   });
   const event = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
-  return { windows, ipcMain, client, event, timeline, env, menus, errors };
+  return { windows, ipcMain, client, event, timeline, env, menus, errors, screen: electron.screen };
 }
 
 test("focus handoff restores a recorded target best-effort and never blocks desktop submits", async () => {
@@ -321,6 +323,71 @@ function sharingMenu({ windows, menus }) {
   };
 }
 
+test("Windows desktop shares its own shell by default only with the child daemon", () => {
+  for (const spawned of [true, false]) {
+    const session = desktop(undefined, undefined, { spawned });
+    const { windows, ipcMain } = session;
+    assert.equal(sharingMenu(session).main.checked, spawned);
+    assert.equal(windows.settingsWin, null);
+    ipcMain.emit("settings:open");
+    windows.openWelcomeWindow();
+    assert.ok(windows.welcomeWin.protected);
+    for (const win of [windows.hudWin, windows.overlayWin, windows.settingsWin]) {
+      assert.equal(win.protected, !spawned);
+      let prevented = false;
+      win.emit("page-title-updated", { preventDefault() { prevented = true; } }, "Other title");
+      assert.equal(prevented, true);
+    }
+    assert.equal(ipcMain["skydive:config"]().shareSettings, spawned);
+    sharingMenu(session).main.click();
+    assert.equal(sharingMenu(session).main.checked, !spawned);
+    assert.equal(windows.settingsWin.protected, spawned);
+  }
+});
+
+test("remote npm launches share the full Windows shell only with its own daemon", () => {
+  const { scripts } = JSON.parse(readFileSync(join(desktopDir, "package.json"), "utf8"));
+  for (const name of ["start:remote", "start:remote:vision"]) {
+    assert.doesNotMatch(scripts[name], /_ALLOW_CAPTURE=/);
+    assert.equal(scripts[name].includes("OPENSKYDIVE_VISION_ONLY=1"), name.endsWith(":vision"));
+    const env = { npm_lifecycle_event: name };
+    for (const spawned of [true, false]) {
+      const session = desktop(undefined, undefined, { spawned, env });
+      assert.equal(session.windows.settingsWin, null);
+      session.ipcMain.emit("settings:open");
+      session.windows.openWelcomeWindow();
+      const { hudWin, overlayWin, settingsWin, welcomeWin } = session.windows;
+      assert.equal(hudWin.protected, false);
+      assert.equal(overlayWin.protected, !spawned);
+      assert.equal(settingsWin.protected, !spawned);
+      assert.ok(welcomeWin.protected);
+      assert.equal(sharingMenu(session).main.checked, spawned);
+    }
+    const blocked = desktop("0", undefined, { spawned: true, env });
+    blocked.ipcMain.emit("settings:open");
+    const { hudWin, settingsWin, overlayWin } = blocked.windows;
+    assert.ok(hudWin.protected && overlayWin.protected && settingsWin.protected);
+  }
+});
+
+test("an explicit subset or a private local preference overrides the Windows default", () => {
+  const privateSession = desktop(undefined, undefined, {
+    spawned: true, env: { npm_lifecycle_event: "start" }, localFile: "OPENSKYDIVE_HUD_ALLOW_CAPTURE=0",
+  });
+  privateSession.ipcMain.emit("settings:open");
+  const { hudWin, overlayWin, settingsWin } = privateSession.windows;
+  assert.ok(hudWin.protected && overlayWin.protected && settingsWin.protected);
+  assert.equal(sharingMenu(privateSession).main.checked, false);
+  const subset = desktop("1", undefined, { spawned: true });
+  subset.ipcMain.emit("settings:open");
+  assert.equal(subset.windows.hudWin.protected, false);
+  assert.ok(subset.windows.settingsWin.protected && subset.windows.overlayWin.protected);
+  for (const mode of ["browser", "demo", "virtual"]) {
+    const { ipcMain } = desktop(undefined, undefined, { spawned: true, env: { OPENSKYDIVE_MODE: mode } });
+    assert.equal(ipcMain["skydive:config"]().shareSettings, false);
+  }
+});
+
 test("one tray switch updates the orb, marks and open Settings and preserves the draft", () => {
   const session = desktop();
   const { windows, ipcMain, env } = session;
@@ -466,4 +533,45 @@ test("hud:dodge-point moves the floating orb away only when it covers the target
   assert.deepEqual(positions, []);
   event("hud_dodge", { x: 1830, y: 970 });
   assert.deepEqual(positions, [[16, 940]]);
+});
+
+test("repeated drawing updates do not resize or reactivate unchanged windows", () => {
+  const { event, ipcMain, windows: { hudWin, overlayWin } } = desktop("1", "1");
+  const changes = [];
+  for (const win of [hudWin, overlayWin]) {
+    win.getBounds = () => ({ ...win.bounds });
+    win.setResizable = value => changes.push(value);
+  }
+  const layout = { expanded: false, width: 288, height: 92 };
+  ipcMain.emit("hud:set-layout", {}, layout);
+  assert.deepEqual(changes, [true, false]);
+  for (let i = 0; i < 8; i++) {
+    ipcMain.emit("hud:set-layout", {}, layout);
+    event("annotation", { annotation: { ttl_ms: 1000 } });
+  }
+  assert.deepEqual(changes, [true, false]);
+  assert.equal(overlayWin.visible, true);
+  ipcMain.emit("hud:set-layout", {}, { ...layout, width: 420 });
+  assert.deepEqual(changes, [true, false, true, false]);
+  event("annotation_clear", {});
+  assert.equal(overlayWin.visible, false);
+});
+
+test("a wide HUD can move vertically on a narrow remote display at 200% scaling", () => {
+  const { event, screen, windows: { hudWin } } = desktop("1", "1");
+  const area = { x: 0, y: 0, width: 800, height: 600 };
+  screen.getDisplayNearestPoint = () => ({ bounds: area, workArea: area });
+  screen.screenToDipPoint = ({ x, y }) => ({ x: x / 2, y: y / 2 });
+  hudWin.bounds = { x: 190, y: 194, width: 420, height: 212 };
+  hudWin.getBounds = () => ({ ...hudWin.bounds });
+  const positions = [];
+  hudWin.setPosition = (x, y) => positions.push([x, y]);
+  event("hud_dodge", { x: 800, y: 600 });
+  assert.deepEqual(positions, [[190, 16]]);
+
+  // If neither axis clears the target, leave the controls where the user
+  // placed them. The next observation will still have a privacy mask.
+  hudWin.bounds = { x: 190, y: 50, width: 420, height: 500 };
+  event("hud_dodge", { x: 800, y: 600 });
+  assert.equal(positions.length, 1);
 });

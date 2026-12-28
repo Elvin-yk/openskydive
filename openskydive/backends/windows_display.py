@@ -9,8 +9,12 @@ from typing import Callable
 
 
 class DisplayUnavailable(RuntimeError):
-    def __init__(self) -> None:
-        super().__init__("The primary display or its scaling could not be verified. Check the display layout.")
+    def __init__(self, *, client_moving: bool = False) -> None:
+        self.code = "client_obscured" if client_moving else "display_unavailable"
+        super().__init__(
+            "A client window kept moving during capture. Wait for it to stop and try again."
+            if client_moving else "The primary display or its scaling could not be verified. Check the display layout."
+        )
 
 
 @dataclass(frozen=True, order=True)

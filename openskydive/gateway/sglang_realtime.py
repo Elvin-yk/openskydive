@@ -58,7 +58,7 @@ from ..actions import Action, ActionError, ParsedPlan, parse_plans
 logger = logging.getLogger("openskydive.gateway.sglang")
 from ..compact_v2 import SYSTEM_PROMPT_COMPACT, compact_system_prompt, parse_compact_commands_v2
 from ..control_hints import control_context
-from ..drawing import DRAWING_GUIDE, MAX_DRAWING_ACTIONS, additive_marks, drawing_budget, drawing_instructions
+from ..drawing import DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_sequence, drawing_action_limit, drawing_budget, drawing_instructions
 from ..protocol.client_v2 import build_profile, parse_response_v2
 from ..json_stream import JsonObjectStream
 from ..protocol import (
@@ -72,7 +72,7 @@ from ..protocol import (
 )
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES, NORM_MAX
 from ..providers.action_schema import V3_GUIDE, action_properties
-from ..providers.base import ActionEnvelopeError
+from ..providers.base import ActionEnvelopeError, history_feedback
 from ..providers.sse import iter_sse_data
 from .adapters import (
     AdapterCapabilities,
@@ -1107,6 +1107,7 @@ class SGLangRealtimeSession(AdapterSession):
         normalized = coord_space == COORDINATE_SPACE
         w, h = frame.width, frame.height
 
+        drawing = req.metadata.get("drawing") is True and self.fmt in {"compact", "json"}
         hist_lines: list[str] = []
         for item in req.history[-10:]:
             if isinstance(item, str):
@@ -1114,9 +1115,16 @@ class SGLangRealtimeSession(AdapterSession):
                 continue
             if not isinstance(item, dict):
                 continue
-            desc = item.get("describe") or item.get("action", {}).get("type", "?")
+            if drawing:
+                desc, detail = history_feedback(
+                    item, normalized=normalized, screen_size=(frame.screen_width, frame.screen_height),
+                    frame_size=None if normalized else (w, h),
+                )
+            else:
+                desc = item.get("describe") or item.get("action", {}).get("type", "?")
+                detail = item.get("detail", "")
             ok = "ok" if item.get("ok") else "FAILED"
-            hist_lines.append(f"{desc} -> {ok}: {item.get('detail', '')}")
+            hist_lines.append(f"{desc} -> {ok}: {detail}")
 
         audio_wav_b64: str | None = None
         if self._audio_pending and len(self._audio_buf) >= 2:
@@ -1139,7 +1147,6 @@ class SGLangRealtimeSession(AdapterSession):
         observation = control_context(
             req.metadata, pixels=None if coord_space == "norm1000" else (frame.width, frame.height),
         )
-        drawing = req.metadata.get("drawing") is True and self.fmt in {"compact", "json"}
         if drawing:
             observation = drawing_instructions(observation, compact=self.fmt == "compact")
         if observation:
@@ -1172,7 +1179,7 @@ class SGLangRealtimeSession(AdapterSession):
         active_window = str(req.metadata.get("active_window") or "").strip()
         mode_name = str(req.metadata.get("mode") or self.cfg.metadata.get("mode") or "").lower()
         is_real_desktop = mode_name == "real" and not drawing
-        repeat_warning = self._detect_repeat_warning(list(req.history))
+        repeat_warning = "" if drawing else self._detect_repeat_warning(list(req.history))
         last_action_type = ""
         if req.history:
             last_item = req.history[-1]
@@ -1183,7 +1190,7 @@ class SGLangRealtimeSession(AdapterSession):
         cur_thumb = self._frame_thumb(frame)
         thumb_diff = self._thumb_mean_diff(self._last_turn_thumb, cur_thumb)
         self._last_turn_thumb = cur_thumb
-        screen_unchanged = bool(thumb_diff is not None and thumb_diff < 1.5 and req.history)
+        screen_unchanged = bool(not drawing and thumb_diff is not None and thumb_diff < 1.5 and req.history)
 
         # Break autoregressive in-context repetition traps on smaller VLMs: if the model
         # is repeating itself or the user issued a fresh mid-task command, flush old
@@ -1350,10 +1357,10 @@ class SGLangRealtimeSession(AdapterSession):
             if drawing:
                 frame_size = {"width": w, "height": h}
                 profile = build_profile(format=self.fmt, coord_space=coord_space, confidence=True,
-                                        frame=None if normalized else frame_size, max_actions=MAX_DRAWING_ACTIONS)
+                                        frame=None if normalized else frame_size, max_actions=drawing_action_limit(req.metadata))
                 try:
                     reply = parse_response_v2("".join(full_text_parts), profile, frame=frame_size)
-                    if len(reply.actions) > 1 and not additive_marks(reply.actions):
+                    if len(reply.actions) > 1 and not drawing_sequence(reply.actions):
                         raise ProtocolError(INVALID_ACTION, "Invalid overlay group")
                 except ProtocolError as exc:
                     yield AdapterEvent("error", exc.to_error_dict())
@@ -1637,6 +1644,7 @@ class SGLangRealtimeAdapter(InferenceAdapter):
             coordinate_space=COORDINATE_SPACE,
             max_fps=max(1, min(10, int(max_fps or 8))),
             max_frame_width=default_max_w,
+            max_actions=MAX_DRAWING_ACTIONS if self.format in {"compact", "json"} else 1,
             modes=("step", "realtime"),
             actions=supported_actions,
         )

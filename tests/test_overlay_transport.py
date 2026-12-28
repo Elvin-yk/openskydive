@@ -94,7 +94,10 @@ def test_virtual_snapshot_and_agent_overlay_snapshot_event():
             rt.close()
         assert res["status"] == "done"
         snaps = [e["data"] for e in events if e["type"] == "overlay_snapshot"]
-        assert snaps, "agent must emit overlay_snapshot for v2 overlay actions"
+        assert snaps, "agent must emit the authoritative overlay scene"
+        renders = [(e["type"], e["data"]["step"]) for e in events
+                   if e["type"] in {"overlay_action", "overlay_snapshot"}]
+        assert renders[:2] == [("overlay_snapshot", 1), ("overlay_action", 1)]
         assert snaps[-1]["snapshot"]["screen"] == [1280, 800]
         assert len(snaps[-1]["snapshot"]["items"]) == 2
         assert snaps[-1]["expires_at_epoch"] is not None

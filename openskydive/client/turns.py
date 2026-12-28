@@ -100,6 +100,23 @@ class Turn:
     editor_focus: EditorFocus | None = None
     document_range: NotepadRange | None = None
     display_layout: object | None = None
+    drawing_ids: tuple[str, ...] = ()
+    projection_ms: float = 0.0
+    request_started: float | None = None
+
+    def drawing_stats(self) -> dict[str, float | int | bool]:
+        """Report local frame preparation without sharing mask geometry or item IDs."""
+        screen = self.context.screen
+        masks = screen.info.get("_client_masks", ())
+        x, y = screen.width // 2, screen.height // 2
+        return {
+            "capture_ms": self.capture_ms,
+            "projection_ms": self.projection_ms,
+            "held_marks": len(self.drawing_ids),
+            "mask_count": len(masks),
+            "center_masked": any(left <= x < right and top <= y < bottom for left, top, right, bottom in masks),
+            "shared_overlay": bool(screen.info.get("_client_overlay_visible")),
+        }
 
     def same_pointer_target(self, action: Action, current: Image.Image) -> bool:
         """Conservative local check before dispatch, including both drag endpoints.
@@ -188,6 +205,7 @@ class GatewayTurns:
             seq, _, jpeg = await self.client.send_frame(
                 ctx.screen,
                 screen_size=ctx.screen_size,
+                preserve_color=ctx.drawing,
                 capture_ts_ms=max(now_ms(), self.last_action_ms + 1),
                 prev_frame_seq=(self.client.frame_seq or None) if include_prev and not self.plan.continuous else None,
                 telemetry={"capture_ms": turn.capture_ms, **(

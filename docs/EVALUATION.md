@@ -19,6 +19,45 @@ applies to individual automated tests. A timeout fails the job. Keep the
 test identifier and thread stacks for diagnosis. Sustained evaluation
 runs use their own workload durations outside pytest.
 
+## Desktop annotation checks
+
+Use a non-sensitive desktop and the same display scale, app, task, model,
+output format and thinking setting for each comparison. Run a free sketch
+with the orb in the center, add a detail while the ink is visible, then
+mark a specific visible control. Check positions relative to desktop
+targets, visibility of older marks, double painting, flicker and clearing
+on both displays. Verify that no underlying control received input.
+Repeat with the tray sharing option off. Test Direct, Step and continuous
+sessions separately. Record unsupported remote tools and untested routes.
+
+For a reproducible E0 check, run `python -m pytest tests/test_overlay_projection.py`.
+The two-wheel fixture compares each projected frame and encoded JPEG with a
+full redraw for five simulated paint states, two resolutions, two input
+formats and both brush styles. It exercises image delivery only. No model
+or remote desktop is involved.
+
+The local session events at `/api/sessions/{session_id}` provide timing
+without recording frames. Group by revision and `obs_seq` within one session.
+These fields apply to drawing tasks. A single-target hint can follow a
+different path.
+
+- `observation.drawing_stats.capture_ms` includes frame preparation and
+  any initial orb move. `projection_ms` is the part spent composing the
+  held scene. `held_marks` counts the current scene before inference.
+- `mask_count` counts client rectangles and `center_masked` checks the
+  frame center. `shared_overlay` means the overlay was eligible for
+  capture. It cannot establish which marks the remote viewer saw.
+- The first `action` of a drawing response has `proposal_ms`, measured
+  from requesting that turn until its first plan reaches the controller.
+  This can include encoding, transport, generation and validation. Count
+  it once per observation. `latency_ms` on each dispatched action measures
+  local execution. Measure time to the first visible mark independently.
+- `drawing_checked` includes fresh local `drawing_stats` after a group
+  ending in `done`. It references the original observation without
+  starting another model request. The check establishes continued
+  presence in the local scene. Shape quality and target accuracy still
+  require independent review.
+
 ## Recorded action evidence
 
 An explicitly enabled recording may link `meta.json` to a local

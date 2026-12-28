@@ -23,7 +23,9 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from ..actions import Action
-from ..drawing import additive_marks, drawing_budget, drawing_instructions, drawing_note
+from ..drawing import (
+    MAX_DRAWING_ACTIONS, drawing_sequence, drawing_action_limit, drawing_budget, drawing_instructions, drawing_note,
+)
 from ..providers.base import ActionEnvelopeError
 from ..compact_v2 import encode_action_compact_v2
 from ..protocol.client_v2 import (
@@ -284,13 +286,16 @@ class _TLiveOmniSession(AdapterSession):
         frame = req.frame
         screen_w = int(getattr(frame, "screen_width", 0) or frame.width)
         screen_h = int(getattr(frame, "screen_height", 0) or frame.height)
-        history_lines = _history_to_compact(req.history, (screen_w, screen_h))
+        drawing = req.metadata.get("drawing") is True
+        history_lines = _history_to_compact(req.history, (screen_w, screen_h),
+                                            max_items=MAX_DRAWING_ACTIONS if drawing else 3)
         cancel_ev = threading.Event()
         self._active_cancels[req.turn_id] = cancel_ev
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
-        drawing = req.metadata.get("drawing") is True
+        if drawing and self._v2_profile:
+            req.limit_drawing(self._v2_profile["max_actions"])
         limit = drawing_budget(req.metadata, getattr(self.runtime, "max_new_tokens", 96), compact=True)
 
         def _worker() -> None:
@@ -305,7 +310,7 @@ class _TLiveOmniSession(AdapterSession):
                     user_messages.append(
                         "Previous output was invalid. Reply with one valid compact action only."
                     )
-                if note := _history_feedback_note(req.history):
+                if not drawing and (note := _history_feedback_note(req.history)):
                     user_messages.append(note)
                 instructions = self.cfg.instructions
                 if drawing:
@@ -468,7 +473,7 @@ class _TLiveOmniSession(AdapterSession):
                 {"code": INVALID_ACTION, "message": f"invalid action: {exc}", "retryable": True},
             )
             return
-        if drawing and len(canonical) > 1 and not additive_marks(canonical):
+        if drawing and len(canonical) > 1 and not drawing_sequence(canonical, drawing_action_limit(req.metadata)):
             yield AdapterEvent("error", ProtocolError(INVALID_ACTION, "Invalid overlay group").to_error_dict())
             return
         proposed = canonical if drawing else canonical[:1]
@@ -541,6 +546,7 @@ class TLiveOmniAdapter(InferenceAdapter):
             incremental_audio=False,
             coordinate_space=COORDINATE_SPACE,
             max_fps=4,
+            max_actions=MAX_DRAWING_ACTIONS,
             max_frame_width=1920 if int(image_max_pixels) >= 1920 * 1080 else 1280,
             modes=("step", "realtime"),
             confidence=True,

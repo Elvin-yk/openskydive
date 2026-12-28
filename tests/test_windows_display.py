@@ -56,7 +56,7 @@ def test_real_capture_requires_a_stable_layout_and_native_image(monkeypatch, cas
     runtime._camera_layout = None
     runtime._thread_local = SimpleNamespace()
     runtime._size = SIZE
-    runtime._shared_hud_bounds = lambda: None
+    runtime._shell_windows = real._ShellWindows
     first = layout(PRIMARY, LEFT)
     after = {"changed": layout(PRIMARY), "unknown": DisplayUnavailable(),
              "scaled": layout(replace(PRIMARY, scale=125), LEFT)}.get(case, first)
@@ -178,7 +178,7 @@ def test_primary_switch_retires_cached_devices_even_at_the_same_resolution(monke
 
 
 @pytest.mark.parametrize("route", ["direct", "gateway"])
-@pytest.mark.parametrize("case", ["capture", "unknown", "local"])
+@pytest.mark.parametrize("case", ["capture", "moving_client", "unknown", "local"])
 def test_unavailable_geometry_never_leaks_a_request_or_dispatches_an_old_control(route, case):
     async def scenario():
         script = Script([CLICK], [DONE])
@@ -203,6 +203,10 @@ def test_unavailable_geometry_never_leaks_a_request_or_dispatches_an_old_control
                     changed.append(True)
                     return frame
                 rt.capture = moved
+            elif case == "moving_client":
+                async def unstable():
+                    raise DisplayUnavailable(client_moving=True)
+                rt.capture = unstable
             elif case == "native":
                 async def activate(snapshot, target, allowed):
                     from openskydive.backends.base import ActionResult
@@ -221,6 +225,9 @@ def test_unavailable_geometry_never_leaks_a_request_or_dispatches_an_old_control
             result = await asyncio.wait_for(engine.run_task("press up" if case == "local" else "Click Notes"), 5)
             assert result["status"] in {"error", "stopped"}
             assert len(script.requests) == int(case == "native")
+            if case == "moving_client":
+                errors = [e["data"]["code"] for e in result["events"] if e["type"] == "error"]
+                assert errors == ["client_obscured"]
             if case == "native":
                 assert checks == [True, False]
             else:

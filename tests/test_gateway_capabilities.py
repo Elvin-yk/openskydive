@@ -28,7 +28,7 @@ from openskydive.gateway.sglang_realtime import SGLangRealtimeAdapter
 from openskydive.gateway.tlive_omni import TLiveOmniAdapter
 from openskydive.protocol import GATEWAY_SUBPROTOCOL, ProtocolError
 from openskydive.protocol.actions_v3 import CANONICAL_ACTION_TYPES
-from openskydive.protocol.gateway_v1 import build_hello, build_welcome
+from openskydive.protocol.gateway_v1 import build_hello, build_session_create, build_welcome
 from openskydive.providers.mock import MockProvider
 
 
@@ -170,6 +170,42 @@ def test_gateway_rejects_old_profiles_on_fixed_routes(field, protocol):
                 assert not client.session_id
             finally:
                 await client.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("client_limit,profile_limit,expected", [
+    (8, 8, 8), (8, 3, 3), (1, 8, 1), (None, 8, 3), (8, None, 3),
+    (True, 3, None), (9, 3, None), (0, 3, None),
+])
+def test_drawing_limits_intersect_model_and_peer_limits(client_limit, profile_limit, expected):
+    from openskydive.protocol.client_v2 import build_profile
+
+    async def scenario():
+        registry = AdapterRegistry()
+        registry.register(StepProviderAdapter(route="local", provider_factory=MockProvider))
+        profile = build_profile(format="json", coord_space="norm1000")
+        if profile_limit is None:
+            profile.pop("max_actions", None)
+        else:
+            profile["max_actions"] = profile_limit
+        async with TestServer(create_gateway_app(registry=registry)) as server, aiohttp.ClientSession() as http:
+            url = server.make_url("/gateway/v1/ws")
+            async with http.ws_connect(url, protocols=(GATEWAY_SUBPROTOCOL,)) as ws:
+                hello = build_hello(max_actions=client_limit)
+                if client_limit is None:
+                    del hello["capabilities"]["max_actions"]
+                await ws.send_json(hello)
+                welcome = await ws.receive_json(timeout=5)
+                if expected is None:
+                    assert welcome["type"] == "error" and "max_actions" in welcome["error"]["message"]
+                    return
+                assert welcome["type"] == "welcome"
+                await ws.send_json(build_session_create(request_id="r", task="Draw a diagram", profile="step",
+                                                        metadata={"model_profile": profile}))
+                created = await ws.receive_json(timeout=5)
+                assert created["type"] == "session.created", created
+                assert created["capabilities"]["max_actions"] == expected
 
     asyncio.run(scenario())
 

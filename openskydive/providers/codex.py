@@ -7,7 +7,7 @@ import json
 import re
 from typing import AsyncIterator
 
-from ..drawing import MAX_DRAWING_ACTIONS
+from ..drawing import drawing_action_limit
 from .action_schema import structured_action_variants
 from .base import (
     PlanContext, Provider, ProviderError, Usage, _to_int, build_history_text,
@@ -24,7 +24,7 @@ def _output_schema(ctx: PlanContext) -> dict:
         return {"type": "object", "properties": fields, "required": list(fields), "additionalProperties": False}
 
     actions = structured_action_variants(ctx)
-    return obj({"steps": {"type": "array", "minItems": 1, "maxItems": MAX_DRAWING_ACTIONS if ctx.drawing else 1,
+    return obj({"steps": {"type": "array", "minItems": 1, "maxItems": drawing_action_limit(ctx.metadata) if ctx.drawing else 1,
                           "items": {"anyOf": actions}}})
 
 
@@ -138,7 +138,7 @@ class CodexProvider(Provider):
     async def _turn(self, ctx: PlanContext) -> list[dict]:
         context = (ctx.task, ctx.vision_only, ctx.instructions, tuple(ctx.memories), tuple(ctx.corrections),
                    ctx.response_types, ctx.entry_instruction, ctx.direction_instruction)
-        if self._thread and (context != self._context or self._rounds >= 12):
+        if self._thread and (ctx.drawing or context != self._context or self._rounds >= 12):
             await self._release()
         turn_id = None
         completed = False

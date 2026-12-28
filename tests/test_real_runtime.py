@@ -44,7 +44,7 @@ def test_shared_hud_masks_the_observed_and_moved_window_without_rescaling(monkey
     rt.display_layout = lambda: SimpleNamespace(size=(3840, 2160))
     rt._bind_capture = lambda layout: None
     positions = iter([(3200, 1650, 3800, 2030), (3400, 1750, 3800, 2050)])
-    rt._shared_hud_bounds = lambda: next(positions, None)
+    rt._shell_windows = lambda: real._ShellWindows(hud=next(positions, None))
     frame = rt._capture_sync()
     assert frame.size == (3840, 2160)
     for x, y in [(3200, 1650), (3705, 1781), (3705, 1910), (3799, 2049)]:
@@ -54,75 +54,230 @@ def test_shared_hud_masks_the_observed_and_moved_window_without_rescaling(monkey
     assert not rt.input_obscured(Action("click", x=3705, y=2112), frame)
     assert rt.input_obscured(Action("drag", x=100, y=100, to_x=3705, to_y=1800), frame)
     assert not rt.input_obscured(Action("click", x=3705, y=1800))
-    rt._shared_hud_bounds = lambda: (50, 80, 150, 180)
+    rt._shell_windows = lambda: real._ShellWindows(hud=(50, 80, 150, 180))
     rt._move_to_win = lambda *args, **kwargs: pytest.fail("must stop before a real pointer move")
     for kind in ("click", "right_click", "double_click", "drag", "scroll", "move"):
         assert rt._execute_windows(Action(kind, x=100, y=100), speed=0).cancelled
 
 
-def test_hud_lookup_requires_the_visible_launching_shell_and_clips_bounds(monkeypatch):
-    rt = make_runtime()
-    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
-    monkeypatch.setenv("OPENSKYDIVE_HUD_ALLOW_CAPTURE", "1")
-    rt._window_identity = lambda hwnd: (hwnd, 91 if hwnd != 1 else 123)
-    rt._detect_size = lambda: (3840, 2160)
-
-    def bounds(hwnd, ptr):
-        assert hwnd == 3
-        rect = ptr._obj
-        rect.left, rect.top, rect.right, rect.bottom = 3333, 2000, 4150, 2400
-        return True
-
-    affinity = 0
-
-    def get_affinity(hwnd, ptr):
-        assert hwnd == 3
-        ptr._obj.value = affinity
-        return True
-
-    user32 = SimpleNamespace(
-        GetWindowDisplayAffinity=get_affinity,
-        FindWindowExW=lambda parent, prev, cls, title: {None: 1, 1: 2, 2: 3}.get(prev),
-        IsWindowVisible=lambda hwnd: hwnd != 2, GetWindowRect=bounds,
-    )
-    monkeypatch.setattr(real, "_user32", user32)
-    assert rt._shared_hud_bounds() == (3333, 2000, 3840, 2160)
-    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "37")
-    assert rt._shared_hud_bounds() is None
-    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
-    # A tray click can change protection without changing the daemon environment.
-    affinity = 0x11
-    assert rt._shared_hud_bounds() is None
-    monkeypatch.setenv("OPENSKYDIVE_HUD_ALLOW_CAPTURE", "0")
-    affinity = 0
-    assert rt._shared_hud_bounds() == (3333, 2000, 3840, 2160)
-    user32.GetWindowDisplayAffinity = lambda hwnd, ptr: False
-    assert rt._shared_hud_bounds() == (3333, 2000, 3840, 2160)
-
-
-def test_only_a_visible_shared_shell_overlay_suppresses_compositing(monkeypatch):
+def shell_runtime(monkeypatch):
     from PIL import Image
 
     rt = make_runtime()
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
     rt.display_layout = lambda: SimpleNamespace(size=(320, 200))
     rt._bind_capture = lambda layout: None
-    rt._capture_windows = lambda: Image.new("RGB", (320, 200))
-    rt._shared_hud_bounds = lambda: None
-    rt._visible_shell_window = lambda title: 42 if title == "OpenSkydive Overlay" else None
+    rt._capture_windows = lambda: Image.new("RGB", (320, 200), "white")
+    rt._detect_size = lambda: (320, 200)
+    rt._window_identity = lambda hwnd: (hwnd, 123 if hwnd == 1 else 91)
+    rt._top_window = lambda x, y: 1
+    rt._window_title_win = {2: "OpenSkydive HUD", 3: "OpenSkydive Overlay",
+                            4: "OpenSkydive 设置", 5: "Welcome to OpenSkydive", 6: ""}.__getitem__
+    bounds = {2: (260, 140, 333, 210), 4: (-100, 100, 125, 180), 5: (145, 50, 225, 130),
+              6: (400, 0, 550, 100)}
+    affinity = {2: 0, 3: 0, 4: 0, 5: 0x11, 6: None}
 
-    def get_affinity(hwnd, ptr):
-        assert hwnd == 42
-        ptr._obj.value = affinity
+    def get_bounds(hwnd, ptr):
+        if bounds[hwnd] is None:
+            return False
+        rect = ptr._obj
+        rect.left, rect.top, rect.right, rect.bottom = bounds[hwnd]
         return True
 
-    user32 = SimpleNamespace(GetWindowDisplayAffinity=get_affinity)
+    def get_affinity(hwnd, ptr):
+        if affinity[hwnd] is None:
+            return False
+        ptr._obj.value = affinity[hwnd]
+        return True
+
+    user32 = SimpleNamespace(
+        GetWindowDisplayAffinity=get_affinity, GetWindowRect=get_bounds,
+        EnumWindows=lambda cb, arg: all(cb(hwnd, arg) for hwnd in range(1, 9)),
+        IsWindowVisible=lambda hwnd: hwnd != 7, IsIconic=lambda hwnd: hwnd == 8,
+    )
     monkeypatch.setattr(real, "_user32", user32)
-    for affinity in (0, 0x11, 0):
-        assert rt._capture_sync().info.get("_client_overlay_visible", False) == (affinity == 0)
-    user32.GetWindowDisplayAffinity = lambda hwnd, ptr: False
-    assert "_client_overlay_visible" not in rt._capture_sync().info
-    rt._visible_shell_window = lambda title: None
-    assert "_client_overlay_visible" not in rt._capture_sync().info
+    return rt, affinity, bounds
+
+
+def test_only_the_launching_shell_is_filtered_regardless_of_language_and_startup_flags(monkeypatch):
+    rt, affinity, bounds = shell_runtime(monkeypatch)
+    monkeypatch.setenv("OPENSKYDIVE_HUD_ALLOW_CAPTURE", "0")
+    frame = rt._capture_sync()
+    assert set(frame.info["_client_masks"]) == {(260, 140, 320, 200), (0, 100, 125, 180)}
+    assert frame.info["_client_overlay_visible"]
+    assert frame.getpixel((40, 110)) == (40, 40, 40)
+    assert frame.getpixel((155, 80)) == (255, 255, 255)
+    # The tray changes affinity without changing the daemon environment.
+    affinity.update({2: 0x11, 3: 0x11, 4: None, 5: 0})
+    assert rt.hud_bounds() is None
+    after = rt._capture_sync()
+    assert "_client_overlay_visible" not in after.info
+    assert set(after.info["_client_masks"]) == {(0, 100, 125, 180), (145, 50, 225, 130)}
+    assert rt.input_obscured(Action("click", x=40, y=110))
+    assert rt.input_obscured(Action("click", x=270, y=150), frame)
+    assert not rt.input_obscured(Action("click", x=270, y=150), after)
+    bounds[6] = (45, 30, 95, 47)
+    assert rt.input_obscured(Action("click", x=60, y=33))
+    affinity[2] = None
+    assert rt.hud_bounds() == (260, 140, 320, 200)
+    monkeypatch.delenv("OPENSKYDIVE_SHELL_PID")
+    assert not rt._capture_sync().info
+
+
+@pytest.mark.parametrize("mark", [
+    Action(type="annotate", shape="circle", x=275, y=165, radius=15),
+    Action(type="annotate", shape="arrow", x=230, y=120, to_x=280, to_y=170),
+    Action(type="annotate", shape="ellipse", x=230, y=120, to_x=318, to_y=198),
+    Action(type="ink", tool="pen", points=[[270, 150], [290, 180], [310, 190]]),
+])
+def test_shared_controls_block_a_mark_at_observation_and_dispatch(monkeypatch, mark):
+    rt, affinity, _ = shell_runtime(monkeypatch)
+    frame = rt._capture_sync()
+    assert rt.input_obscured(mark)
+    affinity[2] = 0x11
+    assert rt.input_obscured(mark, frame)
+    assert not rt.input_obscured(mark)
+
+
+@pytest.mark.parametrize("window", [2, 4, 5])
+def test_protected_shell_controls_can_still_receive_local_pointer_input(monkeypatch, window):
+    rt, affinity, bounds = shell_runtime(monkeypatch)
+    affinity[2] = affinity[4] = 0x11
+    rt._top_window = lambda x, y: window
+    frame = rt._capture_sync()
+    assert "_client_masks" not in frame.info
+    assert rt.hud_bounds() is None
+    assert rt.hud_bounds(for_input=True) == (260, 140, 320, 200)
+    left, top, *_ = bounds[window]
+    x, y = max(0, left) + 10, top + 10
+    rt._cursor_pos_win = lambda: (x, y)
+    assert frame.getpixel((x, y)) == (255, 255, 255)
+    for kind in ("click", "right_click", "middle_click", "double_click", "move", "mouse_down", "scroll"):
+        assert rt.input_obscured(Action(kind, x=x, y=y), frame)
+    assert rt.input_obscured(Action("mouse_down"))
+    assert rt.input_obscured(Action("scroll", amount=1))
+    assert not rt.input_obscured(Action("mouse_up"))
+    assert not rt.input_obscured(Action("annotate", shape="circle", x=x, y=y, radius=10))
+    # A protected window behind another app cannot intercept its pointer.
+    rt._top_window = lambda x, y: 1
+    assert not rt.input_obscured(Action("click", x=x, y=y), frame)
+
+
+def test_protected_window_guard_checks_relative_destinations_waypoints_and_click_through(monkeypatch):
+    rt, affinity, _ = shell_runtime(monkeypatch)
+    affinity[2] = affinity[4] = 0x11
+    rt._cursor_pos_win = lambda: (120, 120)
+    rt._top_window = lambda x, y: 2 if (x, y) == (280, 160) else 1
+    assert rt.input_obscured(Action("move", dx=160, dy=40))
+    assert rt.input_obscured(Action("drag", x=120, y=120, to_x=130, to_y=130, path=[[280, 160]]))
+    assert not rt.input_obscured(Action("move", dx=-10, dy=-10))
+    rt._cursor_pos_win = lambda: None
+    assert rt.input_obscured(Action("scroll", amount=1))
+    rt._top_window = lambda x, y: 3
+    real._user32.GetWindowLongW = lambda hwnd, field: real.WS_EX_TRANSPARENT
+    assert not rt.input_obscured(Action("click", x=20, y=30))
+    real._user32.GetWindowLongW = lambda hwnd, field: 0
+    assert rt.input_obscured(Action("click", x=20, y=30))
+    rt._top_window = lambda x, y: 0
+    assert rt.input_obscured(Action("click", x=20, y=30))
+
+
+@pytest.mark.parametrize("after_clicks", [0, 1])
+def test_orb_appearing_during_pointer_movement_or_double_click_stops_input(monkeypatch, after_clicks):
+    rt, affinity, _ = shell_runtime(monkeypatch)
+    affinity[2] = 0x11
+    moved = []
+    sent = capture_inputs(monkeypatch)
+    rt._check_uipi_win = lambda action: None
+    rt._move_to_win = lambda *args, **kwargs: moved.append(True)
+    rt._top_window = lambda x, y: 2 if moved and len(sent) == 2 * after_clicks else 1
+    real._user32.SetWindowLongW = lambda *args: pytest.fail("never change a window style to send input")
+    result = rt._execute_windows(Action("double_click", x=270, y=150), speed=0)
+    assert result.cancelled and not result.ok
+    assert moved == [True] and len(sent) == 2 * after_clicks
+    assert rt._held_state() == ([], [])
+
+
+def test_shell_capture_avoids_reusing_a_previously_buffered_desktop(monkeypatch):
+    calls = []
+    rt = make_runtime()
+    rt._dxcam_lock = threading.Lock()
+    rt._dxcam_failed = False
+    rt._dxcam = SimpleNamespace(grab=lambda **kw: calls.append(kw["new_frame_only"]))
+    monkeypatch.setenv("OPENSKYDIVE_CAPTURE_BACKEND", "dxgi")
+    monkeypatch.delenv("OPENSKYDIVE_SHELL_PID", raising=False)
+    assert rt._capture_windows_dxgi() is None
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
+    assert rt._capture_windows_dxgi() is None
+    assert calls == [False, True]
+
+
+def test_capture_checks_both_sides_of_a_tray_or_settings_transition(monkeypatch):
+    rt, affinity, bounds = shell_runtime(monkeypatch)
+    affinity[3] = 0x11
+    original = rt._capture_windows
+    grabs = []
+
+    def moving():
+        frame = original()
+        if not grabs:
+            # The first frame caught Settings between the two sampled bounds.
+            frame.putpixel((140, 145), (255, 0, 0))
+            bounds[4] = (150, 130, 222, 200)
+            affinity[3] = 0
+        grabs.append(frame)
+        return frame
+
+    rt._capture_windows = moving
+    frame = rt._capture_sync()
+    assert len(grabs) == 2 and frame is grabs[1]
+    assert frame.info["_client_overlay_visible"]
+    assert frame.getpixel((70, 145)) == frame.getpixel((201, 145)) == (40, 40, 40)
+    assert frame.getpixel((140, 145)) == (255, 255, 255)
+
+
+def test_continuous_client_movement_never_returns_an_intermediate_frame(monkeypatch):
+    rt, _, bounds = shell_runtime(monkeypatch)
+    original = rt._capture_windows
+    grabs = []
+
+    def moving():
+        grabs.append(True)
+        bounds[4] = (len(grabs), 80, 125, 160)
+        return original()
+
+    rt._capture_windows = moving
+    with pytest.raises(real.DisplayUnavailable) as stopped:
+        rt._capture_sync()
+    assert stopped.value.code == "client_obscured" and len(grabs) == 3
+
+
+def test_stable_client_rectangles_need_one_grab_even_if_z_order_changes(monkeypatch):
+    rt, _, _ = shell_runtime(monkeypatch)
+    original = rt._capture_windows
+    boxes = ((10, 10, 50, 50), (100, 100, 150, 150))
+    observations = iter((boxes, boxes[::-1]))
+    rt._shell_windows = lambda: real._ShellWindows(controls=next(observations))
+    calls = []
+
+    def capture():
+        calls.append(True)
+        return original()
+
+    rt._capture_windows = capture
+    assert rt._capture_sync().info["_client_masks"] == boxes
+    assert len(calls) == 1
+
+
+def test_unverifiable_client_bounds_stop_capture_and_block_input(monkeypatch):
+    rt, _, bounds = shell_runtime(monkeypatch)
+    bounds[4] = None
+    with pytest.raises(real.DisplayUnavailable):
+        rt._capture_sync()
+    assert rt.input_obscured(Action("click", x=145, y=5))
+    real._user32.EnumWindows = lambda cb, arg: False
+    with pytest.raises(real.DisplayUnavailable):
+        rt._capture_sync()
 
 
 @pytest.mark.parametrize("pid,owned", [(91, True), (17, False), (0, None)])
@@ -294,7 +449,6 @@ def test_runtime_release_attempts_every_hold_then_retries_only_pending(monkeypat
 def test_failed_up_is_remembered_after_a_transient_input(monkeypatch, action):
     rt = make_runtime()
     rt._move_to_win = lambda *args, **kwargs: None
-    rt._hud_hwnd_at_point_win = lambda *args: None
     calls = capture_inputs(monkeypatch, fail_at=2)
     result = rt._execute_windows(action, 0)
     assert not result.ok and len(calls) == 2

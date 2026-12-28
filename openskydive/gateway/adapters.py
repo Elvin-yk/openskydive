@@ -16,6 +16,7 @@ from typing import Any, AsyncIterator, Callable
 
 from ..actions import Action, ActionError, model_screen_size, parse_plans
 from ..config import Settings
+from ..drawing import MAX_DRAWING_ACTIONS, drawing_action_limit
 from ..json_stream import JsonObjectStream
 from ..protocol import (
     ACTIONS_SCHEMA_VERSION,
@@ -111,6 +112,18 @@ class TurnRequest:
     user_messages: list[str] = field(default_factory=list)
     memories: list[str] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.metadata.get("drawing") is True:
+            self.include_prev = False
+            self.prev_frame = None
+
+    def limit_drawing(self, ceiling: int) -> int:
+        """Keep this observation's guide and decoder inside the same model profile."""
+        limit = drawing_action_limit(self.metadata, ceiling)
+        if self.metadata.get("drawing") is True:
+            self.metadata = {**self.metadata, "drawing_action_limit": limit}
+        return limit
 
 
 @dataclass
@@ -255,6 +268,8 @@ class _StepAdapterSession(AdapterSession):
 
     async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
         frame = req.frame
+        if self._v2_profile is not None:
+            req.limit_drawing(self._v2_profile["max_actions"])
         screen_img = await asyncio.to_thread(frame.to_pil)
         prev_img = None
         if req.include_prev and req.prev_frame is not None:
@@ -541,6 +556,7 @@ class StepProviderAdapter(InferenceAdapter):
             max_fps=max_fps,
             max_frame_width=1920,
             modes=("step",),
+            max_actions=MAX_DRAWING_ACTIONS,
             # _StepAdapterSession parses optional plan.confidence metadata.
             confidence=True,
         )

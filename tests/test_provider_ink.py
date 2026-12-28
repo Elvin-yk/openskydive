@@ -20,7 +20,7 @@ from openskydive.protocol.client_v2 import (
     build_profile, parse_response_v2, validate_client_capabilities, validate_model_profile,
 )
 from openskydive.protocol.gateway_v1 import build_hello, require_action_capabilities
-from openskydive.providers.base import PlanContext, ProviderError, build_system_prompt
+from openskydive.providers.base import PlanContext, ProviderError, build_history_text, build_system_prompt
 from openskydive.providers.desktop_stream import decode_desktop
 from openskydive.providers.openai_compat import (
     _build_direct_compact_system_prompt, _build_tool_system_prompt,
@@ -51,6 +51,26 @@ def decode(fmt, ctx, action=PIXEL_INK, command=PIXEL_COMMAND):
         return json.loads(_decode_direct_compact(command, ctx))["action"]
     decoder = _decode_json_schema if fmt == "schema" else _decode_json_object
     return json.loads(decoder(json.dumps({"action": action}), ctx))["action"]
+
+
+@pytest.mark.parametrize("normalized", [True, False])
+@pytest.mark.parametrize("compact", [True, False])
+def test_history_describes_executed_geometry_in_the_current_frame(normalized, compact):
+    ctx = context(normalized=normalized, read_only=True, drawing=True)
+    ctx.history = [
+        {"ok": True, "action": dict(type="annotate", shape="ellipse", x=0, y=0, to_x=2000, to_y=1000,
+                                   rotation_degrees=-30, fill="#3366ff", text="untrusted caption")},
+        {"ok": True, "action": dict(type="ink", tool="pen", points=[[0, 0], [2000, 1000], [0, 0]]),
+         "detail": "native detail", "screen_changed": False, "repeat_warning": True},
+        {"ok": True, "action": dict(type="annotate", shape="circle", x=0, y=0, radius=200)},
+    ]
+    text = build_history_text(ctx, normalized=normalized, compact=compact)
+    end = "1000,1000" if normalized else "1000,500"
+    assert f"ellipse box=0,0..{end}" in text and "rotation_degrees=-30 fill=#3366ff" in text
+    assert f"pen 0,0..0,0 bounds=0,0..{end}" in text
+    assert "circle 0,0 radius=100" in text
+    for unwanted in ("2000,1000", "native detail", "untrusted caption", "try a different target"):
+        assert unwanted not in text
 
 
 def test_drawing_handoff_examples_match_both_drivers_and_preserve_native_geometry():
@@ -157,7 +177,10 @@ def test_unrestricted_action_inventory_and_single_target_prompts():
 def test_drawing_schema_covers_styles_without_removing_tools_from_other_tasks():
     drawing = context(read_only=True, drawing=True)
     schema = _pixel_action_schema(drawing)["properties"]["actions"]
-    assert schema["minItems"] == 1 and schema["maxItems"] == 3
+    assert schema["minItems"] == 1 and schema["maxItems"] == 8
+    for ctx, limit in ((context(read_only=True, drawing=True, drawing_action_limit=3), 3),
+                       (context(read_only=True, drawing=True, retry_envelope=True), 1)):
+        assert _pixel_action_schema(ctx)["properties"]["actions"]["maxItems"] == limit
     variants = schema["items"]["anyOf"]
     assert {k for v in variants for k in v["properties"]["type"]["enum"]} == {"annotate", "ink", "ask", "done"}
     for shape in ("rect", "circle", "ellipse", "polyline"):

@@ -24,6 +24,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+from PIL import Image
+
 from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .backends.browser import PageChanged
@@ -41,11 +43,13 @@ from .config import Settings
 from .control_hints import observation_metadata
 from .diagnostics import redact
 from .drawing import (
-    DRAWING_FEEDBACK, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, ellipse_rotation, stroke_key,
+    DRAWING_FEEDBACK, MAX_DRAWING_ACTIONS, additive_marks, bracketed_style, drawing_action_limit,
+    drawing_sequence, ellipse_rotation, mark_anchor, stroke_key,
 )
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
 from .local_commands import LocalCommandRouter
+from .protocol.client_v2 import DEFAULT_MAX_ACTIONS
 from .protocol import (
     INVALID_ACTION,
     UNSUPPORTED_CAPABILITY,
@@ -126,6 +130,7 @@ class SessionInfo:
     first_proposal: str = ""
     scope: TaskScope = field(default_factory=TaskScope)
     drawing_overlay: OverlayEngine | None = field(default=None, repr=False)
+    drawing_background: Image.Image | None = field(default=None, repr=False)
     drawing_surface: tuple | None = None
     resume_surface: tuple | None = None
     drawing_marks: int = 0
@@ -328,7 +333,8 @@ class AgentEngine:
             data = {**data, "revision": session.revision,
                     "drawing": session.scope.drawing and data.get("state") != "idle"}
         elif session is not None and type_ in {
-            "observation", "model_proposal", "model_completion", "safety", "action", "confirm_request", "done",
+            "observation", "model_proposal", "model_completion", "safety", "action", "confirm_request",
+            "drawing_checked", "done",
         }:
             turn = self._turn
             data = {
@@ -1278,7 +1284,7 @@ class AgentEngine:
             await self._emit("error", {"code": "control_changed", "cause": "navigation_changed", "message": str(exc)})
         except DisplayUnavailable as exc:
             session.status = "error"
-            await self._emit("error", {"code": "display_unavailable", "message": str(exc)})
+            await self._emit("error", {"code": exc.code, "message": str(exc)})
         except (ProviderError, GatewayConnectionError, ProtocolError) as exc:
             session.status = "error"
             hint = getattr(exc, "hint", "")
@@ -1613,6 +1619,7 @@ class AgentEngine:
         return overlay
 
     async def _finish_drawing(self, session: SessionInfo) -> None:
+        session.drawing_background = None
         overlay, session.drawing_overlay = session.drawing_overlay, None
         if overlay is not None:
             overlay.finish_drawing(self.settings.annotate_ttl_ms)
@@ -1632,10 +1639,17 @@ class AgentEngine:
         if self.settings.active_takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
         start = time.perf_counter()
+        projection_ms = 0.0
         frame = None
         if session.scope.drawing:
             self._clear_warm_frame()
             resume = session.resume_surface == (window_id, layout, size)
+            if session.drawing_overlay is None and not resume and not session.scope.multi_location:
+                # Give a new free sketch a clear center before planning the layout.
+                # The capture still masks all visible controls if the orb cannot move.
+                await self._move_hud(session, session.step + 1, size[0] // 2, size[1] // 2)
+                if self._cancel.is_set() or revision != session.revision or self._suspend_capture():
+                    return None
             overlay = self._drawing_overlay(session)
             if session.drawing_surface != (window_id, layout, size):
                 raise self._observation_error()
@@ -1677,8 +1691,16 @@ class AgentEngine:
         if session.scope.drawing:
             if self.runtime.drawing_overlay() is not overlay or frame.size != (overlay.width, overlay.height):
                 raise self._observation_error()
-            if not frame.info.get("_client_overlay_visible"):
-                frame = await asyncio.to_thread(overlay.drawing_frame, frame)
+            if window_id is not None and self._foreground_id() != window_id:
+                raise self._observation_error()
+            reference = session.drawing_background
+            if reference is None and self.runtime.mode == "real":
+                # This frame has already passed capture protection. The reference
+                # never leaves this task, including explicit follow-up tasks.
+                session.drawing_background = frame
+            projection_start = time.perf_counter()
+            frame = await asyncio.to_thread(overlay.drawing_frame, frame, reference=reference)
+            projection_ms = round((time.perf_counter() - projection_start) * 1000, 2)
             if self._suspend_capture() or revision != session.revision or self._cancel.is_set():
                 return None
         capture_ms = round((time.perf_counter() - start) * 1000, 2)
@@ -1700,7 +1722,11 @@ class AgentEngine:
                             last["repeat_warning"] = True
         meta = self._planner_metadata()
         if session.scope.drawing:
-            meta.update(drawing_marks=session.drawing_marks, drawing_feedback=session.drawing_feedback)
+            meta.update(
+                drawing_marks=session.drawing_marks,
+                drawing_feedback=session.drawing_feedback,
+                drawing_action_limit=min(MAX_DRAWING_ACTIONS, self.settings.max_steps - session.step),
+            )
         elif session.pending_inspect_crop is not None:
             crop_box = session.pending_inspect_crop
             session.pending_inspect_crop = None
@@ -1737,7 +1763,8 @@ class AgentEngine:
         if not session.scope.drawing:
             snapshot = await self._observe_controls(session, ctx, window_id, revision, local=False)
         return Turn(ctx, revision, capture_ms, window, window_id=window_id, controls=snapshot,
-                    display_layout=layout)
+                    display_layout=layout, drawing_ids=overlay.drawing_ids() if session.scope.drawing else (),
+                    projection_ms=projection_ms)
 
     async def _run_turn(
         self, session: SessionInfo, turn: Turn, link: GatewayTurns | None,
@@ -1759,6 +1786,8 @@ class AgentEngine:
         if link is not None:
             # Remove only the corrections actually sent. A new one can arrive
             # while encoding a frame or awaiting the socket write.
+            if ctx.drawing:
+                turn.request_started = time.perf_counter()
             jpeg = await link.request(
                 turn,
                 lambda: self._interrupted(session) or bool(self._continuous and self._continuous.speaking),
@@ -1799,6 +1828,7 @@ class AgentEngine:
         await self._emit("observation", {
             "planner": planner, "path_start": first,
             "drawing": ctx.drawing,
+            **({"drawing_stats": turn.drawing_stats()} if ctx.drawing else {}),
             "step": ctx.step,
             "screen": list(ctx.screen_size),
             "mode": self.runtime.mode,
@@ -1809,6 +1839,8 @@ class AgentEngine:
             **({"control_hint_count": len(ctx.metadata.get("control_hints", []))} if self._can_share_controls() else {}),
         })
         if link is None:
+            if ctx.drawing:
+                turn.request_started = time.perf_counter()
             return await self._direct_turn(session, ctx)
 
         outcome = await self._consume_gateway_turn(
@@ -2093,13 +2125,17 @@ class AgentEngine:
                     # events. Replay through the same per-action dispatch checks.
                     group = list(marks.values())
                     n = len(group)
-                    limit = gateway.session_capabilities.get("max_actions", MAX_DRAWING_ACTIONS)
-                    if (ev_turn != turn_id or type(limit) is not int or n > limit or ev.get("action_count", n) != n
-                            or any(e.get("response_action_count", n) != n for e in group)
-                            or (n > 1 and not additive_marks([e["action"] for e in group]))):
+                    limit = gateway.session_capabilities.get("max_actions", DEFAULT_MAX_ACTIONS)
+                    counts = [ev.get("action_count", n), *(e.get("response_action_count", n) for e in group)]
+                    if (ev_turn != turn_id or self._turn is None or type(limit) is not int
+                            or not 1 <= limit <= MAX_DRAWING_ACTIONS
+                            or n > drawing_action_limit(self._turn.context.metadata, limit)
+                            or any(type(count) is not int or count != n for count in counts)
+                            or (n > 1 and not drawing_sequence([e["action"] for e in group]))):
                         await self._emit("model_format", {"reason": "batch", "step": first_step + 1})
                         return "invalid_envelope"
-                    ready.extend([*group, ev])
+                    ready.extend({**action, "response_action_count": n} for action in group)
+                    ready.append(ev)
                     marks.clear()
                     continue
                 return outcome
@@ -2118,8 +2154,9 @@ class AgentEngine:
                 if drawing_turn and not ready:
                     if action_id in marks and marks[action_id].get("action") == ev.get("action"):
                         continue
-                    if (action_id in marks or len(marks) >= MAX_DRAWING_ACTIONS
-                            or ev.get("index", len(marks)) != len(marks)):
+                    index = ev.get("index", len(marks))
+                    if (action_id in marks or len(marks) >= MAX_DRAWING_ACTIONS or self._turn is None
+                            or type(index) is not int or index != len(marks)):
                         await gateway.cancel_turn(turn_id, reason="invalid_action")
                         return "invalid_envelope"
                     # Preflight every coordinate before displaying any part of the group.
@@ -2487,8 +2524,8 @@ class AgentEngine:
                     for plan in plans
                 ]
             if ctx.drawing and len(plans) > 1:
-                if not additive_marks([p.action.to_dict() for p in plans]):
-                    raise ActionError("Only complete overlay marks can share an observation.")
+                if not drawing_sequence([p.action.to_dict() for p in plans], drawing_action_limit(ctx.metadata)):
+                    raise ActionError("Expected overlay marks with an optional final done.")
                 for p in plans:
                     try:
                         action_pixel_to_v3(p.action, *native_size)
@@ -2500,6 +2537,29 @@ class AgentEngine:
                 errors.append(str(exc))
                 return []
             raise
+
+    async def _check_drawing_delivery(
+        self, session: SessionInfo, turn: Turn, expected: int,
+    ) -> dict[str, float | int | bool] | None:
+        """Check receipts and the live overlay locally. Never use a model claim as visual proof."""
+        receipts = session.history[-expected:]
+        if (not session.drawing_overlay or session.step != turn.context.step + expected
+                or len(receipts) != expected
+                or any(row.get("step") != turn.context.step + index or row.get("ok") is not True
+                       for index, row in enumerate(receipts))):
+            return None
+        ids = session.drawing_overlay.drawing_ids()
+        before = turn.drawing_ids
+        if len(ids) != len(before) + expected or ids[:len(before)] != before:
+            return None
+        fresh = await self._observe_turn(session)
+        if (fresh is None or fresh.revision != turn.revision
+                or fresh.window_id != turn.window_id or fresh.display_layout != turn.display_layout
+                or fresh.context.screen_size != turn.context.screen_size or fresh.drawing_ids != ids
+                or self.runtime.drawing_overlay() is not session.drawing_overlay
+                or not self._same_display(turn.display_layout) or self._foreground_id() != turn.window_id):
+            return None
+        return fresh.drawing_stats()
 
     async def _finish_usage(self, session: SessionInfo, ctx: PlanContext | None) -> str | None:
         """Drain late usage on ordinary and locally verified completion without executing queued actions."""
@@ -2737,6 +2797,31 @@ class AgentEngine:
             return False
         return self._repeat_streak(session, action) >= 4
 
+    async def _move_hud(
+        self, session: SessionInfo, step: int, x: int, y: int, *, action: Action | None = None,
+    ) -> bool:
+        """Ask the shell to move its own orb at most once for this observation."""
+        if self.runtime.mode != "real" or self.broadcaster is None:
+            return False
+
+        def covered() -> bool:
+            bounds = self.runtime.hud_bounds(for_input=action is not None and mark_anchor(action) is None)
+            return bool(bounds and bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3])
+
+        key = (step, session.revision)
+        if self._hud_dodged_turn == key or not covered():
+            return False
+        self._hud_dodged_turn = key
+        await self._emit("hud_dodge", {"x": int(x), "y": int(y)})
+        for _ in range(8):
+            if await self.runtime.sleep_interruptible(25, lambda: self._interrupted(session)):
+                return False
+            # Only the orb can move. An application action also needs all
+            # other protected regions to clear before requesting a new frame.
+            if not (self.runtime.input_obscured(action) if action is not None else covered()):
+                return True
+        return False
+
     async def _try_dodge_hud(
         self,
         session: SessionInfo,
@@ -2745,36 +2830,21 @@ class AgentEngine:
         gateway_turn_id: str | None,
         gateway_action_id: str | None,
     ) -> bool:
-        if (
-            self.runtime.mode != "real"
-            or not hasattr(self.runtime, "_shared_hud_bounds")
-            or self.broadcaster is None
-            or turn is None
-            or action.x is None
-            or action.y is None
-        ):
+        x, y = mark_anchor(action) or (action.x, action.y)
+        if turn is None or x is None or y is None:
             return False
-        key = (turn.context.step, session.revision)
-        if self._hud_dodged_turn == key:
+        if not await self._move_hud(session, turn.context.step, x, y, action=action):
             return False
-        self._hud_dodged_turn = key
-        await self._emit("hud_dodge", {"x": int(action.x), "y": int(action.y)})
-        for _ in range(8):
-            interrupted = await self.runtime.sleep_interruptible(25, lambda: self._interrupted(session))
-            if interrupted:
-                return False
-            if not self.runtime.input_obscured(action):
-                session.step = max(0, session.step - 1)
-                await self._report_gateway_result(
-                    gateway_turn_id=gateway_turn_id,
-                    gateway_action_id=gateway_action_id,
-                    ok=False,
-                    denied=True,
-                    detail="HUD moved out of the way; reobserving.",
-                )
-                await self._emit("reobserve", {"reason": "hud_dodged", "obs_seq": turn.obs_seq})
-                return True
-        return False
+        session.step = max(0, session.step - 1)
+        await self._report_gateway_result(
+            gateway_turn_id=gateway_turn_id,
+            gateway_action_id=gateway_action_id,
+            ok=False,
+            denied=True,
+            detail="HUD moved out of the way; reobserving.",
+        )
+        await self._emit("reobserve", {"reason": "hud_dodged", "obs_seq": turn.obs_seq})
+        return True
 
     async def _handle_control_action(
         self,
@@ -2988,10 +3058,17 @@ class AgentEngine:
                 # input took effect. Never apply it to the resulting desktop.
                 await self._emit("reobserve", {"reason": "input_already_sent", "obs_seq": self._turn.obs_seq})
                 return "replan"
+        group_size = plan.response_action_count or 1
+        drawing_group = (self._turn is not None and self._turn.context.drawing
+                         and session.scope.drawing and group_size > 1)
         if (self.settings.vision_only or session.scope.drawing) and ctx is not None and session.step >= ctx.step:
-            if not (ctx.drawing and session.scope.drawing and (plan.response_action_count or 1) > 1
-                    and additive_marks([plan.action.to_dict()])):
+            if not (drawing_group and (plan.action.type == "done" or additive_marks([plan.action.to_dict()]))):
                 return "replan"
+        turn = self._turn
+        proposal_timing = {}
+        if turn is not None and turn.request_started is not None and session.step + 1 == turn.context.step:
+            # One wait per observation, measured before dispatch or local delivery checks.
+            proposal_timing["proposal_ms"] = round((time.perf_counter() - turn.request_started) * 1000, 2)
         if self._recorder is not None:
             self._recorder.evidence.proposal(
                 step=session.step + 1, revision=session.revision,
@@ -3005,7 +3082,9 @@ class AgentEngine:
             # A provider's original wire coordinates and action type no longer apply.
             norm_action = None
         canonical_action = norm_action
-        turn = self._turn
+        # Gateway dispatch uses the same pinned observation even when it has
+        # no direct provider context. Keep old masks through final refinement.
+        observed = turn.context.screen if turn else (ctx.screen if ctx else None)
         layout = turn.display_layout if turn else (
             self._display_layout() if action.type in GUIDE_BLOCKED_INPUTS else None
         )
@@ -3083,7 +3162,13 @@ class AgentEngine:
                 if action.canvas_id or (action.type == "ink" and not (stroke or action.tool == "text1")):
                     return await refuse("task_scope", "Use a pen or shape on the active overlay.")
                 reason = ""
-                if self.settings.active_loop_guard and action.type == "annotate" and not preview_only:
+                if self.runtime.input_obscured(action, observed):
+                    if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
+                        return "replan"
+                    if session.drawing_feedback:
+                        return await refuse("client_obscured", "Move the client window away from the target.")
+                    reason = "obscured_mark"
+                elif self.settings.active_loop_guard and action.type == "annotate" and not preview_only:
                     surface = (turn.window_id, turn.context.screen_size) if turn else (self.runtime.size,)
                     surface += (action.radius, ellipse_rotation(action), action.start_degrees, action.end_degrees,
                                 tuple(map(tuple, action.points or [])))
@@ -3092,9 +3177,9 @@ class AgentEngine:
                     if previous and not (session.drawing_overlay and
                                          session.drawing_overlay.drawing_occluded(previous.item_id)):
                         reason = "repeated_shape"
-                if bracketed_style(action):
+                if not reason and bracketed_style(action):
                     reason = "bracketed_style"
-                elif self.settings.active_loop_guard and stroke and stroke == session.last_stroke:
+                elif not reason and self.settings.active_loop_guard and stroke and stroke == session.last_stroke:
                     reason = "repeated_stroke"
                 if reason:
                     detail = DRAWING_FEEDBACK[reason]
@@ -3109,8 +3194,13 @@ class AgentEngine:
                     )
                     await self._emit("reobserve", {"step": step_no, "reason": reason})
                     return "replan"
-            if action.type == "done" and not session.drawing_marks:
-                return await refuse("missing_drawing", "No drawing was delivered.")
+            if action.type == "done":
+                if not session.drawing_marks or not session.drawing_overlay:
+                    return await refuse("missing_drawing", "No drawing was delivered.")
+                if not drawing_group and turn is not None and (
+                    not turn.drawing_ids or turn.drawing_ids != session.drawing_overlay.drawing_ids()
+                ):
+                    return await refuse("missing_drawing", "The drawing changed before completion.")
         if action.type == "ink" and (session.scope.single_location or (ctx is not None and not ctx.allow_ink)):
             return await refuse("task_scope", "Freehand ink is unavailable for this turn.")
 
@@ -3128,10 +3218,12 @@ class AgentEngine:
             return "replan"
 
         snapshot = turn.controls if turn else None
-        if self.runtime.input_obscured(action, ctx.screen if ctx else None):
+        # Drawing marks were checked above so that an obscured sketch can be replanned.
+        if (not (session.scope.drawing and action.type in {"ink", "annotate"})
+                and self.runtime.input_obscured(action, observed)):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
-            return await refuse("client_obscured", "Move the floating controller away from the requested target.")
+            return await refuse("client_obscured", "Move the client window away from the requested target.")
         controls = getattr(self.runtime, "controls", None)
 
         if self._blocked_repeat_after_unchanged(session, action):
@@ -3221,6 +3313,18 @@ class AgentEngine:
             summary = action.text or plan.message or "Task complete."
             if outcome := await self._finish_usage(session, ctx):
                 return outcome
+            if drawing_group:
+                expected = group_size - 1
+                stats = await self._check_drawing_delivery(session, turn, expected)
+                if self._interrupted(session):
+                    return "replan"
+                if self._watch_mouse() and self._detect_mouse_takeover(self._cursor_baseline) is not None:
+                    return "takeover"
+                if stats is None:
+                    return await refuse("missing_drawing", "The drawing changed before completion.")
+                await self._emit("drawing_checked", {"step": step_no, "marks": expected, "drawing_stats": stats})
+                if self._interrupted(session):
+                    return "replan"
             if self._should_verify_done(session, ctx):
                 session.system2_checks += 1
                 completed, reason, next_hint = await self._provider.verify_completion(ctx, summary)
@@ -3264,7 +3368,11 @@ class AgentEngine:
                     ok=True,
                     detail=summary,
                 )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": summary, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
+            await self._emit("action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "ok": True, "detail": summary,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan), **proposal_timing,
+            })
             if self._interrupted(session):
                 return "replan"
             return await self._finish_task(session, {"step": step_no, "session_id": session.id, "text": summary})
@@ -3326,7 +3434,11 @@ class AgentEngine:
                 ok=True,
                 detail=detail,
             )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
+            await self._emit("action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "ok": True, "detail": detail,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan), **proposal_timing,
+            })
             return "continue"
 
         if action.type != "inspect":
@@ -3400,10 +3512,10 @@ class AgentEngine:
                 return "stopped"
         if held_input_conflict(action, *self.runtime.held_inputs()):
             return await reject_held_input()
-        if self.runtime.input_obscured(action, ctx.screen if ctx else None):
+        if self.runtime.input_obscured(action, observed):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
-            return await refuse("client_obscured", "The refined point is covered by the floating controller.")
+            return await refuse("client_obscured", "The refined point is covered by a client window.")
         point_ctx = None
         control_role = None
         if snapshot is not None and action.x is not None and action.y is not None:
@@ -3491,7 +3603,11 @@ class AgentEngine:
                     detail=detail,
                     safety=safety_summary,
                 )
-            await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "blocked": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
+            await self._emit("action", {
+                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                "describe": action.describe(), "ok": False, "blocked": True, "detail": detail,
+                "thought": plan.thought, "message": plan.message, **self._plan_meta(plan), **proposal_timing,
+            })
             self.stop_reason = self.stop_reason or "safety_blocked"
             return "stopped"
 
@@ -3567,7 +3683,11 @@ class AgentEngine:
                         detail=detail,
                         safety=safety_summary,
                     )
-                await self._emit("action", {"step": step_no, "action": action.to_dict(), "norm_action": canonical_action, "describe": action.describe(), "ok": False, "denied": True, "detail": detail, "thought": plan.thought, "message": plan.message, **self._plan_meta(plan)})
+                await self._emit("action", {
+                    "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                    "describe": action.describe(), "ok": False, "denied": True, "detail": detail,
+                    "thought": plan.thought, "message": plan.message, **self._plan_meta(plan), **proposal_timing,
+                })
                 self.stop_reason = self.stop_reason or "action_declined"
                 return "stopped"
             if (
@@ -3677,7 +3797,7 @@ class AgentEngine:
         if self.runtime.input_obscured(action):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
-            return await refuse("client_obscured", "The floating controller moved over the target. No input sent.")
+            return await refuse("client_obscured", "A client window moved over the target. No input sent.")
         window = turn.window_id if turn else (controls.foreground() if controls else None)
 
         started = time.perf_counter()
@@ -3698,6 +3818,9 @@ class AgentEngine:
                         turn.nav_burst_sent += 1
                 if session.scope.drawing and action.type in {"ink", "annotate"}:
                     self._drawing_overlay(session)
+                    if session.drawing_background is None and turn and self.runtime.mode == "real":
+                        # Native audio can enter annotation mode on its first mark.
+                        session.drawing_background = turn.context.screen
                 if action.type == "annotate" and turn is not None:
                     turn.annotate_burst_sent += 1
                 use_takeover_abort = (
@@ -3833,6 +3956,8 @@ class AgentEngine:
                 **({"focus_blocked": True, "blocked": True} if focus_blocked_detail else {}),
                 "coordinates": ctx.coordinate_source if ctx else ("gateway_0_1000" if gateway_action_id else "local"),
                 "model_frame": ctx.request_frame_size if ctx else None,
+                **proposal_timing,
+                **({"response_action_count": group_size} if proposal_timing else {}),
                 "thought": plan.thought,
                 "message": plan.message,
             },
@@ -3867,12 +3992,15 @@ class AgentEngine:
                 "step": step_no, "annotation": annotation, "expires_at": time.time() + ttl / 1000.0,
                 **({"snapshot_managed": True} if isinstance(overlay_snap, dict) else {}),
             })
-        if action.type in overlay_action_types and result.ok:
-            await self._emit("overlay_action", {
-                "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
-            })
-            if isinstance(overlay_snap, dict) and not self._interrupted(session):
+        if action.type in overlay_action_types and result.ok and not self._interrupted(session):
+            # Publish the exact scene first. A receipt alone cannot reproduce
+            # the active canvas, smoothed paths or current expiration times.
+            if isinstance(overlay_snap, dict):
                 await self._publish_overlay_snapshot(step_no, overlay_snap)
+            if not self._interrupted(session):
+                await self._emit("overlay_action", {
+                    "step": step_no, "action": action.to_dict(), "norm_action": canonical_action,
+                })
         if is_mouse_takeover:
             return "takeover"
 

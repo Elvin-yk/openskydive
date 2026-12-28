@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from PIL import Image
+from PIL import Image, JpegImagePlugin
 
 from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualRuntime
@@ -603,6 +603,22 @@ def test_read_only_hud_exception_does_not_grant_other_access(case):
     asyncio.run(run())
 
 
+def test_continuous_drawing_cannot_send_an_unstable_capture():
+    from openskydive.backends.windows_display import DisplayUnavailable
+
+    async def run():
+        async with deployment() as (url, probe, _), daemon(url, "off", takeover_guard=False) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(side_effect=DisplayUnavailable(client_moving=True))
+            result = await asyncio.wait_for(engine.run_task("Draw a flower"), 4)
+            assert result["status"] == "error" and not probe.frames and not probe.goals
+            errors = [e["data"]["code"] for e in result["events"] if e["type"] == "error"]
+            assert errors == ["client_obscured"]
+            runtime.execute.assert_not_awaited()
+
+    asyncio.run(run())
+
+
 def test_continuous_capture_discards_frame_when_settings_take_focus():
     async def run():
         async with deployment(native=False) as (url, probe, _), daemon(
@@ -706,8 +722,73 @@ def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native)
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("mixed", [False, True])
-def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(mixed):
+def test_continuous_mark_requires_the_target_to_be_visible_in_the_original_observation():
+    from openskydive.backends.real import RealRuntime, _ShellWindows
+
+    class CoveredProbe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            if len(self.goals) <= 2:
+                return "circle 500 500 50", 10, 5, 0
+            return "done Finished", 10, 4, 0
+
+    async def run():
+        probe = CoveredProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "off", takeover_guard=False, ui_settle=False, max_steps=4,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.mode = "real"
+            runtime.execute = AsyncMock(wraps=runtime.execute)
+            # The controller moved away after the grab, before inference returned.
+            first = Image.new("RGB", runtime.size, "blue")
+            first.info["_client_masks"] = ((500, 300, 800, 500),)
+            runtime.capture = AsyncMock(side_effect=lambda: first if not probe.goals else Image.new("RGB", runtime.size))
+            runtime._shell_windows = _ShellWindows
+            runtime.input_obscured = RealRuntime.input_obscured.__get__(runtime)
+            result = await asyncio.wait_for(engine.run_task("Draw a circle in the center"), 6)
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert "was covered" in probe.observations[1]
+            assert runtime.execute.await_count == 1
+            assert any(e["type"] == "reobserve" and e["data"].get("reason") == "obscured_mark"
+                       for e in result["events"])
+
+    asyncio.run(run())
+
+
+def test_continuous_compact_uses_the_negotiated_eight_mark_limit():
+    class GroupProbe(ProbeRuntime):
+        compact = True
+
+        def generate(self, **kwargs):
+            super().generate(**kwargs)
+            if len(self.goals) == 1:
+                assert "at most 8" in kwargs["observation"]
+                return "\n".join(f"circle {100 * i} 500 25" for i in range(1, 9)), 10, 44, 0
+            assert "at most 1" in kwargs["observation"]
+            return "done Finished", 10, 4, 0
+
+    async def run():
+        probe = GroupProbe()
+        async with deployment(runtime=probe) as (url, _, _), daemon(
+            url, "off", takeover_guard=False, max_steps=9, ui_settle=False,
+        ) as (engine, _, _):
+            runtime = engine.runtime
+            runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
+            result = await asyncio.wait_for(engine.run_task("Draw eight circles"), 6)
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert len(probe.goals) == 2
+            sent = [call.args[0] for call in runtime.execute.await_args_list]
+            assert len(sent) == 8 and all(mark.shape == "circle" for mark in sent)
+            assert [mark.x for mark in sent] == [round(1279 * i / 10) for i in range(1, 9)]
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("case", ["marks", "mixed", "finish", "early_done"])
+def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(case):
     class GroupProbe(ProbeRuntime):
         compact = True
 
@@ -715,8 +796,18 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(m
             super().generate(**kwargs)
             if len(self.goals) == 1:
                 assert "one per line" in kwargs["instructions"]
-                tail = "click 900 500 Save" if mixed else "ellipse 200 200 400 400 fill=#ff0000"
+                tail = "click 900 500 Save" if case == "mixed" else "ellipse 200 200 400 400 fill=#ff0000"
+                if case == "finish":
+                    tail += "\ndone Finished"
+                if case == "early_done":
+                    tail = "done Finished\n" + tail
                 return f"pen color=#00ff00 width=9 100,500 900,500\n{tail}", 10, 8, 0
+            history = "\n".join(kwargs["history_lines"])
+            # Report the delivered points. On an 800-pixel screen, y=400
+            # maps to pixel 320 and back to 401 in inclusive norm1000.
+            assert "ellipse box=200,200..400,401 center=300,300" in history
+            assert "pen 100,501..900,501" in history
+            assert "1151,400" not in history
             return "done Finished", 10, 4, 0
 
     async def run():
@@ -727,16 +818,25 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(m
             runtime = engine.runtime
             runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
             result = await asyncio.wait_for(engine.run_task("Draw two colored marks"), 6)
-            if mixed:
+            if case in {"mixed", "early_done"}:
                 runtime.execute.assert_not_awaited()
                 assert result["status"] != "done"
                 return
             assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
-            assert len(probe.goals) == 2
+            assert len(probe.goals) == (1 if case == "finish" else 2)
             pen, oval = [call.args[0] for call in runtime.execute.await_args_list]
             assert pen.points == [[128, 400], [1151, 400]]
             assert oval.shape == "ellipse" and (oval.x, oval.y) == (256, 160)
+            frames = [e["data"] for e in result["events"] if e["type"] in {"observation", "drawing_checked"}]
+            assert [row["drawing_stats"]["held_marks"] for row in frames] == [0, 2]
+            waits = [e["data"] for e in result["events"] if e["type"] == "action" and "proposal_ms" in e["data"]]
+            assert [a["step"] for a in waits] == ([1] if case == "finish" else [1, 3])
+            assert waits[0]["proposal_ms"] >= 0
+            if case == "finish":
+                assert any(e["type"] == "drawing_checked" for e in result["events"])
+                return
             with Image.open(io.BytesIO(probe.goals[1][2])) as shot:
+                assert JpegImagePlugin.get_sampling(shot) == 0
                 assert shot.getpixel((5, 5))[2] > 220
                 assert shot.getpixel((shot.width // 2, shot.height // 2))[1] > 180
                 assert shot.getpixel((shot.width * 3 // 10, shot.height * 3 // 10))[0] > 180

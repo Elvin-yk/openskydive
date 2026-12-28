@@ -24,6 +24,9 @@ const {
   systemPreferences,
 } = require("electron");
 
+const CAPTURE_FLAGS = ["OPENSKYDIVE_HUD_ALLOW_CAPTURE", "OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE",
+  "OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE"];
+
 // A named launcher or an explicitly selected profile owns its environment.
 // Keep provider routes, credentials and input permissions out of this file.
 function loadLocalDesktopPreferences() {
@@ -46,11 +49,11 @@ function loadLocalDesktopPreferences() {
     if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) throw new Error("Invalid local daemon port");
     env.OPENSKYDIVE_DAEMON_PORT = port;
   }
-  for (const key of [
-    "OPENSKYDIVE_HUD_ALLOW_CAPTURE", "OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE",
-    "OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE", "OPENSKYDIVE_HOLO_4BIT",
-  ]) {
-    if (env[key] === undefined && local[key] === "1") env[key] = "1";
+  for (const key of CAPTURE_FLAGS) {
+    if (env[key] === undefined && ["0", "1"].includes(local[key])) env[key] = local[key];
+  }
+  if (env.OPENSKYDIVE_HOLO_4BIT === undefined && local.OPENSKYDIVE_HOLO_4BIT === "1") {
+    env.OPENSKYDIVE_HOLO_4BIT = "1";
   }
 }
 
@@ -71,7 +74,9 @@ const EMBEDDED_PROVIDER = RUN_MODE === "demo" ? "mock" : process.env.OPENSKYDIVE
 const AUTO_SPAWN = (process.env.OPENSKYDIVE_AUTO_SPAWN || "1") !== "0";
 const VITE_DEV_URL = app.isPackaged ? "" : process.env.VITE_DEV_SERVER_URL || "";
 
-let shareHud = RUN_MODE === "real" && process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE === "1";
+const remoteLaunch = ["start:remote", "start:remote:vision"].includes(process.env.npm_lifecycle_event);
+const hudFlag = process.env.OPENSKYDIVE_HUD_ALLOW_CAPTURE;
+let shareHud = RUN_MODE === "real" && (hudFlag === "1" || (remoteLaunch && hudFlag === undefined));
 let shareOverlay = process.env.OPENSKYDIVE_OVERLAY_ALLOW_CAPTURE === "1";
 let shareSettings = shareHud && process.env.OPENSKYDIVE_SETTINGS_ALLOW_CAPTURE === "1";
 let shareSetup = process.platform !== "win32" && shareSettings;
@@ -94,7 +99,9 @@ const KEY_PAGES = {
 };
 let overlayWin = null;
 let overlayHideTimer = null;
-let overlayHasSnapshot = false;
+// null until the renderer has an authoritative scene, Infinity while held.
+let overlaySceneUntil = null;
+let overlayHintUntil = 0;
 let tray = null;
 let daemonProc = null;
 let daemonToken = "";
@@ -410,7 +417,18 @@ async function ensureDaemonRunning() {
   throw new Error(t("Couldn't start the local service. Check the Python environment, port and run mode."));
 }
 
+function configureCaptureVisibility() {
+  // Only a daemon launched by this shell receives its PID for local filtering.
+  // Preserve explicit launch choices, including sharing just the orb.
+  if (RUN_MODE === "real" && process.platform === "win32" && daemonProc?.pid &&
+      !CAPTURE_FLAGS.some(key => process.env[key] !== undefined)) {
+    shareHud = shareOverlay = shareSettings = true;
+  }
+}
+
 function hardenWebContents(win, allowedOrigin) {
+  // Keep native roles stable across navigation and renderer reloads.
+  win.on("page-title-updated", event => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (ev, url) => {
     try {
@@ -423,7 +441,13 @@ function hardenWebContents(win, allowedOrigin) {
   });
 }
 
+function sameBounds(current, next) {
+  return current && current.x === next.x && current.y === next.y &&
+    current.width === next.width && current.height === next.height;
+}
+
 function setOverlayBounds(win, bounds) {
+  if (sameBounds(win.getBounds?.(), bounds)) return;
   const canToggle = typeof win.setResizable === "function";
   if (canToggle) win.setResizable(true);
   win.setBounds(bounds, false);
@@ -439,6 +463,7 @@ function createOverlayWindow(baseUrl) {
   const { x, y, width, height } = display.bounds;
 
   overlayWin = new BrowserWindow({
+    title: "OpenSkydive Overlay",
     x,
     y,
     width,
@@ -486,11 +511,9 @@ function createOverlayWindow(baseUrl) {
   overlayWin.loadURL(`${baseUrl}/overlay.html`);
   overlayWin.on("closed", () => {
     overlayWin = null;
-    overlayHasSnapshot = false;
-    if (overlayHideTimer) {
-      clearTimeout(overlayHideTimer);
-      overlayHideTimer = null;
-    }
+    overlaySceneUntil = null;
+    overlayHintUntil = 0;
+    clearOverlayHideTimer();
   });
 }
 
@@ -518,10 +541,16 @@ function clearOverlayHideTimer() {
   }
 }
 
-function scheduleOverlayHide(delayMs) {
+function syncOverlayVisibility(now, fallbackUntil = 0) {
   clearOverlayHideTimer();
-  const delay = Number.isFinite(delayMs) ? Math.min(2_147_483_647, Math.max(1, Math.round(delayMs))) : 0;
-  if (delay <= 0) return;
+  const until = Math.max(overlaySceneUntil ?? 0, overlayHintUntil, fallbackUntil);
+  if (until <= now) {
+    hideOverlayWindow();
+    return;
+  }
+  showOverlayWindow();
+  if (until === Infinity) return;
+  const delay = Math.min(2_147_483_647, Math.ceil(until - now) + 250);
   overlayHideTimer = setTimeout(() => {
     overlayHideTimer = null;
     hideOverlayWindow();
@@ -1253,6 +1282,9 @@ function setupIpc() {
     const targetX = orbAnchor.right - width;
     const targetY = orbAnchor.bottom - height;
     const clamped = clampBoundsToDisplay(targetX, targetY, width, height);
+    // A progress update can recalculate an unchanged layout for every
+    // mark. Toggling resizability can activate or briefly hide the HUD.
+    if (sameBounds(cur, clamped)) return;
     const wasFocused = hudWin.isFocused();
     hudWin.setResizable(true);
     hudWin.setBounds(clamped, false);
@@ -1284,19 +1316,22 @@ function setupIpc() {
       : { x: Math.round(rawX), y: Math.round(rawY) };
     const cur = hudWin.getBounds();
     const pad = 12;
-    if (
-      dip.x < cur.x - pad || dip.x > cur.x + cur.width + pad ||
-      dip.y < cur.y - pad || dip.y > cur.y + cur.height + pad
-    ) {
-      return;
-    }
+    const covers = rect => dip.x >= rect.x - pad && dip.x <= rect.x + rect.width + pad &&
+      dip.y >= rect.y - pad && dip.y <= rect.y + rect.height + pad;
+    if (!covers(cur)) return;
     const display = typeof screen.getDisplayNearestPoint === "function"
       ? screen.getDisplayNearestPoint(dip)
       : screen.getPrimaryDisplay();
-    const workArea = display.workArea;
-    const moveLeft = cur.x + cur.width / 2 >= workArea.x + workArea.width / 2;
-    const targetX = moveLeft ? workArea.x + 16 : workArea.x + workArea.width - cur.width - 16;
-    const clamped = clampBoundsToDisplay(targetX, cur.y, cur.width, cur.height);
+    const area = display.workArea;
+    const farEdge = (point, origin, span, size) =>
+      point >= origin + span / 2 ? origin + 16 : origin + span - size - 16;
+    const x = farEdge(dip.x, area.x, area.width, cur.width);
+    let clamped = clampBoundsToDisplay(x, cur.y, cur.width, cur.height);
+    if (covers(clamped)) {
+      const y = farEdge(dip.y, area.y, area.height, cur.height);
+      clamped = clampBoundsToDisplay(cur.x, y, cur.width, cur.height);
+      if (covers(clamped)) return;
+    }
     hudWin.setPosition(clamped.x, clamped.y, false);
     orbAnchor = { right: clamped.x + clamped.width, bottom: clamped.y + clamped.height };
   });
@@ -1514,52 +1549,38 @@ function setupIpc() {
 
   ipcMain.on("overlay:push", (_event, payload) => {
     if (!overlayWin || overlayWin.isDestroyed()) return;
-    // Always deliver the event before showing the window so the renderer has
-    // the payload queued before its first visible frame.
-    overlayWin.webContents.send("overlay:event", payload);
     const kind = payload && payload.kind;
+    // The renderer has all current marks once it receives its first snapshot.
+    // A later action receipt must never flash a second visual or reopen an
+    // expired window. Manual annotations and pointer hints remain independent.
+    if (kind === "overlay_action" && overlaySceneUntil !== null) return;
+    overlayWin.webContents.send("overlay:event", payload);
+    const now = Date.now();
     if (kind === "auto_overlay" || kind === "annotation") {
-      showOverlayWindow();
-      const ttl = Math.max(
-        900,
-        Number(
-          (payload.item && payload.item.ttl_ms) ||
-            (payload.annotation && payload.annotation.ttl_ms) ||
-            (kind === "annotation" ? 4000 : 1400),
-        ),
-      );
-      scheduleOverlayHide(ttl + 250);
+      const ttl = Number(payload.item?.ttl_ms || payload.annotation?.ttl_ms);
+      const fallback = kind === "annotation" ? 4000 : 1400;
+      const duration = Number.isFinite(ttl) ? Math.max(900, ttl) : fallback;
+      overlayHintUntil = Math.max(overlayHintUntil, overlayEpochToMs(payload.expires_at) ?? now + duration);
     } else if (kind === "overlay_snapshot") {
-      overlayHasSnapshot = true;
-      const info = overlaySnapshotInfo(payload, Date.now());
-      if (info.hasItems) {
-        showOverlayWindow();
-        if (info.persistent || info.maxExpiresAtMs === null) {
-          clearOverlayHideTimer();
-        } else {
-          scheduleOverlayHide(Math.max(250, info.maxExpiresAtMs - Date.now() + 250));
-        }
-      } else {
-        clearOverlayHideTimer();
-        hideOverlayWindow();
-      }
+      const info = overlaySnapshotInfo(payload, now);
+      overlaySceneUntil = info.hasItems ? (info.persistent ? Infinity : info.maxExpiresAtMs) : 0;
     } else if (kind === "overlay_action") {
-      const action = payload && (payload.action || payload.norm_action);
-      const atype = action && action.type;
-      if (atype === "clear") {
-        clearOverlayHideTimer();
-        hideOverlayWindow();
-      } else if (["annotate", "ink", "ink_move", "ink_down", "ink_up", "append", "fill"].includes(atype)) {
-        showOverlayWindow();
-        if (!overlayHasSnapshot && !overlayHideTimer) {
-          const ttl = Math.max(900, Number(action.ttl_ms || 4000));
-          scheduleOverlayHide(ttl + 250);
-        }
+      const action = payload.action || payload.norm_action;
+      if (action?.type === "clear") {
+        overlayHintUntil = 0;
+      } else if (["annotate", "ink", "ink_move", "ink_down", "ink_up", "append", "fill"].includes(action?.type)) {
+        syncOverlayVisibility(now, now + Math.max(900, Number(action.ttl_ms) || 4000));
+        return;
+      } else {
+        return;
       }
     } else if (kind === "clear" || kind === "annotation_clear") {
-      clearOverlayHideTimer();
-      hideOverlayWindow();
+      if (overlaySceneUntil !== null) overlaySceneUntil = 0;
+      overlayHintUntil = 0;
+    } else {
+      return;
     }
+    syncOverlayVisibility(now);
   });
 }
 
@@ -1598,6 +1619,7 @@ if (!gotLock) {
       app.quit();
       return;
     }
+    configureCaptureVisibility();
     if (RUN_MODE === "real") createOverlayWindow(baseUrl);
     createHudWindow(baseUrl);
     createSystemTray();

@@ -333,7 +333,7 @@
   "The corrected position is outside this screenshot, so nothing ran.": "校正后的位置超出了本轮截图，未执行。",
   "The display layout, size or scaling changed, so nothing ran.": "屏幕布局、尺寸或缩放发生变化，未执行。",
   "The document, selection or text to write changed, so it stopped. Check the text and selection first.": "文档、选区或要写入的文字发生变化，已停止。请先检查正文和选区。",
-  "The floating orb covers the target, so nothing ran. Move the orb and try again.": "目标被悬浮球挡住了，未执行。请移开悬浮球后重试。",
+  "An OpenSkydive window covers the target. This action was skipped. Move the orb or close the window and try again.": "目标被 OpenSkydive 窗口挡住了，这一步没有执行。请移开悬浮球或关闭窗口后重试。",
   "The form instruction contradicted itself, so nothing ran. Turn on voice again and give the full target and limits.": "表单指令前后不一致，未执行。请重新开启语音，完整说出目标和限制。",
   "The front window changed, so nothing ran. Switch back to the target window.": "前台窗口已切换，未执行。请切回目标窗口。",
   "The front window is protected. Switch to the target window and try again.": "前台窗口受保护，请切到目标窗口后重试。",

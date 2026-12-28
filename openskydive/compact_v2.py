@@ -63,7 +63,7 @@ You may put one optional short line starting with "think: " before the command.
 """ + coordinate_instruction + """
 A command may end with an optional "conf=NN.N" confidence suffix in [0, 100].
 For a freehand overlay use pen X,Y X,Y ... rather than dragging the mouse.
-Propose one command and wait for a new observation. Only when desktop annotation mode is requested, group up to three overlay marks.
+Propose one command and wait for a new observation. Only when desktop annotation mode is requested, group overlay marks within the response limit.
 For clicks always add a short label describing the visible target.
 Use done as soon as the task is complete; ask only when blocked."""
 

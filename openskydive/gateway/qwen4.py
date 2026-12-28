@@ -899,6 +899,8 @@ class Qwen4Session(AdapterSession):
         os_platform = metadata.get("client_platform")
         history = _history_lines(req.history, (screen_w, screen_h))
         profile = self._profile
+        if req.metadata.get("drawing") is True:
+            profile = {**profile, "max_actions": req.limit_drawing(profile["max_actions"])}
         instructions = self.cfg.instructions
         compact = profile["format"] == "compact"
         note = drawing_note(req.metadata)

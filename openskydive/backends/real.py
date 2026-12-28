@@ -20,6 +20,7 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -28,6 +29,7 @@ from typing import Any, Callable
 from PIL import Image, ImageGrab
 
 from ..actions import Action
+from ..drawing import mark_anchor
 from .permissions import win_point_elevated, win_window_elevated
 from ..protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from .base import ActionResult, Runtime, sanitize_overlay_snapshot
@@ -39,6 +41,27 @@ from .windows_text import NotepadRange, notepad_range, short_document_text
 
 IS_WIN = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
+
+
+_Box = tuple[int, int, int, int]
+
+
+def _shell_pid() -> int:
+    owner = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
+    return int(owner) if IS_WIN and owner.isdecimal() else 0
+
+
+@dataclass(frozen=True)
+class _ShellWindows:
+    """Local physical rectangles only. No titles or process IDs leave the capture path."""
+
+    hud: _Box | None = None
+    controls: tuple[_Box, ...] = ()
+    overlay_visible: bool = False
+
+    @property
+    def masks(self) -> tuple[_Box, ...]:
+        return (self.hud, *self.controls) if self.hud else self.controls
 
 
 class _DesktopAccessLost(RuntimeError):
@@ -145,8 +168,6 @@ if IS_WIN:
     _user32.GetShellWindow.restype = wintypes.HWND
     _user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
     _user32.FindWindowW.restype = wintypes.HWND
-    _user32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
-    _user32.FindWindowExW.restype = wintypes.HWND
     _user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
     _user32.GetWindowTextLengthW.restype = ctypes.c_int
     _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -174,8 +195,6 @@ if IS_WIN:
     _user32.GetAncestor.restype = wintypes.HWND
     _user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
     _user32.GetWindowLongW.restype = ctypes.c_long
-    _user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
-    _user32.SetWindowLongW.restype = ctypes.c_long
     SW_RESTORE = 9
     SW_SHOW = 5
     GA_ROOT = 2
@@ -543,22 +562,33 @@ class RealRuntime(Runtime):
 
     def _capture_sync(self) -> Image.Image:
         if IS_WIN:
-            # The remote viewer needs the HUD. A model must not use a transcript
-            # toast as screen evidence or click the approval UI. Keep physical
-            # coordinates unchanged, including across a layout transition.
+            # Filter once here, before any model, recorder or local preview.
+            # A resize or a tray switch can span the grab.
             layout = self.display_layout()
             if layout is None:
                 raise DisplayUnavailable()
             self._bind_capture(layout)
-            before = self._shared_hud_bounds()
-            overlay = self._visible_shell_window("OpenSkydive Overlay")
-            shared_overlay = overlay and self._capture_visible(overlay, unknown=False)
-            image = self._capture_windows()
-            if shared_overlay:
+            before = self._shell_windows()
+            masks = list(before.masks)
+            overlay_visible = before.overlay_visible
+            for _ in range(3):
+                image = self._capture_windows()
+                after = self._shell_windows()
+                if image.size != layout.size or self.display_layout() != layout:
+                    raise DisplayUnavailable()
+                masks.extend(after.masks)
+                overlay_visible |= after.overlay_visible
+                if set(before.masks) == set(after.masks):
+                    break
+                # The grab might contain a window between the sampled bounds.
+                # Discard it and retain the old masks in case presentation lags.
+                del image
+                before = after
+            else:
+                raise DisplayUnavailable(client_moving=True)
+            if overlay_visible:
                 image.info["_client_overlay_visible"] = True
-            if image.size != layout.size or self.display_layout() != layout:
-                raise DisplayUnavailable()
-            regions = tuple(dict.fromkeys(box for box in (before, self._shared_hud_bounds()) if box))
+            regions = tuple(dict.fromkeys(masks))
             if regions:
                 for box in regions:
                     image.paste((40, 40, 40), box)
@@ -575,46 +605,79 @@ class RealRuntime(Runtime):
         return image
 
     @staticmethod
-    def _capture_visible(hwnd: int, *, unknown: bool = True) -> bool:
-        # The tray can change affinity after startup. Mask an uncertain HUD,
-        # but only skip local drawing when the overlay is known to be shared.
+    def _capture_visible(hwnd: int) -> bool:
+        # The tray can change affinity after startup. Eligibility for capture
+        # does not imply that the desktop already contains the latest paint.
         affinity = wintypes.DWORD()
         if not _user32.GetWindowDisplayAffinity(hwnd, ctypes.byref(affinity)):
-            return unknown
+            return True  # No reliable proof of OS protection.
         return affinity.value == 0  # WDA_NONE
 
-    def _visible_shell_window(self, title: str) -> int | None:
-        owner = os.environ.get("OPENSKYDIVE_SHELL_PID", "")
-        if not IS_WIN or not owner.isdecimal() or int(owner) <= 0:
-            return None
-        hwnd = None
-        while hwnd := _user32.FindWindowExW(None, hwnd, None, title):
-            if _user32.IsWindowVisible(hwnd) and self._window_identity(hwnd)[1] == int(owner):
-                return hwnd
-        return None
-
-    def _shared_hud_bounds(self) -> tuple[int, int, int, int] | None:
-        """Find only the launching Electron HUD, in primary-monitor physical pixels."""
-        hwnd = self._visible_shell_window("OpenSkydive HUD")
-        if not hwnd or not self._capture_visible(hwnd):
-            return None
-        rect = wintypes.RECT()
-        if not _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-            return None
+    def _shell_windows(self, *, include_protected_hud: bool = False) -> _ShellWindows:
+        """Filter only the launching shell, including non-foreground or localized windows."""
+        pid = _shell_pid()
+        if not pid:
+            return _ShellWindows()
         width, height = self.size
-        left, top = max(0, rect.left), max(0, rect.top)
-        right, bottom = min(width, rect.right), min(height, rect.bottom)
-        if left < right and top < bottom:
-            return left, top, right, bottom
-        return None
+        controls: list[_Box] = []
+        hud = None
+        overlay_visible = False
+
+        def inspect(hwnd: int, _lparam: int) -> bool:
+            nonlocal hud, overlay_visible
+            try:
+                if (not _user32.IsWindowVisible(hwnd) or _user32.IsIconic(hwnd)
+                        or self._window_identity(hwnd)[1] != pid):
+                    return True
+                # Only the click-through renderer is a drawing surface. Mask
+                # unknown windows, dialogs and translated titles by default.
+                title = self._window_title_win(hwnd)
+                if not (include_protected_hud and title == "OpenSkydive HUD") and not self._capture_visible(hwnd):
+                    return True
+                if title == "OpenSkydive Overlay":
+                    overlay_visible = True
+                    return True
+                rect = wintypes.RECT()
+                if not _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    return False
+                left, top = max(0, rect.left), max(0, rect.top)
+                right, bottom = min(width, rect.right), min(height, rect.bottom)
+                if left < right and top < bottom:
+                    box = (left, top, right, bottom)
+                    if title == "OpenSkydive HUD" and hud is None:
+                        hud = box
+                    else:
+                        controls.append(box)
+                return True
+            except Exception:
+                # ctypes callbacks cannot propagate exceptions to their caller.
+                return False
+
+        if not _user32.EnumWindows(_ENUMWINDOWSPROC(inspect), 0):
+            raise DisplayUnavailable()
+        return _ShellWindows(hud, tuple(controls), overlay_visible)
+
+    def hud_bounds(self, *, for_input: bool = False) -> _Box | None:
+        return self._shell_windows(include_protected_hud=for_input).hud
+
+    def _shell_receives_pointer(self, x: int, y: int, pid: int) -> bool:
+        """A window omitted from the screenshot can still receive physical input."""
+        hwnd, owner = self._window_identity(self._top_window(x, y))
+        if not hwnd or not owner:
+            return True
+        if owner != pid:
+            return False
+        return (self._window_title_win(hwnd) != "OpenSkydive Overlay"
+                or not (_user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT))
 
     def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
-        if action.type not in {
+        anchor = mark_anchor(action)
+        if anchor is None and action.type not in {
             "click", "right_click", "double_click", "middle_click",
             "mouse_down", "mouse_up", "drag", "move", "scroll",
         }:
             return False
-        points: list[tuple[int | float | None, int | float | None]] = [
+        points: list[tuple[int | float | None, int | float | None]] = [anchor] if anchor else [
             (action.x, action.y),
             (action.to_x, action.to_y),
         ]
@@ -623,13 +686,29 @@ class RealRuntime(Runtime):
                 if isinstance(pt, (list, tuple)) and len(pt) >= 2:
                     points.append((pt[0], pt[1]))
         recorded = frame.info.get("_client_masks", ()) if frame is not None else ()
-        for region in (*recorded, self._shared_hud_bounds()):
-            if region is None:
+        try:
+            current = self._shell_windows().masks
+        except DisplayUnavailable:
+            return True
+        masks = (*recorded, *current)
+        pid = _shell_pid() if anchor is None else 0
+        if pid and action.x is None and action.type in {"scroll", "mouse_down", "move"}:
+            cursor = self._cursor_pos_win()
+            if cursor is None:
+                return True
+            x, y = cursor
+            if action.type == "move" and action.dx is not None and action.dy is not None:
+                width, height = self.size
+                x = max(0, min(width - 1, x + int(action.dx)))
+                y = max(0, min(height - 1, y + int(action.dy)))
+            points.append((x, y))
+        for x, y in points:
+            if x is None or y is None:
                 continue
-            left, top, right, bottom = region
-            for x, y in points:
-                if x is not None and y is not None and left <= x < right and top <= y < bottom:
-                    return True
+            if any(left <= x < right and top <= y < bottom for left, top, right, bottom in masks):
+                return True
+            if pid and self._shell_receives_pointer(int(x), int(y), pid):
+                return True
         return False
 
     def _bind_capture(self, layout: Layout) -> None:
@@ -671,7 +750,10 @@ class RealRuntime(Runtime):
                         self._dxcam_failed = True
                         return None
                     self._dxcam = cam
-                frame = self._dxcam.grab(new_frame_only=False)
+                # A cached DXGI frame can still contain a client window that
+                # moved or closed before the first geometry sample.
+                fresh = bool(os.environ.get("OPENSKYDIVE_SHELL_PID"))
+                frame = self._dxcam.grab(new_frame_only=fresh)
                 if frame is None:
                     return None
                 h, w = int(frame.shape[0]), int(frame.shape[1])
@@ -1401,25 +1483,6 @@ class RealRuntime(Runtime):
         except Exception:  # noqa: BLE001
             return None
 
-    def _hud_hwnd_at_point_win(self, x: int, y: int) -> tuple[int, int] | None:
-        """If OpenSkydive's own HUD/Overlay sits under (x, y), return (hwnd, orig_exstyle)."""
-        if not IS_WIN:
-            return None
-        try:
-            hwnd = _user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
-            if not hwnd:
-                return None
-            root = _user32.GetAncestor(hwnd, GA_ROOT) or hwnd
-            title = self._window_title_win(root).lower()
-            if (title in {"openskydive hud", "openskydive overlay"}
-                    and str(self._window_identity(root)[1]) == os.environ.get("OPENSKYDIVE_SHELL_PID")):
-                exstyle = int(_user32.GetWindowLongW(root, GWL_EXSTYLE))
-                if not (exstyle & WS_EX_TRANSPARENT):
-                    return (int(root), exstyle)
-        except Exception:  # noqa: BLE001
-            pass
-        return None
-
     def _click_win(
         self,
         x: int,
@@ -1438,16 +1501,7 @@ class RealRuntime(Runtime):
         self._move_to_win(x, y, speed, takeover_guard=takeover_guard, dispatch_guard=dispatch_guard)
         _input_delay(0.015, dispatch_guard)
         _check_dispatch(dispatch_guard)
-        # If OpenSkydive's own capture-protected HUD sits physically over (x, y),
-        # temporarily make it click-through so the click reaches the target app underneath.
-        hud_bypass = self._hud_hwnd_at_point_win(x, y)
-        if hud_bypass is not None:
-            if self._capture_visible(hud_bypass[0]):
-                raise _TargetChangedError("The desktop controller moved over the target.")
-            try:
-                _user32.SetWindowLongW(hud_bypass[0], GWL_EXSTYLE, hud_bypass[1] | WS_EX_TRANSPARENT)
-            except Exception:  # noqa: BLE001
-                hud_bypass = None
+        target = Action(type="click", x=x, y=y)
         try:
             for _ in range(max(1, count)):
                 _check_dispatch(dispatch_guard)
@@ -1459,6 +1513,8 @@ class RealRuntime(Runtime):
                     actual = self._cursor_pos_win()
                     if actual is not None and (abs(actual[0] - x) > 2 or abs(actual[1] - y) > 2):
                         raise _TargetChangedError("The pointer did not reach the verified target.")
+                if self.input_obscured(target):
+                    raise _TargetChangedError("The desktop controller moved over the target.")
                 self._win_button_down(button, dispatch_guard)
                 try:
                     time.sleep(0.015)
@@ -1467,11 +1523,6 @@ class RealRuntime(Runtime):
                 if count > 1:
                     _input_delay(.04, dispatch_guard)
         finally:
-            if hud_bypass is not None:
-                try:
-                    _user32.SetWindowLongW(hud_bypass[0], GWL_EXSTYLE, hud_bypass[1])
-                except Exception:  # noqa: BLE001
-                    pass
             if (saved_pos is not None and self.physical_mouse_seq() == start_seq
                     and (dispatch_guard is None or dispatch_guard())):
                 try:

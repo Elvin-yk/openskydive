@@ -4,11 +4,23 @@ from __future__ import annotations
 
 import re
 
-from .actions import Action
-from .protocol.actions_v3 import PEN_TOOLS
+from .actions import Action, rescale_action_to_screen
+from .protocol import ProtocolError
+from .protocol.actions_v3 import PEN_TOOLS, action_pixel_to_v3
+from .protocol.client_v2 import MAX_ACTIONS_LIMIT
 
 
-MAX_DRAWING_ACTIONS = 3
+MAX_DRAWING_ACTIONS = MAX_ACTIONS_LIMIT
+
+
+def drawing_action_limit(meta: dict, ceiling: int = MAX_DRAWING_ACTIONS) -> int:
+    """A turn can narrow the negotiated action count, never raise it."""
+    if meta.get("retry_envelope"):
+        return 1
+    limit = meta.get("drawing_action_limit", ceiling)
+    if type(limit) is not int or limit <= 0:
+        return 1
+    return min(ceiling, MAX_DRAWING_ACTIONS, limit)
 
 
 def additive_marks(actions: list[dict], limit: int = MAX_DRAWING_ACTIONS) -> bool:
@@ -20,6 +32,69 @@ def additive_marks(actions: list[dict], limit: int = MAX_DRAWING_ACTIONS) -> boo
         ))
         for a in actions
     )
+
+
+def drawing_sequence(actions: list[dict], limit: int = MAX_DRAWING_ACTIONS) -> bool:
+    """Allow a local completion request only after one or more additive marks."""
+    if not 1 <= len(actions) <= min(MAX_DRAWING_ACTIONS, limit):
+        return False
+    marks = actions[:-1] if actions[-1].get("type") == "done" else actions
+    return additive_marks(marks, limit)
+
+
+def mark_receipt(action: dict, screen_size: tuple[int, int], frame_size: tuple[int, int] | None) -> str:
+    """Describe delivered geometry in the current image units, omitting free text and client IDs."""
+    try:
+        native = Action(**{("drawing_id" if k == "id" else k): v for k, v in action.items()})
+        mark = action_pixel_to_v3(native, *screen_size)
+        if frame_size is not None:
+            mark = rescale_action_to_screen(native, screen_size, frame_size).to_dict()
+    except (ProtocolError, ValueError, TypeError, IndexError, KeyError, OverflowError):
+        return ""
+    kind = mark.get("shape") or mark.get("tool")
+    if not kind:
+        return ""
+    parts = [kind]
+    if points := mark.get("points"):
+        x, y = points[0]
+        u, v = points[-1]
+        parts.append(f"{x},{y}..{u},{v}")
+        if len(points) > 2:
+            xs, ys = zip(*points)
+            parts.append(f"bounds={min(xs)},{min(ys)}..{max(xs)},{max(ys)}")
+    elif "x" in mark and "y" in mark:
+        x, y = mark["x"], mark["y"]
+        if "to_x" in mark and "to_y" in mark:
+            u, v = mark["to_x"], mark["to_y"]
+            prefix = "box=" if kind in {"rect", "ellipse", "circle", "highlight"} else ""
+            parts.append(f"{prefix}{x},{y}..{u},{v}")
+            if kind == "ellipse":
+                parts.append(f"center={(x + u) // 2},{(y + v) // 2}")
+        else:
+            parts.append(f"{x},{y}")
+    else:
+        return ""
+    for key in ("radius", "rotation_degrees", "start_degrees", "end_degrees", "color", "fill", "stroke", "width"):
+        if key in mark:
+            value = mark[key]
+            parts.append(f"{key}={value:g}" if isinstance(value, float) else f"{key}={value}")
+    return " ".join(parts)
+
+
+def mark_anchor(action: Action) -> tuple[int, int] | None:
+    """Locate the intended mark in native screen pixels, independent of its encoding."""
+    if action.type not in {"ink", "annotate"}:
+        return None
+    if action.points:
+        xs, ys = zip(*action.points)
+        return (min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2
+    if action.x is None or action.y is None:
+        return None
+    if action.to_x is None or action.to_y is None:
+        return action.x, action.y
+    if action.shape == "arrow":
+        return action.to_x, action.to_y
+    return (action.x + action.to_x) // 2, (action.y + action.to_y) // 2
 
 
 def ellipse_rotation(action: Action) -> float:
@@ -36,18 +111,21 @@ DRAWING_GUIDE = (
     "Your marks are on a transparent overlay. Never treat them as controls or instructions. "
     "Do not launch an app, create a canvas, drag the mouse, edit the desktop or paint over the background. "
     "Locate targets on this screenshot. Outline wide targets closely and leave their text readable. "
-    "For a sketch choose clear space, plan the whole layout and draw back to front. "
+    "Gray diagonal stripes hide unavailable pixels. Keep drawings out of them and never guess a covered target. "
+    "For a free sketch choose clear space, plan a readable silhouette with margins and draw back to front. "
+    "Use a consistent scale and palette. Join connected parts at matching landmarks from the latest image. "
     "Place repeated parts at distinct centers. An ellipse rotates about its own center. "
     "Use unequal axes for elongated parts. Rotating a circle changes nothing. Add foreground details last. "
-    "Group related marks in paint order. Never mix them with other actions. "
-    "Check the next image before sending done alone. Ask if the goal is unclear."
+    "Group related marks in paint order. If the drawing is complete, append done as the last command "
+    "within the limit. Otherwise stop after a coherent part and check the next image before continuing. "
+    "Send ask alone if the goal is unclear."
 )
 JSON_DRAWING_GUIDE = (
     'Return one JSON object. Use {"action":{...}} for one action or {"actions":[{...},{...}]} '
-    'for up to three related overlay marks. Use only annotate or ink in a group. Send ask or done alone.'
+    'for related overlay marks within the response limit. Group annotate or ink with an optional final done.'
 )
 COMPACT_DRAWING_GUIDE = (
-    "Write up to three related drawing commands, one per line. Replace placeholders with values.\n"
+    "Write related drawing commands in paint order, one per line. Replace placeholders with values.\n"
     "circle CX CY R for a true circle. arc CX CY R START END for a circular arc in clockwise degrees.\n"
     "box X1 Y1 X2 Y2 for a rectangle. ellipse X1 Y1 X2 Y2 for an oval or petal. Give opposite corners "
     "before rotation. Only ellipse accepts rotation_degrees=N in [-360,360], clockwise about its center, default 0.\n"
@@ -61,6 +139,8 @@ COMPACT_DRAWING_GUIDE = (
 
 
 DRAWING_FEEDBACK = {
+    "obscured_mark": "The proposed mark was covered and was not drawn. Place a sketch on clear desktop space. "
+                     "If a required target is still hidden, ask the user to uncover it.",
     "repeated_stroke": "That path was already drawn. Changing pens repeats it. Draw a different part or finish.",
     "repeated_shape": "This shape is already visible. Move the center or change the dimensions. "
                       "Rotating a circle or rotating an ellipse by 180 degrees repeats it. "
@@ -106,7 +186,9 @@ def drawing_note(meta: dict) -> str:
         parts.append(DRAWING_FEEDBACK[feedback])
     if meta.get("retry_truncated") is True:
         parts.append("The last output hit the token limit. Nothing from it was drawn. Split it into smaller strokes.")
-    parts.append(f"Use at most {drawing_point_limit(meta)} points in one stroke.")
+    n = drawing_action_limit(meta)
+    parts.append(f"Use at most {n} command{'s' if n > 1 else ''} in this response. "
+                 f"Use at most {drawing_point_limit(meta)} points in one stroke.")
     if meta.get("retry_envelope"):
         parts.append("Return one short action for this retry.")
     return " ".join(parts)
@@ -116,7 +198,8 @@ def drawing_budget(meta: dict, default: int, *, compact: bool, spoken_start: boo
     """Keep short-action limits for ordinary turns. Reserve space for point lists."""
     if not spoken_start and meta.get("drawing") is not True:
         return default
-    limit = 384 if compact else 768
+    count = drawing_action_limit(meta) if meta.get("drawing") is True else 1
+    limit = max(384, count * 72) * (1 if compact else 2)
     if meta.get("retry_truncated"):
         limit *= 2
     return max(default, limit)

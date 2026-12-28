@@ -1121,6 +1121,66 @@ def test_private_editor_startup_binds_only_its_provider_and_never_reads_text(cau
     asyncio.run(scenario())
 
 
+async def _exercise_private_shell_filter(desktop):
+    """Exercise Win32 ownership and point lookups on a synthetic frame, without sending input."""
+    from benchmarks.windows_apps.win32 import SIZE, _api
+    from benchmarks.windows_private import attach
+    from openskydive.backends.real import RealRuntime, WS_EX_TRANSPARENT, _enable_dpi_awareness
+
+    attach(desktop)
+    _enable_dpi_awareness()
+    ui = _api()
+    windows = []
+
+    def show(title, x, style=0):
+        hwnd = ui.CreateWindowExW(style, "BUTTON", title, 0x80000000, x, 40, 140, 90, None, None, None, None)
+        assert hwnd
+        windows.append(hwnd)
+        ui.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE on the private desktop
+        return hwnd
+
+    rt = RealRuntime.__new__(RealRuntime)
+    rt._detect_size = lambda: SIZE
+    rt.display_layout = lambda: SimpleNamespace(size=SIZE)
+    rt._bind_capture = lambda layout: None
+    rt._capture_windows = lambda: Image.new("RGB", SIZE, "white")
+    try:
+        orb = show("OpenSkydive HUD", 40)
+        settings = show("OpenSkydive 设置", 240)
+        show("OpenSkydive Overlay", 440, WS_EX_TRANSPARENT)
+        with patch.dict(os.environ, OPENSKYDIVE_SHELL_PID=str(os.getpid())):
+            frame = rt._capture_sync()
+            assert rt.hud_bounds() == (40, 40, 180, 130)
+            assert frame.info["_client_overlay_visible"]
+            assert frame.getpixel((80, 80)) == frame.getpixel((280, 80)) == (40, 40, 40)
+            assert frame.getpixel((480, 80)) == (255, 255, 255)
+            assert rt._top_window(80, 80) == orb and rt._top_window(280, 80) == settings
+            # The private desktop may have no compositor. Vary only capture
+            # eligibility, leaving enumeration and pointer hit-testing native.
+            with patch.object(rt, "_capture_visible", return_value=False):
+                private = rt._capture_sync()
+                assert "_client_masks" not in private.info
+                assert rt.hud_bounds() is None and rt.hud_bounds(for_input=True) == (40, 40, 180, 130)
+                for x in (80, 280):
+                    assert rt.input_obscured(Action("click", x=x, y=80), private)
+            ui.ShowWindow(orb, 0)
+            assert rt.hud_bounds() is None
+            assert rt.input_obscured(Action("click", x=80, y=80), frame)
+        with patch.dict(os.environ, OPENSKYDIVE_SHELL_PID=str(os.getpid() + 1)):
+            assert not rt._capture_sync().info
+            assert not rt.input_obscured(Action("click", x=280, y=80))
+    finally:
+        for hwnd in reversed(windows):
+            ui.DestroyWindow(hwnd)
+
+
+@private_win32
+def test_private_shell_filter_checks_native_windows_without_capturing_a_desktop():
+    from benchmarks.windows_private import run_isolated
+
+    assert run_isolated(_exercise_private_shell_filter)
+
+
 @private_win32
 @pytest.mark.parametrize(("case", "actions", "app", "passed"), [
     ("notepad-type-en", [{"type": "type", "text": "Hello world"}, DONE], "private_richedit", True),

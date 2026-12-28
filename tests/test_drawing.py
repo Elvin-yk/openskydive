@@ -130,14 +130,175 @@ class CleanCapture(VirtualRuntime):
         return Image.new("RGB", self.size, "#10d755")
 
 
-def test_shared_overlay_is_not_drawn_twice_after_a_tray_switch():
+def test_unavailable_space_is_marked_before_the_first_stroke_and_only_inside_masks():
+    engine = OverlayEngine((320, 200))
+    engine.begin_drawing()
+    frame = Image.new("RGB", (320, 200), "white")
+    box = (217, 99, 319, 200)
+    frame.info["_client_masks"] = (box,)
+    frame.paste((40, 40, 40), box)
+    view = engine.drawing_frame(frame)
+    assert len(view.crop(box).getcolors()) == 2
+    assert view.getpixel((216, 190)) == view.getpixel((319, 190)) == (255, 255, 255)
+    assert frame.crop(box).getcolors() == [(102 * 101, (40, 40, 40))]
+    assert view.info["_client_masks"] == (box,)
+    assert "diagonal" in DRAWING_GUIDE
+
+
+@pytest.mark.parametrize("case", ["sketch", "icons", "edge", "settings", "unresponsive", "cancel"])
+def test_first_sketch_frame_clears_a_centered_orb_without_moving_other_windows(case):
+    from openskydive.backends.real import RealRuntime, _ShellWindows
+
+    center = (550, 310, 730, 490)
+    edge = (12, 310, 192, 490)
+    moved = []
+
+    class Desktop(CleanCapture):
+        orb = edge if case == "edge" else center
+        input_obscured = RealRuntime.input_obscured
+
+        def _shell_windows(self):
+            if case == "settings":
+                return _ShellWindows(controls=(center,))
+            return _ShellWindows(hud=self.orb)
+
+        def hud_bounds(self, *, for_input=False):
+            assert not for_input
+            return self._shell_windows().hud
+
+        async def capture(self):
+            frame = await super().capture()
+            frame.info["_client_masks"] = self._shell_windows().masks
+            for box in frame.info["_client_masks"]:
+                frame.paste((40, 40, 40), box)
+            return frame
+
+    async def run():
+        model = DrawingScript([
+            dict(type="annotate", shape="circle", x=640 if case == "sketch" else 350, y=400, radius=45),
+            dict(type="done", text="Marked"),
+        ])
+        runtime, store = Desktop(), Store(":memory:")
+        runtime.capture = AsyncMock(wraps=runtime.capture)
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+
+        async def receive(event):
+            if event["type"] == "hud_dodge":
+                assert not model.frames
+                moved.append(event["data"])
+                if case == "cancel":
+                    engine._cancel.set()
+                elif case == "sketch":
+                    runtime.orb = edge
+
+        settings = Settings(monitor="off", takeover_guard=False, local_fast_commands=False,
+                            step_delay_ms=0, ui_settle=False, vision_only=True)
+        engine = AgentEngine(settings, runtime, store, provider=model, broadcaster=receive)
+        try:
+            task = "Highlight both icons" if case == "icons" else "Draw a circle"
+            result = await asyncio.wait_for(engine.run_task(task), 5)
+            assert moved == ([{"x": 640, "y": 400}] if case in {"sketch", "cancel", "unresponsive"} else [])
+            if case == "cancel":
+                assert not model.frames and result["status"] != "done"
+                runtime.capture.assert_not_awaited()
+                runtime.execute.assert_not_awaited()
+                return
+            assert result["status"] == "done" and len(model.frames) == 1
+            assert len(runtime.execute.await_args_list) == 1
+            visible = model.frames[0].screen.getpixel((640, 400)) == (16, 215, 85)
+            assert visible == (case in {"sketch", "edge"})
+            events = result["events"]
+            obs, = [e["data"] for e in events if e["type"] == "observation"]
+            check, = [e["data"] for e in events if e["type"] == "drawing_checked"]
+            assert obs["obs_seq"] == check["obs_seq"] and obs["revision"] == check["revision"]
+            for data, count in [(obs, 0), (check, 1)]:
+                stats = data["drawing_stats"]
+                assert stats["capture_ms"] >= stats["projection_ms"] >= 0
+                assert stats == {
+                    "capture_ms": stats["capture_ms"], "projection_ms": stats["projection_ms"],
+                    "held_marks": count, "mask_count": 1, "center_masked": not visible,
+                    "shared_overlay": False,
+                }
+            assert "drawing_stats" not in model.frames[0].metadata
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("movable", [True, False])
+def test_covered_marks_reobserve_without_drawing_over_a_client_control(movable):
+    from openskydive.backends.real import RealRuntime, _ShellWindows
+
+    class Covered(CleanCapture):
+        blocked = (350, 250, 450, 350)
+        input_obscured = RealRuntime.input_obscured
+
+        def _shell_windows(self):
+            return _ShellWindows(hud=self.blocked if movable else None,
+                                 controls=() if movable else (self.blocked,))
+
+        def hud_bounds(self, *, for_input=False):
+            assert not for_input
+            return self._shell_windows().hud
+
+        async def capture(self):
+            img = await super().capture()
+            img.info["_client_masks"] = self._shell_windows().masks
+            img.paste((40, 40, 40), self.blocked)
+            return img
+
+    async def run():
+        first = dict(type="annotate", shape="ellipse", x=320, y=255, to_x=480, to_y=345, rotation_degrees=33)
+        retry = first if movable else dict(first, x=520, to_x=680)
+        model = DrawingScript(first, retry, dict(type="done", text="Finished"))
+        runtime, store = Covered(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        dodges = []
+
+        async def on_event(event):
+            if event["type"] == "hud_dodge":
+                assert movable
+                dodges.append(event["data"])
+                runtime.blocked = (0, 0, 100, 100)
+
+        settings = Settings(monitor="off", takeover_guard=False, local_fast_commands=False,
+                            step_delay_ms=0, ui_settle=False, vision_only=True)
+        engine = AgentEngine(settings, runtime, store, provider=model, broadcaster=on_event)
+        try:
+            result = await engine.run_task("Draw an ellipse")
+            assert result["status"] == "done", [e for e in result["events"] if e["type"] == "error"]
+            assert runtime.execute.await_count == 1
+            assert runtime.execute.await_args.args[0].x == retry["x"]
+            assert len(model.frames) == 3
+            assert model.frames[1].metadata["drawing_marks"] == 0
+            if movable:
+                assert dodges == [{"x": 400, "y": 300}]
+                assert model.frames[1].screen.getpixel((400, 300)) == (16, 215, 85)
+            else:
+                assert not dodges
+                assert model.frames[1].metadata["drawing_feedback"] == "obscured_mark"
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
+def test_shared_overlay_reconstructs_missing_and_partly_present_marks_after_a_tray_switch():
     class RemoteCapture(CleanCapture):
         async def capture(self):
             frame = await super().capture()
-            if len(model.frames) == 1:
+            if len(model.frames) in {1, 2}:
                 frame.info["_client_overlay_visible"] = True
-                # Distinguish pixels already painted by the shell from a local redraw.
-                frame.putpixel((400, 300), (99, 0, 0))
+                # The first scanout still shows neither wheel. On the second
+                # scanout the first wheel is present and the next one is late.
+                if len(model.frames) == 2:
+                    frame.putpixel((400, 300), model.frames[1].screen.getpixel((400, 300)))
+                frame.putpixel((40, 20), (0, len(model.frames), 0))
             return frame
 
     async def run():
@@ -145,17 +306,50 @@ def test_shared_overlay_is_not_drawn_twice_after_a_tray_switch():
         engine = AgentEngine(Settings(monitor="off", takeover_guard=False, step_delay_ms=0),
                              runtime, store, provider=model)
         try:
-            assert (await engine.run_task("Draw two circles"))["status"] == "done"
-            assert model.frames[1].screen.getpixel((400, 300)) == (99, 0, 0)
-            assert model.frames[2].screen.getpixel((400, 300)) == (255, 0, 0)
+            result = await engine.run_task("Draw three circles")
+            assert result["status"] == "done"
+            stats = [e["data"]["drawing_stats"] for e in result["events"] if e["type"] == "observation"]
+            assert [s["shared_overlay"] for s in stats] == [False, True, True, False]
+            assert [s["held_marks"] for s in stats] == [0, 1, 2, 3]
+            for i, turn in enumerate(model.frames[1:], 1):
+                assert turn.screen.getpixel((400, 300)) == (255, 0, 0)
+                if i < 3:
+                    assert turn.screen.getpixel((40, 20)) == (0, i, 0)
+                if i >= 2:
+                    assert turn.screen.getpixel((500, 300)) == (255, 0, 0)
+            assert engine.session.drawing_background is None
         finally:
             await engine.close()
             runtime.close()
             store.close()
 
     mark = dict(type="annotate", shape="circle", x=400, y=300, radius=30, fill="#ff0000")
-    model = DrawingScript(mark, dict(mark, x=500), dict(type="done", text="Complete"))
+    model = DrawingScript(mark, dict(mark, x=500), dict(mark, x=600), dict(type="done", text="Complete"))
     asyncio.run(run())
+
+
+def test_shared_feedback_blends_once_preserves_masks_and_uses_fresh_unpainted_pixels():
+    engine = OverlayEngine((320, 200), render_style="classic")
+    engine.begin_drawing()
+    assert engine.apply(Action(type="annotate", shape="circle", x=120, y=90, radius=50,
+                               fill="#ff000080"), ttl_ms=4000).ok
+    before = Image.new("RGB", (320, 200), "white")
+    captured = engine.drawing_frame(before)
+    once = captured.getpixel((120, 90))
+    assert once == (255, 127, 127)
+    captured.info["_client_overlay_visible"] = True
+    captured.info["_client_masks"] = ((130, 70, 165, 100),)
+    captured.paste((40, 40, 40), (130, 70, 165, 100))
+    captured.putpixel((74, 44), (11, 22, 33))  # inside the bounding box, outside the ink
+    captured.putpixel((118, 90), (255, 255, 255))  # a missing pixel
+    view = engine.drawing_frame(captured, reference=before)
+    assert view.getpixel((120, 90)) == view.getpixel((118, 90)) == once
+    # Only the two gray hatch shades may be visible underneath the translucent red.
+    shades = view.crop((131, 73, 150, 96)).getcolors()
+    assert {rgb for _, rgb in shades} == {(148, 20, 20), (167, 39, 39)}
+    assert view.getpixel((74, 44)) == (11, 22, 33)
+    assert view.info["_client_masks"] == captured.info["_client_masks"]
+    assert captured.getpixel((118, 90)) == before.getpixel((118, 90)) == (255, 255, 255)
 
 
 def test_drawing_equivalent_ellipse_retry_restores_an_obscured_center_and_resumes():
@@ -190,7 +384,8 @@ def test_drawing_equivalent_ellipse_retry_restores_an_obscured_center_and_resume
 
 
 @pytest.mark.parametrize("tail", [
-    {"type": "done", "text": "too early"}, {"type": "click", "x": 10, "y": 10},
+    {"type": "done", "text": "too early"}, {"type": "ask", "text": "Which one?"},
+    {"type": "click", "x": 10, "y": 10},
     {"type": "ink", "tool": "eraser", "points": [[100, 100], [200, 200]]},
     {"type": "clear"}, {"type": "canvas", "op": "clear"},
 ])
@@ -199,7 +394,8 @@ def test_mixed_group_never_displays_a_prefix(tail):
         mark = dict(type="annotate", shape="circle", x=400, y=300, radius=30)
         runtime, store = CleanCapture(), Store(":memory:")
         runtime.execute = AsyncMock(wraps=runtime.execute)
-        model = DrawingScript([mark, tail], [mark, tail])
+        group = [mark, tail, mark] if tail["type"] == "done" else [mark, tail]
+        model = DrawingScript(group, group)
         engine = AgentEngine(Settings(monitor="off", takeover_guard=False), runtime, store, provider=model)
         try:
             result = await engine.run_task("Draw two shapes")
@@ -213,10 +409,33 @@ def test_mixed_group_never_displays_a_prefix(tail):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("count,budget", [(9, 30), (4, 3)])
+def test_over_limit_group_does_not_draw_a_partial_prefix(count, budget):
+    async def run():
+        marks = [dict(type="annotate", shape="circle", x=80 + i * 80, y=300, radius=25) for i in range(count)]
+        runtime, store = CleanCapture(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        model = DrawingScript(marks, marks)
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False, max_steps=budget),
+                             runtime, store, provider=model)
+        try:
+            result = await engine.run_task("Draw several circles")
+            assert result["status"] == "error"
+            assert model.frames[0].metadata["drawing_action_limit"] == min(8, budget)
+            runtime.execute.assert_not_awaited()
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
 def test_correction_during_drawing_group_discards_remaining_marks():
     async def run():
         first = dict(type="annotate", shape="circle", x=400, y=300, radius=30, fill="#0000ff")
-        model = DrawingScript([first, dict(first, x=600)], dict(type="done", text="Finished"))
+        model = DrawingScript([first, dict(first, x=600), dict(type="done", text="Stale")],
+                              dict(type="done", text="Finished"))
         runtime, store = CleanCapture(), Store(":memory:")
         runtime.execute = AsyncMock(wraps=runtime.execute)
         engine = AgentEngine(Settings(monitor="off", takeover_guard=False), runtime, store, provider=model)
@@ -231,6 +450,7 @@ def test_correction_during_drawing_group_discards_remaining_marks():
             assert result["status"] == "done"
             runtime.execute.assert_awaited_once()
             assert model.frames[1].corrections
+            assert not any(event["type"] == "drawing_checked" for event in result["events"])
             assert model.frames[1].screen.getpixel((600, 300)) == (16, 215, 85)
         finally:
             await engine.close()
@@ -293,7 +513,7 @@ def test_drawing_rejects_an_inconsistent_overlay_without_desktop_fallback():
     asyncio.run(run())
 
 
-def test_flash_drawing_plans_once_and_increases_the_retry_budget_offline():
+def test_flash_drawing_uses_fast_first_turn_and_increases_the_retry_budget_offline():
     from openskydive.providers.openai_compat import OpenAICompatProvider
 
     config = dict(model="deepseek-flash", base_url="https://api.deepseek.com/v1", json_format="compact")
@@ -304,7 +524,7 @@ def test_flash_drawing_plans_once_and_increases_the_retry_budget_offline():
     tool_messages = OpenAICompatProvider(**config, tool_calling=True)._build_tool_messages(ctx)
     assert "only plain text" not in str(tool_messages[-1]["content"][0])
     first = model._direct_compact_payload(ctx)[0]
-    assert first["max_tokens"] == 2048 and first["thinking"]["type"] == "enabled"
+    assert first["max_tokens"] == 2048 and first["thinking"]["type"] == "disabled"
     assert "1920x1080" in str(first["messages"][-1]["content"][0])
     ctx.step += 1
     assert model._direct_compact_payload(ctx)[0]["max_tokens"] == 2048
@@ -316,6 +536,65 @@ def test_flash_drawing_plans_once_and_increases_the_retry_budget_offline():
     ctx.metadata.clear()
     ctx.task = "Show the current time"
     assert model._direct_compact_payload(ctx)[0]["max_tokens"] == 512
+
+
+@pytest.mark.parametrize("format", ["compact", "json_object", "json_schema", "pixel", "tools"])
+def test_flash_sketches_keep_only_current_image_without_thinking_even_after_corrections(format):
+    from openskydive.providers.openai_compat import OpenAICompatProvider
+
+    task = "Draw a small diagram"
+    ctx = PlanContext(task, 2, Image.new("RGB", (1600, 900), "white"), (1600, 900),
+                      metadata=TaskScope().restrict(task).metadata(), corrections=["Change to blue"],
+                      prev_screen=Image.new("RGB", (1600, 900), "black"))
+
+    def payload(base):
+        provider = OpenAICompatProvider(base_url=base, model="deepseek-flash",
+                                         json_format="pixel" if format == "tools" else format,
+                                         tool_calling=format == "tools")
+        if format == "tools":
+            return provider._tool_payload(provider._build_tool_messages(ctx),
+                                          thinking_enabled=provider._should_escalate_thinking(ctx))
+        return provider._payload(ctx)
+
+    fast = payload("https://api.deepseek.com/v1")
+    assert fast["thinking"] == {"type": "disabled"} and "reasoning_effort" not in fast
+    assert "Change to blue" in str(fast["messages"])
+    assert str(fast["messages"]).count("data:image/jpeg") == 1
+    assert "PREVIOUS observation" not in str(fast["messages"])
+    assert "thinking" not in payload("https://api.deepseek.com.invalid/v1")
+
+
+def test_flash_gateway_uses_fast_drawing_only_on_the_selected_official_endpoint():
+    from types import SimpleNamespace
+    from openskydive.gateway import DeepSeekRealtimeSimAdapter, SessionConfig, TurnRequest
+    from openskydive.protocol import encode_frame_message, validate_frame_message
+
+    async def check(base, drawing):
+        adapter = DeepSeekRealtimeSimAdapter(base_url=base, model="deepseek-flash", api_key="test")
+        session = await adapter.open(SessionConfig(session_id="s", task="Draw a diagram"))
+        msg, _ = encode_frame_message(Image.new("RGB", (800, 600)), session_id="s", frame_seq=1,
+                                      screen_size=(800, 600))
+        frame = validate_frame_message(msg, expected_session_id="s")
+        request = TurnRequest("s", "t", 1, 1, frame, metadata={"drawing": drawing})
+        calls = []
+
+        def post(url, **kwargs):
+            calls.append(kwargs["json"])
+            response = AsyncMock()
+            response.__aenter__.return_value = SimpleNamespace(status=403)
+            return response
+
+        session._ensure_http = AsyncMock(return_value=SimpleNamespace(post=post))
+        try:
+            assert [e.kind async for e in session.infer(request)] == ["error"]
+        finally:
+            await session.close()
+        return calls[0]
+
+    official = "https://api.deepseek.com/v1"
+    assert asyncio.run(check(official, True))["thinking"] == {"type": "disabled"}
+    assert "thinking" not in asyncio.run(check(official, False))
+    assert "thinking" not in asyncio.run(check("https://example.invalid/v1", True))
 
 
 def test_tool_conversation_drops_images_across_view_changes():
@@ -346,7 +625,8 @@ def test_direct_drawing_retries_and_checks_the_latest_image(format):
                 part["image_url"]["url"] for msg in payload["messages"] if isinstance(msg["content"], list)
                 for part in msg["content"] if part["type"] == "image_url"
             ]
-            with Image.open(BytesIO(base64.b64decode(images[-1].split(",", 1)[1]))) as shot:
+            assert len(images) == 1
+            with Image.open(BytesIO(base64.b64decode(images[0].split(",", 1)[1]))) as shot:
                 assert shot.size == (1280, 800)
                 pixels.append([shot.getpixel((300, y))[1] for y in (100, 200)])
             y = 200 if step == 4 else 100
@@ -440,7 +720,8 @@ def test_ellipse_reaches_the_next_screenshot_as_one_native_mark(format):
             images = [part["image_url"]["url"] for message in payload["messages"]
                       if isinstance(message["content"], list) for part in message["content"]
                       if part["type"] == "image_url"]
-            with Image.open(BytesIO(base64.b64decode(images[-1].split(",", 1)[1]))) as shot:
+            assert len(images) == 1
+            with Image.open(BytesIO(base64.b64decode(images[0].split(",", 1)[1]))) as shot:
                 captures.append((shot.getpixel((300, 100))[1], shot.getpixel((400, 200))[1]))
             first = len(captures) == 1
             action = ({"type": "annotate", "shape": "ellipse", "x": 200, "y": 160, "to_x": 400,
@@ -621,7 +902,9 @@ def test_gateway_drawing_waits_for_final_length_event(backend):
                                                   screen_size=(800, 600))
                     frame = validate_frame_message(msg, expected_session_id="s")
                     turn = TurnRequest(session_id="s", turn_id=f"t{step}", obs_seq=step, step=step, frame=frame,
+                                       prev_frame=frame, include_prev=True,
                                        metadata={**scope.metadata(), "retry_truncated": step == 2, "retry_envelope": step == 2})
+                    assert turn.prev_frame is None and not turn.include_prev
                     events = [event async for event in session.infer(turn)]
                     actions = [event.data["action"] for event in events if event.kind == "action"]
                     if step == 1:

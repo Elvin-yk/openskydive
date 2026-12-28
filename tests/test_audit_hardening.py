@@ -308,8 +308,10 @@ def test_open_app_safety_rules_and_guide_summary():
 def test_real_runtime_input_obscured_and_unc_block():
     rt = RealRuntime()
     try:
+        from openskydive.backends.real import _ShellWindows
+
         hud = (100, 100, 200, 200)
-        with patch.object(rt, "_shared_hud_bounds", return_value=hud):
+        with patch.object(rt, "_shell_windows", return_value=_ShellWindows(hud=hud)):
             assert rt.input_obscured(Action(type="middle_click", x=150, y=150)) is True
             assert rt.input_obscured(Action(type="mouse_down", x=150, y=150)) is True
             assert rt.input_obscured(Action(type="mouse_up", x=150, y=150)) is True
