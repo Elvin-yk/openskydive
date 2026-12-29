@@ -1,7 +1,7 @@
 # Install Windows with a per-user MSI
 
 - **Date:** 2026-12-28
-- **Status:** Accepted. Tests cover the installer definition and the check's logic. Building, installing and removing a real MSI still needs a release rehearsal on Windows.
+- **Status:** Accepted. The [0.1.4 release run](https://github.com/wr-web/openskydive/actions/runs/52427101462) built the MSI, installed it on a hosted Windows runner, ran its CLI and daemon, and removed it. The 0.1.0 ZIP then opened with the same profile. Opening the installed client on a personal PC and replacing one MSI with another still need a check.
 - **Supersedes:** The Windows ZIP download in [D083](../DECISIONS.md#d083--2026-12-22--gate-github-releases-on-tested-python-and-windows-packages) and the ZIP candidate in [D124](../DECISIONS.md#d124--2026-12-23--check-windows-portable-rollback-with-the-shipped-baseline)
 
 ## Context and evidence
