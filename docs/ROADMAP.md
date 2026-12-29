@@ -158,8 +158,8 @@ Measure deployment-specific concurrency before enabling server limits.
 M8 includes a [wheel lifecycle check](RELEASE.md#test-installation-without-publishing)
 on all three CI platforms. It uses commits at the same version, an
 isolated environment and a saved read-only fixture. The separate
-[Windows portable check](RELEASE.md#windows-portable-rollback) starts the
-original client runtime again after removing a replacement.
+[Windows installer check](RELEASE.md#windows-installation-and-rollback) starts
+the original client runtime again after uninstalling its replacement.
 No release is needed for either check.
 
 The [private Win32 desktop test](EVALUATION.md#windows-control-check) runs
@@ -179,7 +179,7 @@ Wayland compositor checks changing frames, input refusal and invalidation
 of a relative display name. Passive permission checks and simulated
 revocation do not establish global input privileges.
 
-Legacy connection import is retired (see [the retirement ADR](decisions/2026-12-26-retire-legacy-routes-and-modules.md)). Current [built settings tests](../tests/test_settings_integration.py) verify draft isolation, route switching, credential isolation, the Direct save picture check on changed checkable Direct connections and its explicit skip option, offline voice model download on save, and recovery from invalid or stale saves. The packaged Electron check ([portable-smoke.cjs](../desktop/tests/portable-smoke.cjs)) exercises the extracted Windows UI pages and virtual Notes pixels separately as E0. Keep external provider checks separate from the loopback protocol tests.
+Legacy connection import is retired (see [the retirement ADR](decisions/2026-12-26-retire-legacy-routes-and-modules.md)). Current [built settings tests](../tests/test_settings_integration.py) verify draft isolation, route switching, credential isolation, the Direct save picture check on changed checkable Direct connections and its explicit skip option, offline voice model download on save, and recovery from invalid or stale saves. The packaged Electron check ([portable-smoke.cjs](../desktop/tests/portable-smoke.cjs)) exercises the packaged Windows UI pages and virtual Notes pixels separately as E0. Keep external provider checks separate from the loopback protocol tests.
 
 | Stage | Work and acceptance | Rollback |
 | --- | --- | --- |

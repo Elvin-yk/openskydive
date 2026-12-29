@@ -51,7 +51,7 @@ jobs:
           [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ && "$EXPECTED_MACOS_SHA256" =~ ^[0-9a-f]{64}$ ]]
           echo "$EXPECTED_SHA256  SHA256SUMS" | sha256sum --strict --check -
           echo "$EXPECTED_MACOS_SHA256  SHA256SUMS-macos" | sha256sum --strict --check -
-          files=(openskydive-*-py3-none-any.whl openskydive-*.tar.gz OpenSkydive-*-windows-x64.zip)
+          files=(openskydive-*-py3-none-any.whl openskydive-*.tar.gz OpenSkydive-*-windows-x64.msi)
           [[ "${#files[@]}" == 3 ]]
           images=(OpenSkydive-*-macos-arm64.dmg)
           [[ "${#images[@]}" == 1 ]]
@@ -91,4 +91,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --generate-notes --title "OpenSkydive $GITHUB_REF_NAME" \
             "${flags[@]}" SHA256SUMS openskydive-*-py3-none-any.whl openskydive-*.tar.gz \
-            OpenSkydive-*-windows-x64.zip OpenSkydive-*-macos-arm64.dmg
+            OpenSkydive-*-windows-x64.msi OpenSkydive-*-macos-arm64.dmg

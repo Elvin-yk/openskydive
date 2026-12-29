@@ -265,7 +265,7 @@ function resolvePythonExecutable() {
       : path.join(process.resourcesPath, "python", "bin", "python3");
     if (!fs.existsSync(bundled)) {
       throw new Error(process.platform === "win32"
-        ? "Bundled Python is missing. Extract the complete OpenSkydive archive again."
+        ? "Bundled Python is missing. Install OpenSkydive again."
         : "Bundled Python is missing. Install OpenSkydive again from the disk image.");
     }
     return bundled;

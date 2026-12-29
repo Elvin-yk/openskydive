@@ -8,7 +8,7 @@
 
 | System | Get it | First launch |
 | --- | --- | --- |
-| Windows x64 | `OpenSkydive-<version>-windows-x64.zip` from [Releases](https://github.com/wr-web/openskydive/releases/latest) | Extract the whole archive and open `OpenSkydive.exe`. `Start Demo.cmd` opens the scripted demo. |
+| Windows x64 | `OpenSkydive-<version>-windows-x64.msi` from [Releases](https://github.com/wr-web/openskydive/releases/latest) | Open the MSI, then start OpenSkydive from the Start menu. It needs no administrator rights. The package is unsigned, so Windows may ask you to confirm it under **More info → Run anyway**. |
 | macOS 13+, Apple silicon | `OpenSkydive-<version>-macos-arm64.dmg` from [Releases](https://github.com/wr-web/openskydive/releases/latest) | Drag the app to Applications and open it. It is signed without a paid Apple account, so approve it once under **System Settings → Privacy & Security → Open Anyway**. |
 | Linux, Intel Mac | [Run from source](QUICKSTART.md) | Requires Python 3.10+ and Node.js 22.12+. |
 

@@ -2,7 +2,7 @@
 
 **A. Turn-based inference** is the default. The direct API and step gateway share a task loop with **B. Continuous sessions**, an opt-in local streaming experiment. The desktop resolves the preset and audio destination before connecting. Legacy remote Realtime compatibility stays separate from B. See the [capability matrix](ROUTES.md) and [decisions D032–D034](DECISIONS.md).
 
-The [Windows portable build and the macOS app](RELEASE.md) run the same desktop shell and controller from a verified bundle. Unless the user explicitly selects a Python executable, the packaged shell starts its bundled interpreter and stops if that file is missing. Source launches retain their existing environment lookup. The shell resolves the [interface language](../desktop/README.md#interface-language) before it opens a window. Translation happens only in the client. The daemon and gateway send codes and English text.
+The [Windows installer and the macOS app](RELEASE.md) run the same desktop shell and controller from a verified bundle. Unless the user explicitly selects a Python executable, the packaged shell starts its bundled interpreter and stops if that file is missing. Source launches retain their existing environment lookup. The shell resolves the [interface language](../desktop/README.md#interface-language) before it opens a window. Translation happens only in the client. The daemon and gateway send codes and English text.
 
 ## 1. How the model consumes input
 
@@ -694,7 +694,7 @@ Stop or takeover in any nonterminal state → Invalidate unsent actions and canc
 
 The [installation checks](RELEASE.md#test-installation-without-publishing)
 use a synthetic profile outside the package folders. The Windows
-[portable rollback](DECISIONS.md#d124--2026-12-23--check-windows-portable-rollback-with-the-shipped-baseline)
+[installer check](RELEASE.md#windows-installation-and-rollback)
 compares the active interpreter, modules and permissions on each switch.
 Installing or removing the client must leave saved permissions unchanged.
 The three opt-in Windows integration modules must match a fresh unfiltered
@@ -703,7 +703,7 @@ cases before the Windows package job runs. Only the package job can stage
 the verified build for a release workflow.
 
 The [packaged Windows renderer check](RELEASE.md#packaged-windows-renderer)
-also runs on the extracted Windows ZIP before staging. Both the
+also runs on the unpacked Windows installer before staging. Both the
 production shell and the [hidden Electron test](../desktop/tests/portable-smoke.cjs)
 use the [same loopback HTTP server](../desktop/electron/ui-server.cjs)
 with its Host, origin, realpath, and CSP checks intact. A fresh profile,

@@ -1,6 +1,6 @@
 # Quickstart for turn-based inference
 
-Run these commands from the repository root in an activated Python 3.10+ virtual environment. The desktop HUD built from source requires Node.js 22.12+ and npm. The [Windows portable client](docs/RELEASE.md) includes its runtimes. Saved settings can affect model connections, memory, and recording. For an isolated trial, use a fresh terminal with a separate `OPENSKYDIVE_HOME`.
+Run these commands from the repository root in an activated Python 3.10+ virtual environment. The desktop HUD built from source requires Node.js 22.12+ and npm. The [Windows installer](docs/RELEASE.md) includes its runtimes. Saved settings can affect model connections, memory, and recording. For an isolated trial, use a fresh terminal with a separate `OPENSKYDIVE_HOME`.
 
 ```bash
 python -m pip install -e ".[dev]"

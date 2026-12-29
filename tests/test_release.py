@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from xml.etree import ElementTree
 import zipfile
 
 import pytest
@@ -519,14 +520,15 @@ def test_windows_electron_probe_uses_a_disposable_entry_and_checks_exit_and_stat
 
 @pytest.mark.parametrize("entry", ["electron/main.cjs", "index.cjs"])
 def test_package_builder_propagates_an_incomplete_renderer_check(tmp_path, monkeypatch, entry):
-    candidate = tmp_path / "portable.zip"
-    with zipfile.ZipFile(candidate, "w") as archive:
-        archive.writestr("resources/app/package.json", json.dumps({"main": entry}))
-        archive.writestr("resources/app/locales/en.json", "{}")
-        for name in release.PAGES:
-            archive.writestr(f"resources/app/dist/{name}", '<script src="./assets/ui.js"></script>')
-        archive.writestr("resources/app/dist/assets/ui.js", "/* fixture */")
     extracted = tmp_path / "unpacked"
+    app = extracted / "resources/app"
+    (app / "dist/assets").mkdir(parents=True)
+    (app / "locales").mkdir()
+    (app / "package.json").write_text(json.dumps({"main": entry}))
+    (app / "locales/en.json").write_text("{}")
+    for name in release.PAGES:
+        (app / "dist" / name).write_text('<script src="./assets/ui.js"></script>')
+    (app / "dist/assets/ui.js").write_text("/* fixture */")
     profiles = []
 
     def fail_ui(work, python, version, *, renderer):
@@ -541,11 +543,11 @@ def test_package_builder_propagates_an_incomplete_renderer_check(tmp_path, monke
     monkeypatch.setattr(release, "smoke_daemon", fail_ui)
     if entry != "electron/main.cjs":
         with pytest.raises(ValueError, match="entry point"):
-            release.smoke_desktop(extracted, candidate, "0.1.0")
+            release.smoke_desktop(extracted, "0.1.0")
         assert not profiles
         return
     with pytest.raises(RuntimeError, match="renderer failed"):
-        release.smoke_desktop(extracted, candidate, "0.1.0")
+        release.smoke_desktop(extracted, "0.1.0")
     assert len(profiles) == 1 and not profiles[0].exists()
 
 
@@ -767,10 +769,10 @@ def test_portable_smoke_script_stays_isolated_and_uses_current_selectors():
     assert 'require("./ui-server.cjs")' in main_source
 
 
-def test_portable_check_uses_the_tested_zip_before_staging():
+def test_install_check_uses_the_tested_msi_before_staging():
     steps = workflow("ci")["jobs"]["desktop"]["steps"]
-    [check] = [s for s in steps if "--portable" in s.get("run", "")]
-    assert "scripts/check_install.py --portable dist/release/OpenSkydive-*-windows-x64.zip" in check["run"]
+    [check] = [s for s in steps if "--installer" in s.get("run", "")]
+    assert "scripts/check_install.py --installer dist/release/OpenSkydive-*-windows-x64.msi" in check["run"]
     ids = [s.get("id") for s in steps]
     assert ids.index("build") < steps.index(check) < ids.index("upload")
     assert "if" not in check and not check.get("continue-on-error")
@@ -826,59 +828,176 @@ def test_both_desktop_bundles_ship_every_interface_language(tmp_path, monkeypatc
 
 def test_a_corrupt_portable_reference_is_never_extracted_or_replaced(tmp_path, monkeypatch):
     monkeypatch.setattr(release, "ROOT", tmp_path)
+    monkeypatch.setattr(check_install, "installed_folder", lambda: None)
     monkeypatch.setattr(release, "download", lambda *_: pytest.fail("unexpected reference download"))
     local = tmp_path / "dist/v0.1.0" / check_install.REFERENCE
     local.parent.mkdir(parents=True)
     local.write_bytes(b"unexpected")
     with pytest.raises(ValueError, match="digest"):
-        check_install.portable(tmp_path, tmp_path / "candidate.zip")
+        check_install.installer(tmp_path, tmp_path / "candidate.msi")
     assert local.read_bytes() == b"unexpected"
     assert not (tmp_path / "profile").exists()
 
 
-@pytest.mark.parametrize("defect", ["none", "profile", "recording", "old_files", "wrong_runtime"])
-def test_portable_rollback_checks_isolation_and_detects_changes(tmp_path, monkeypatch, defect):
-    old, new = tmp_path / "original.zip", tmp_path / "replacement.zip"
-    monkeypatch.setattr(check_install, "portable_baseline", lambda _: old)
-    monkeypatch.setattr(release, "versions", lambda *_: ("0.1.0", "0.1.0"))
+WIX = "{http://wixtoolset.org/schemas/v4/wxs}"
+
+
+def test_installer_needs_no_administrator_and_replaces_any_other_version():
+    package = ElementTree.parse(release.ROOT / "scripts/windows-installer.wxs").getroot().find(f"{WIX}Package")
+    # Windows finds earlier installations by this code. A new one would install a second copy.
+    assert package.get("UpgradeCode") == "E84FB8A5-CE3E-4E02-9706-BAB9E129EA72"
+    assert package.get("Scope") == "perUser" and package.get("Version") == "$(var.Version)"
+    assert package.find(f"{WIX}MajorUpgrade").attrib == {"AllowDowngrades": "yes"}
+    properties = {item.get("Id"): item.get("Value") for item in package.iter(f"{WIX}Property")}
+    assert properties["REINSTALLMODE"] == "amus"
+    assert package.find(f"{WIX}MediaTemplate").get("EmbedCab") == "yes"
+    [files] = package.iter(f"{WIX}Files")
+    assert files.get("Include") == "$(var.Bundle)\\**"
+    shortcuts = {item.get("Name"): (item.get("Target"), item.get("Arguments"))
+                 for item in package.iter(f"{WIX}Shortcut")}
+    client = "[INSTALLFOLDER]OpenSkydive.exe"
+    assert shortcuts == {"OpenSkydive": (client, None), "OpenSkydive Demo": (client, "--demo")}
+
+
+def test_installer_removes_the_interface_modules_that_comtypes_writes():
+    package = ElementTree.parse(release.ROOT / "scripts/windows-installer.wxs").getroot().find(f"{WIX}Package")
+    parents = {child: parent for parent in package.iter() for child in parent}
+    folders = {}
+    for item in package.iter(f"{WIX}Directory"):
+        names, node = [], item
+        while node.tag == f"{WIX}Directory":
+            names.append(node.get("Name"))
+            node = parents[node]
+        folders[item.get("Id")] = "/".join(reversed(names))
+    modules = "Programs/OpenSkydive/resources/python/Lib/site-packages/comtypes/gen"
+    for kind in ("RemoveFile", "RemoveFolder"):
+        items = list(package.iter(f"{WIX}{kind}"))
+        assert {folders[item.get("Directory")] for item in items} == {modules, modules + "/__pycache__"}
+        assert all(item.get("On") == "uninstall" for item in items)
+
+
+@pytest.mark.parametrize(("desktop", "number"), [("1.2.3", "1.2.3"), ("1.2.3-rc.1", "1.2.3")])
+def test_installer_is_built_from_the_bundle_with_a_numeric_version(tmp_path, monkeypatch, desktop, number):
+    commands = []
+    monkeypatch.setattr(release, "run", lambda *args, **kwargs: commands.append((args, kwargs)))
+    package = release.build_installer(tmp_path, tmp_path / "bundle", desktop)
+    assert package.name == f"OpenSkydive-{desktop}-windows-x64.msi"
+    tool, _icon, (build, options) = commands
+    assert tool[0][:6] == ("dotnet", "tool", "install", "wix", "--version", release.WIX)
+    assert f"Version={number}" in build and f"Bundle={tmp_path / 'bundle'}" in build and build[-1] == package
+    assert options["env"]["DOTNET_ROLL_FORWARD"] == "Major"
+
+
+@pytest.mark.parametrize("code", [0, 1603])
+def test_msiexec_quotes_only_the_property_value_and_reports_its_log(tmp_path, monkeypatch, capsys, code):
+    log = tmp_path / "install.log"
+    log.write_text("Return value 3.", encoding="utf-16")
+
+    def fake_run(command, *, timeout):
+        assert command == (f'msiexec /a "{tmp_path / "a b.msi"}" /qn /norestart /l*v "{log}" '
+                           f'TARGETDIR="{tmp_path / "client files"}"')
+        return subprocess.CompletedProcess(command, code)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    arguments = ("/a", tmp_path / "a b.msi", log, f'TARGETDIR="{tmp_path / "client files"}"')
+    if code == 0:
+        release.msiexec(*arguments)
+        assert not capsys.readouterr().out
+    else:
+        with pytest.raises(RuntimeError, match="exit code 1603"):
+            release.msiexec(*arguments)
+        assert "Return value 3." in capsys.readouterr().out
+
+
+def test_install_check_never_replaces_an_existing_installation(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_install, "installed_folder", lambda: tmp_path / "in use")
+    monkeypatch.setattr(release, "msiexec", lambda *_: pytest.fail("unexpected installation"))
+    with pytest.raises(ValueError, match="already installed"):
+        check_install.installer(tmp_path, tmp_path / "candidate.msi")
+    assert not (tmp_path / "profile").exists()
+
+
+@pytest.mark.parametrize("defect", ["none", "profile", "recording", "old_files", "wrong_runtime",
+                                    "incomplete", "no_shortcut", "leftover"])
+def test_installer_check_isolates_the_profile_and_detects_changes(tmp_path, monkeypatch, defect):
+    old, candidate = tmp_path / "original.zip", tmp_path / "candidate.msi"
     script = "resources/app/electron/main.cjs"
-    for archive in (old, new):
-        with zipfile.ZipFile(archive, "w") as files:
-            files.writestr("resources/app/package.json", json.dumps({"version": "0.1.0"}))
-            for name in ("Start Demo.cmd", script, "resources/app/dist/hud.html",
-                         "resources/python/Lib/site-packages/openskydive/agent.py"):
-                files.writestr(name, archive.name)
-    folders = []
+    contents = {
+        "OpenSkydive.exe": "client", "resources/app/package.json": json.dumps({"version": "0.1.0"}),
+        "resources/python/Lib/site-packages/openskydive/agent.py": "agent",
+    }
+
+    def fill(folder, label):
+        for name, text in {**contents, script: label}.items():
+            path = folder / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return folder
+
+    with zipfile.ZipFile(old, "w") as files:
+        for name, text in {**contents, script: "old"}.items():
+            files.writestr(name, text)
+    target = tmp_path / "Programs/OpenSkydive"
+    menu = tmp_path / "Microsoft/Windows/Start Menu/Programs"
+    menu.mkdir(parents=True)
+    names = ("OpenSkydive.lnk", "OpenSkydive Demo.lnk")
+    actions, folders = [], []
+
+    def fake_msiexec(action, package, log):
+        assert package == candidate
+        actions.append(action)
+        if action == "/i":
+            fill(target, "new")
+            if defect == "incomplete":
+                (target / script).unlink()
+            for name in names[:1] if defect == "no_shortcut" else names:
+                (menu / name).touch()
+        else:
+            for name in names:
+                (menu / name).unlink(missing_ok=True)
+            if defect == "leftover":
+                (target / script).unlink()
+            else:
+                shutil.rmtree(target)
 
     def fake_probe(work, env, python, prefix):
         assert Path(env["OPENSKYDIVE_HOME"]) == tmp_path / "profile" and prefix == python.parent
         folders.append(prefix.parents[1])
-        if defect == "wrong_runtime" and len(folders) == 2:
+        if defect == "wrong_runtime" and len(folders) == 3:
             prefix = folders[0] / "resources/python"
-        return prefix / "Lib/site-packages/openskydive", "0.1.0"
+        return (prefix / "Lib/site-packages/openskydive").resolve(), "0.1.0"
 
     def check_daemon(work, python, version):
-        assert (folders[-1] / script).read_text() == (new if len(folders) == 2 else old).name
-        if len(folders) == 2:
+        assert (folders[-1] / script).read_text() == ("new" if len(folders) in (2, 3) else "old")
+        if len(folders) == 3:
+            assert folders[-1] == target
             if defect == "profile":
                 (work / "profile/config.json").write_bytes(b"{}")
             if defect == "recording":
                 (work / "profile/recordings").mkdir()
             if defect == "old_files":
                 (folders[0] / script).write_bytes(b"changed")
-        if len(folders) == 3:
-            assert not folders[1].exists() and folders[0] == folders[2]
+        if len(folders) == 4:
+            assert not target.exists() and folders[0] == folders[3]
 
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.setattr(check_install, "portable_baseline", lambda _: old)
+    monkeypatch.setattr(check_install, "installed_folder", lambda: target if actions == ["/i"] else None)
     monkeypatch.setattr(check_install, "probe", fake_probe)
+    monkeypatch.setattr(release, "versions", lambda *_: ("0.1.0", "0.1.0"))
+    monkeypatch.setattr(release, "msiexec", fake_msiexec)
+    monkeypatch.setattr(release, "unpack_installer", lambda _, folder: fill(folder, "new"))
+    monkeypatch.setattr(release, "run", lambda *args, **kwargs: None)
     monkeypatch.setattr(release, "smoke_cli", lambda *args, **kwargs: None)
     monkeypatch.setattr(release, "smoke_daemon", check_daemon)
     if defect == "none":
-        check_install.portable(tmp_path, new)
-        assert len(folders) == 3
+        check_install.installer(tmp_path, candidate)
+        assert len(folders) == 4
     else:
-        with pytest.raises(ValueError, match="modified|mismatch|Unexpected portable"):
-            check_install.portable(tmp_path, new)
-    assert folders and all(not folder.exists() for folder in folders)
+        with pytest.raises(ValueError, match="modified|mismatch|Unexpected client|did not register|left files"):
+            check_install.installer(tmp_path, candidate)
+    # Every failure still removes the installed copy.
+    assert actions == ["/i", "/x"]
     assert (tmp_path / "profile/saved-session.txt").read_text() == "preserve"
 
 
@@ -922,7 +1041,7 @@ def test_publisher_runs_only_for_the_verified_bytes_and_commit(tmp_path, case):
     python = "1.2.3rc1" if prerelease else "1.2.3"
     names = [
         f"openskydive-{python}-py3-none-any.whl", f"openskydive-{python}.tar.gz",
-        f"OpenSkydive-{tag[1:]}-windows-x64.zip",
+        f"OpenSkydive-{tag[1:]}-windows-x64.msi",
     ]
     image = f"OpenSkydive-{tag[1:]}-macos-arm64.dmg"
     manifest = tmp_path / "SHA256SUMS"

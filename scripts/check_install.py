@@ -150,43 +150,72 @@ def portable_baseline(work: Path) -> Path:
     return release.download(url, REFERENCE_SHA256, work)
 
 
-def portable(work: Path, candidate: Path) -> None:
-    """Install side by side. Close the candidate before reopening the old copy."""
+def installed_folder() -> Path | None:
+    """Read the folder that the installer records for the current user."""
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\OpenSkydive") as key:
+            return Path(winreg.QueryValueEx(key, "InstallFolder")[0])
+    except FileNotFoundError:
+        return None
+
+
+def installer(work: Path, candidate: Path) -> None:
+    """Install and uninstall the MSI for this user, then reopen the original portable copy."""
+    if installed_folder():
+        raise ValueError("OpenSkydive is already installed for this user. Use a disposable Windows account")
     previous = portable_baseline(work)
     version, desktop = release.versions(release.ROOT, "")
     env = release.smoke_environment(work)
     check_profile = create_profile(env)
+    menu = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs"
+    shortcuts = [menu / "OpenSkydive.lnk", menu / "OpenSkydive Demo.lnk"]
 
-    def start(folder: Path, archive: Path, expected: str, ui_version: str) -> None:
+    def start(folder: Path, files: dict[str, str], expected: str, ui_version: str) -> None:
         root = folder / "resources"
         python = root / "python/python.exe"
         # A version string alone cannot distinguish the two builds.
-        with zipfile.ZipFile(archive) as files:
-            for name in ("Start Demo.cmd", "resources/app/package.json",
-                         "resources/app/electron/main.cjs", "resources/app/dist/hud.html",
-                         "resources/python/Lib/site-packages/openskydive/agent.py"):
-                if (folder / name).read_bytes() != files.read(name):
-                    raise ValueError(f"Portable file mismatch: {name}")
+        changed = sorted(dict(files.items() - release.file_digests(folder).items()))
+        if changed:
+            raise ValueError(f"Application file mismatch: {changed[:8]}")
         package, actual = probe(work, env, python, python.parent)
         if (package != (root / "python/Lib/site-packages/openskydive").resolve() or actual != expected
                 or release.read_json(root / "app/package.json")["version"] != ui_version):
-            raise ValueError("Unexpected portable client or daemon")
+            raise ValueError("Unexpected client or daemon")
         release.smoke_cli(work, [python, "-m", "openskydive"], actual, task="Point out the Photos icon")
         release.smoke_daemon(work, python, actual)
         check_profile()
 
     with tempfile.TemporaryDirectory(dir=work, prefix="reference ") as old:
-        with zipfile.ZipFile(previous) as files:
-            files.extractall(old)
-        start(Path(old), previous, "0.1.0", "0.1.0")
-        with tempfile.TemporaryDirectory(dir=work, prefix="client \u6d4b\u8bd5 ") as new:
-            with zipfile.ZipFile(candidate) as files:
-                files.extractall(new)
-            start(Path(new), candidate, version, desktop)
+        with zipfile.ZipFile(previous) as archive:
+            archive.extractall(old)
+        original = release.file_digests(Path(old))
+        start(Path(old), original, "0.1.0", "0.1.0")
+        with tempfile.TemporaryDirectory(dir=work, prefix="client \u6d4b\u8bd5 ") as folder:
+            client = release.unpack_installer(candidate, Path(folder) / "msi")
+            current = release.file_digests(client)
+            start(client, current, version, desktop)
+
+        release.msiexec("/i", candidate, work / "install.log")
+        try:
+            client = installed_folder()
+            if client is None or not all(shortcut.is_file() for shortcut in shortcuts):
+                raise ValueError("The installer did not register its folder and shortcuts")
+            start(client, current, version, desktop)
+            # Reading controls makes comtypes write interface modules next to the installed files.
+            release.run(client / "resources/python/python.exe", "-c",
+                        "from comtypes.client import GetModule; GetModule('UIAutomationCore.dll')",
+                        cwd=work, env=env, timeout=60)
+        finally:
+            release.msiexec("/x", candidate, work / "uninstall.log")
+        left = [path for path in (client, *shortcuts) if path.exists()]
+        if left or installed_folder():
+            raise ValueError(f"Uninstall left files or settings behind: {left}")
         check_profile()
-        start(Path(old), previous, "0.1.0", "0.1.0")
+        start(Path(old), original, "0.1.0", "0.1.0")
     check_profile()
-    print("Verified portable replacement, rollback, removal and profile preservation.")
+    print("Verified installation, uninstall, portable rollback and profile preservation.")
 
 
 def main() -> None:
@@ -194,13 +223,14 @@ def main() -> None:
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--baseline-repo", type=Path, default=release.ROOT,
                         help="Checkout containing the pinned baseline object when current history is shallow")
-    source.add_argument("--portable", type=Path, help="Test a trusted local Windows x64 ZIP instead of wheels")
+    source.add_argument("--installer", type=Path,
+                        help="Install and uninstall a trusted local Windows x64 MSI for this user instead of wheels")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="openskydive-install-") as folder:
-        if args.portable:
-            if sys.platform != "win32" or not args.portable.is_file():
-                parser.error("--portable requires Windows and a local ZIP")
-            portable(Path(folder), args.portable.resolve())
+        if args.installer:
+            if sys.platform != "win32" or not args.installer.is_file():
+                parser.error("--installer requires Windows and a local MSI")
+            installer(Path(folder), args.installer.resolve())
         else:
             exercise(Path(folder), args.baseline_repo.resolve())
 

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Per-user installer for the finished Windows bundle. scripts/release.py supplies Version, Bundle and Icon. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Never change UpgradeCode. Windows uses it to replace an earlier OpenSkydive installation. -->
+  <Package Name="OpenSkydive" Manufacturer="OpenSkydive contributors" Version="$(var.Version)" Language="1033"
+           UpgradeCode="E84FB8A5-CE3E-4E02-9706-BAB9E129EA72" Scope="perUser">
+    <!-- An MSI version has no prerelease part, so 1.2.3-rc.1 and 1.2.3 compare as equal. Any version may replace
+         any other, which also lets an earlier installer roll back a later one. -->
+    <MajorUpgrade AllowDowngrades="yes" />
+    <!-- Without "a", Windows skips a bundled DLL that is older than the installed one, then removes the installed one. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="OpenSkydive.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="OpenSkydive.ico" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="OpenSkydive">
+          <Directory Id="ResourcesFolder" Name="resources">
+            <Directory Id="PythonFolder" Name="python">
+              <Directory Id="LibFolder" Name="Lib">
+                <Directory Id="PackagesFolder" Name="site-packages">
+                  <Directory Id="ComtypesFolder" Name="comtypes">
+                    <Directory Id="ComInterfaces" Name="gen">
+                      <Directory Id="ComInterfacesCache" Name="__pycache__" />
+                    </Directory>
+                  </Directory>
+                </Directory>
+              </Directory>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="Shortcuts" Guid="F910109F-FDDD-4365-8F54-465091261838">
+        <Shortcut Id="StartClient" Name="OpenSkydive" Description="Open the desktop assistant"
+                  Target="[INSTALLFOLDER]OpenSkydive.exe" WorkingDirectory="INSTALLFOLDER" Icon="OpenSkydive.ico" />
+        <Shortcut Id="StartDemo" Name="OpenSkydive Demo" Description="Watch a scripted demo on a simulated desktop"
+                  Target="[INSTALLFOLDER]OpenSkydive.exe" Arguments="--demo" WorkingDirectory="INSTALLFOLDER"
+                  Icon="OpenSkydive.ico" />
+        <!-- comtypes writes its interface modules here on first use. They are not part of the package. -->
+        <RemoveFile Id="ComInterfaceBytecode" Directory="ComInterfacesCache" Name="*.*" On="uninstall" />
+        <RemoveFolder Id="ComInterfaceBytecodeFolder" Directory="ComInterfacesCache" On="uninstall" />
+        <RemoveFile Id="ComInterfaceModules" Directory="ComInterfaces" Name="*.*" On="uninstall" />
+        <RemoveFolder Id="ComInterfaceModulesFolder" Directory="ComInterfaces" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\OpenSkydive" Name="InstallFolder" Type="string"
+                       Value="[INSTALLFOLDER]" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <ComponentGroup Id="Application" Directory="INSTALLFOLDER">
+      <Files Include="$(var.Bundle)\**" />
+    </ComponentGroup>
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="Application" />
+      <ComponentRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>
