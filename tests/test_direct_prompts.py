@@ -15,6 +15,7 @@ from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
 from openskydive.providers.base import PlanContext
 from openskydive.providers.desktop_stream import decode_desktop
+from openskydive.providers.direct_prompts import progress_check
 from openskydive.providers.openai_compat import (
     OpenAICompatProvider, _build_direct_compact_system_prompt, _build_tool_system_prompt,
     _decode_direct_compact, _tool_actions,
@@ -28,6 +29,78 @@ def context(**meta):
 
 def examples(prompt):
     return dict(line.split(" -> ", 1) for line in prompt.splitlines() if " -> " in line)
+
+
+def test_compact_pins_active_goal_and_corrections_through_multiple_folds(monkeypatch):
+    async def exercise():
+        async def chat(request):
+            await request.read()
+            return web.json_response({"choices": [{"message": {"content": "wait 1"}, "finish_reason": "stop"}]})
+
+        app = web.Application()
+        app.router.add_post("/local", chat)
+        async with TestServer(app) as server:
+            monkeypatch.setattr("openskydive.providers.openai_compat._chat_url",
+                                lambda _: str(server.make_url("/local")))
+            provider = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1",
+                                            api_key="offline", tool_calling=False, json_format="compact")
+            try:
+                updates = {4: "Keep the blue choice", 23: "Use green instead of blue"}
+                ctx = context(vision_only=True)
+                for n in range(1, 61):
+                    ctx.step = n
+                    ctx.corrections = [updates[n]] if n in updates else []
+                    if n == 24:
+                        ctx.corrections = list(updates.values())
+                    payload = provider._direct_compact_payload(ctx)[0]
+                    now = str(payload["messages"][-1])
+                    assert ctx.task in now
+                    for when, instruction in updates.items():
+                        assert now.count(instruction) == int(n >= when)
+                    if n in (19, 28, 60):
+                        assert "Compacted earlier turns" in str(payload["messages"])
+                    if n == 24:
+                        assert payload["thinking"] == {"type": "disabled"}
+                    assert [part async for part in provider.stream_raw(ctx)]
+                provider.on_task_complete()
+                new = context(vision_only=True)
+                new.task = "A separate user request"
+                payload = provider._direct_compact_payload(new)[0]
+                assert new.task in str(payload) and ctx.task not in str(payload)
+                assert all(text not in str(payload) for text in updates.values())
+            finally:
+                await provider.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_compact_auto_checks_conditions_and_cycles_on_changing_frames():
+    provider = OpenAICompatProvider(model="deepseek-flash", base_url="https://api.deepseek.com/v1",
+                                    api_key="offline", tool_calling=False, json_format="compact")
+    ctx = context(vision_only=True)
+    ctx.task = "If the status changes, enter the requested value."
+    clicks = [dict(type="click", x=x, y=20) for x in range(25, 180, 30)]
+    entry = dict(type="type", text="same value")
+    arrow = dict(type="key", keys="right")
+
+    def check(actions, signal):
+        ctx.step = len(actions) + 1
+        ctx.history = [dict(ok=True, action=a, screen_changed=True) for a in actions]
+        assert progress_check(ctx) == signal
+        assert provider._should_escalate_thinking(ctx) == bool(signal)
+
+    check([], "condition")
+    check(clicks[:2], "")
+    check(clicks * 2, "cycle")
+    check(clicks * 2 + clicks[:1], "")
+    check([clicks[0], dict(clicks[0], y=22)], "cycle")
+    check([entry], "check_entry")
+    check([entry, dict(type="key", keys="enter"), clicks[0], entry], "repeated_text")
+    check([entry, clicks[0], entry, clicks[0], entry], "")
+    check([arrow] * 12, "")
+    check([dict(type="scroll", amount=1)] * 6, "")
+    ctx.metadata["retry_envelope"] = True
+    check(clicks * 2, "")
 
 
 @pytest.mark.parametrize("meta,expected", [

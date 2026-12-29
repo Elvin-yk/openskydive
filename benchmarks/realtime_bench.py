@@ -20,7 +20,8 @@ from openskydive.agent import AgentEngine
 from openskydive.backends.base import ActionResult, Runtime
 from openskydive.config import Settings, load_settings
 from openskydive.protocol.actions_v3 import canonicalize_key_chord
-from openskydive.providers.base import ActionEnvelopeError, ProviderError, ReadOnlyViolation
+from openskydive.providers.base import ActionEnvelopeError, ProviderError, ReadOnlyViolation, Usage
+from openskydive.providers.direct_prompts import progress_check
 from openskydive.providers.openai_compat import OpenAICompatProvider
 from openskydive.store import Store
 from openskydive.websocket import websocket_session
@@ -39,7 +40,7 @@ def flash_settings() -> Settings:
         provider="deepseek", model="deepseek-flash", base_url="https://api.deepseek.com/v1",
         openai_tool_calling=False, openai_json_format="compact",
         voice_input="off", vision_only=True, local_fast_commands=False, memory_enabled=False,
-        max_steps=MAX_REQUESTS, step_delay_ms=0, auto_overlay=False,
+        max_steps=MAX_REQUESTS, step_delay_ms=0, auto_overlay=False, system2_verify_done="always",
     )
     if not settings.effective_api_key:
         saved = load_settings()
@@ -54,6 +55,8 @@ def flash_settings() -> Settings:
 class EpisodeFlash(OpenAICompatProvider):
     """Use Direct's configured codec and bound actual posting attempts, including retries."""
 
+    requires_completion_evidence = True
+
     def __init__(self, settings: Settings, runtime: TideRuntime):
         super().__init__(model=settings.effective_model, base_url=settings.effective_base_url,
                          api_key=settings.effective_api_key, tool_calling=settings.openai_tool_calling,
@@ -61,10 +64,12 @@ class EpisodeFlash(OpenAICompatProvider):
         self.runtime = runtime
         self.requests = 0
         self._pending_payload = None
+        self._progress_check = ""
 
     def _direct_compact_payload(self, ctx, **options):
         result = super()._direct_compact_payload(ctx, **options)
         self._pending_payload = result[0]
+        self._progress_check = progress_check(ctx)
         self._add_clock(self._pending_payload["messages"])
         return result
 
@@ -74,9 +79,6 @@ class EpisodeFlash(OpenAICompatProvider):
         return self._pending_payload
 
     def _headers(self):
-        # The adapter builds fresh headers inside each HTTP retry loop.
-        if self.requests >= MAX_REQUESTS or self.runtime.ended:
-            raise ProviderError("Episode request budget closed.")
         # A compatibility retry can remove effort or switch to plain JSON.
         payload = self._pending_payload
         if self.tool_calling and not (self._tools_supported and payload and payload.get("tools")):
@@ -84,16 +86,39 @@ class EpisodeFlash(OpenAICompatProvider):
         if not self.tool_calling and not (self._direct_compact and payload and "tools" not in payload
                                           and "response_format" not in payload):
             raise ProviderError("Episode requires Compact on every request.")
+        return self._count_attempt(payload, "tools" if self.tool_calling else "compact")
+
+    def _verification_headers(self, payload):
+        # Only the explicit review path can request a non-action JSON object.
+        if (payload.get("response_format") != {"type": "json_object"} or "tools" in payload
+                or payload.get("stream") is not False or payload.get("reasoning_effort") != "low"):
+            raise ProviderError("Unexpected episode review format.")
+        return self._count_attempt(payload, "review")
+
+    def _count_attempt(self, payload, output):
+        if self.requests >= MAX_REQUESTS or self.runtime.ended:
+            raise ProviderError("Episode request budget closed.")
         effort = payload.get("reasoning_effort")
         if not ((payload.get("thinking") == {"type": "disabled"} and effort is None)
                 or (payload.get("thinking") == {"type": "enabled"} and effort == "low")):
             raise ProviderError("Unexpected Flash thinking configuration.")
         self.requests += 1
-        log("request", number=self.requests, tools=self.tool_calling, thinking=payload["thinking"]["type"],
-            output="tools" if self.tool_calling else "compact",
+        log("request", number=self.requests, tools=output == "tools", thinking=payload["thinking"]["type"],
+            output=output, progress_check=self._progress_check if output == "compact" else "",
             reasoning_effort=effort)
         self.started = time.monotonic()
         return super()._headers()
+
+    async def verify_completion(self, ctx, claimed_summary, **options):
+        before = self.requests
+        self.last_usage = Usage()
+        result = await super().verify_completion(ctx, claimed_summary, **options)
+        if self.requests > before:
+            self._log_response(False)
+        completed, reason, _ = result
+        verdict = "unknown" if reason == "verifier_skipped" else "confirmed" if completed else "incomplete"
+        log("review", trigger=options.get("trigger", "done"), verdict=verdict, sent=self.requests > before)
+        return result
 
     async def _read_desktop_response(self, resp, ctx, **options):
         called = None
@@ -103,13 +128,16 @@ class EpisodeFlash(OpenAICompatProvider):
             return text, tool
         finally:
             self._pending_payload = None
-            usage = self.last_usage
-            reported = bool(usage.input_tokens or usage.output_tokens)
-            log("response", number=self.requests, tool_call=called,
-                ms=round((time.monotonic() - self.started) * 1000, 1),
-                input_tokens=usage.input_tokens if reported else None,
-                cached=usage.cached_input_tokens if reported else None,
-                output_tokens=usage.output_tokens if reported else None)
+            self._log_response(called)
+
+    def _log_response(self, called):
+        usage = self.last_usage
+        reported = bool(usage.input_tokens or usage.output_tokens)
+        log("response", number=self.requests, tool_call=called,
+            ms=round((time.monotonic() - self.started) * 1000, 1),
+            input_tokens=usage.input_tokens if reported else None,
+            cached=usage.cached_input_tokens if reported else None,
+            output_tokens=usage.output_tokens if reported else None)
 
     def _validated_desktop_call(self, tool, ctx):
         # Only local validation of a complete call qualifies for reobservation.
@@ -130,7 +158,10 @@ class EpisodeFlash(OpenAICompatProvider):
         if self.runtime.remaining_s is not None:
             # The official Flash adapter strips ephemeral text after this turn.
             messages[-1]["content"].append(
-                {"type": "text", "text": f"Time left at capture: {self.runtime.remaining_s:.1f} s."}
+                {"type": "text", "text": (
+                    f"Time left at capture: {self.runtime.remaining_s:.1f} s. "
+                    f"Remaining requests including this one: {MAX_REQUESTS-self.requests}."
+                )}
             )
 
 
@@ -303,7 +334,10 @@ async def play(sheet: dict, call, notices, settings: Settings) -> None:
         "Stay inside the task application. In a browser use page content only. Avoid the address bar, "
         "browser controls and shortcuts for history, reload, tabs or navigation. "
         f"Allowed actions are {', '.join(sorted(inputs))}. Use one per turn. Ignore examples of unavailable actions. "
-        "Check each requested outcome on the latest screen before finishing."
+        "Check each requested outcome on the latest screen before finishing. "
+        "For a conditional task, keep monitoring until the trigger is visible. Do not act on an assumption. "
+        "While waiting for an event, wait up to 15000 ms per turn based on the visible timing and recheck. "
+        "A click or a changing clock alone does not confirm success. If an error persists, change your approach."
     )
     if "hold_key" in runtime.allowed:
         settings.custom_instructions += " For a timed press use key with hold_ms."

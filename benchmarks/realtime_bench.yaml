@@ -8,6 +8,7 @@ settings:
   driver: direct
   output: compact
   thinking: auto
+  completion_review: always
   policy: balanced
   vision_only: true
   max_requests: 60

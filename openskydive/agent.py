@@ -3086,12 +3086,18 @@ class AgentEngine:
 
     def _should_verify_done(self, session: SessionInfo, ctx: PlanContext | None) -> bool:
         mode = getattr(self.settings, "system2_verify_done", "auto")
-        if mode == "off" or session.system2_checks > 0 or ctx is None or self.using_gateway:
+        if mode == "off" or ctx is None or self.using_gateway:
             return False
         if self._provider is None or not callable(getattr(self._provider, "verify_completion", None)):
             return False
         if (session.scope.single_location or session.scope.read_only
                 or ctx.metadata.get("review_only") or session.planner == "l0"):
+            return False
+        if mode == "always" and getattr(self._provider, "requires_completion_evidence", False):
+            # A wait-only turn and a second completion after a failed check
+            # still need evidence. The ordinary step and request budgets apply.
+            return True
+        if session.system2_checks > 0:
             return False
         mutating = [
             item for item in session.history
@@ -3315,14 +3321,16 @@ class AgentEngine:
                         ctx,
                         "",
                         trigger="loop",
-                        loop_note=f"Repeated identical action blocked: {action.describe()} left screen unchanged.",
+                        loop_note=f"Repeated identical action blocked: {action.describe()}. Check actual progress.",
                     )
                 except TypeError:
                     completed, reason, next_hint = await self._provider.verify_completion(ctx, "")
                 if getattr(self._provider, "last_usage", None):
                     await self._apply_usage(session, self._provider.last_usage)
                     self._provider.last_usage = Usage()
-                if not completed and next_hint:
+                if self._interrupted(session):
+                    return "replan"
+                if not completed and (next_hint or ctx.vision_only):
                     detail = f"{reason}. {next_hint}".strip()
                     session.history.append({
                         "step": step_no,
@@ -3407,6 +3415,14 @@ class AgentEngine:
                 if getattr(self._provider, "last_usage", None):
                     await self._apply_usage(session, self._provider.last_usage)
                     self._provider.last_usage = Usage()
+                if self._interrupted(session):
+                    return "replan"
+                if await self._budget_reached(session):
+                    return "stopped"
+                unverified = (reason == "verifier_skipped" and self.settings.system2_verify_done == "always"
+                              and getattr(self._provider, "requires_completion_evidence", False))
+                if unverified:
+                    completed = False
                 if not completed:
                     detail = f"Not complete yet: {reason}. {next_hint}".strip()
                     session.history.append({
@@ -3419,7 +3435,8 @@ class AgentEngine:
                     })
                     await self._emit(
                         "reobserve",
-                        {"reason": "system2_rejected_done", "step": step_no, "detail": reason},
+                        {"reason": "system2_unverified" if unverified else "system2_rejected_done",
+                         "step": step_no, "detail": reason},
                     )
                     return "replan"
             session.history.append(

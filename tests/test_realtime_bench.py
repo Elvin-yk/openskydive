@@ -64,6 +64,14 @@ def test_direct_tide_episode(monkeypatch, capsys, tools):
             assert request.headers["Authorization"] == "Bearer model-secret"
             payload = await request.json()
             assert payload["model"] == "deepseek-flash"
+            if "response_format" in payload:
+                assert payload["response_format"] == {"type": "json_object"}
+                assert payload["thinking"] == {"type": "enabled"} and payload["reasoning_effort"] == "low"
+                assert not payload["stream"] and "tools" not in payload and len(seen) == 4
+                return web.json_response({
+                    "choices": [{"message": {"content": '{"task_completed":true}'}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 80, "completion_tokens": 7},
+                })
             if tools:
                 assert [t["function"]["name"] for t in payload["tools"]] == ["desktop"]
             else:
@@ -79,8 +87,8 @@ def test_direct_tide_episode(monkeypatch, capsys, tools):
             assert "Independent examples" in payload["messages"][0]["content"]
             latest = json.dumps(payload["messages"][-1])
             assert "image_url" in latest and SHEET["goal"] in context
-            if tools or not seen:
-                assert SHEET["goal"] in latest
+            assert SHEET["goal"] in latest
+            assert f"Remaining requests including this one: {60-len(seen)}" in latest
             assert f"Time left at capture: {29-len(seen)}.0 s." in latest
             assert context.count("Time left at capture:") == 1
             if seen and tools:
@@ -132,6 +140,7 @@ def test_direct_tide_episode(monkeypatch, capsys, tools):
             settings = bench.flash_settings()
             assert settings.vision_only and not settings.local_fast_commands and settings.policy == "balanced"
             assert not settings.openai_tool_calling and settings.openai_json_format == "compact"
+            assert settings.system2_verify_done == "always"
             settings.openai_tool_calling = tools
             # Keep the official Flash message policy but send requests only to the test server.
             monkeypatch.setattr("openskydive.providers.openai_compat._chat_url",
@@ -150,15 +159,95 @@ def test_direct_tide_episode(monkeypatch, capsys, tools):
     output = capsys.readouterr().out
     assert "secret" not in output and "private-" not in output
     rows = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
-    assert [r["tools"] for r in rows if r["event"] == "request"] == [tools] * 4
-    assert [r["output"] for r in rows if r["event"] == "request"] == ["tools" if tools else "compact"] * 4
+    assert [r["tools"] for r in rows if r["event"] == "request"] == [tools] * 4 + [False]
+    assert [r["output"] for r in rows if r["event"] == "request"] == ["tools" if tools else "compact"] * 4 + ["review"]
     assert [(r["thinking"], r["reasoning_effort"]) for r in rows if r["event"] == "request"] == [
         ("disabled", None)
-    ] * 4
-    assert [r["tool_call"] for r in rows if r["event"] == "response"] == [tools, tools, tools, False]
-    assert sum(r["input_tokens"] for r in rows if r["event"] == "response") == 400
-    assert '"requests": 4' in output
+    ] * 4 + [("enabled", "low")]
+    assert [r["tool_call"] for r in rows if r["event"] == "response"] == [tools, tools, tools, False, False]
+    assert sum(r["input_tokens"] for r in rows if r["event"] == "response") == 480
+    assert [r["verdict"] for r in rows if r["event"] == "review"] == ["confirmed"]
+    assert '"requests": 5' in output
     assert output.index('"event": "controller"') < output.index('"event": "referee"')
+
+
+def test_unverified_or_premature_done_needs_new_evidence(monkeypatch):
+    async def exercise():
+        events, looks, inputs, requests = [], [], [], []
+        finished = asyncio.Event()
+
+        def record(event, **values):
+            events.append((event, values))
+            if event == "controller":
+                finished.set()
+
+        async def notices():
+            await finished.wait()
+            yield SimpleNamespace(json=lambda: {"kind": "ended", "cause": "task"})
+
+        async def call(path, body):
+            if path == "/look":
+                looks.append(body)
+                return frame(len(looks))
+            inputs.append(body["action"])
+            return receipt(body)
+
+        async def chat(request):
+            body = await request.json()
+            requests.append(body)
+            n = len(requests)
+            assert "private-frame" not in repr(body)
+            if n % 2:
+                return web.json_response({"choices": [{"message": {"content": "done Finished"}}]})
+            if n == 2:
+                return web.json_response({"choices": [{"message": {"content": json.dumps({
+                    "task_completed": False, "next_action_plan": "private-model-hint",
+                })}}]})
+            if n == 4:
+                return web.json_response({"choices": [{"finish_reason": "length",
+                                           "message": {"content": '{"task_completed":true}'}}]})
+            if n == 6:
+                return web.json_response({"error": "unavailable"}, status=503)
+            return web.json_response({"choices": [{"message": {"content": '{"task_completed":true}'}}]})
+
+        monkeypatch.setattr(bench, "log", record)
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
+        app = web.Application()
+        app.router.add_post("/local", chat)
+        async with TestServer(app) as server:
+            monkeypatch.setattr("openskydive.providers.openai_compat._chat_url", lambda _: str(server.make_url("/local")))
+            await asyncio.wait_for(bench.play(SHEET, call, notices(), bench.flash_settings()), 5)
+        assert len(requests) == 8 and len(looks) == 4
+        assert inputs == [{"type": "no_action"}] * 3
+        assert "private-model-hint" not in repr(requests) + repr(events)
+        assert "Completion unconfirmed" in repr(requests[2]["messages"][-1])
+        assert [x["verdict"] for k, x in events if k == "review"] == ["incomplete", "unknown", "unknown", "confirmed"]
+        assert [x["reason"] for k, x in events if k == "reobserve"] == [
+            "system2_rejected_done", "system2_unverified", "system2_unverified"]
+        assert [x["status"] for k, x in events if k == "controller"] == ["done"]
+        assert sum(k == "done" for k, _ in events) == 1
+
+    asyncio.run(exercise())
+
+
+def test_review_budget_and_route_are_shared_with_compact(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
+    provider = bench.EpisodeFlash(bench.flash_settings(), bench.TideRuntime(SHEET, None))
+    provider.requests = 59
+    payload = dict(thinking={"type": "enabled"}, reasoning_effort="low",
+                   response_format={"type": "json_object"}, stream=False)
+    for changed in (dict(reasoning_effort=None), dict(tools=[]), dict(stream=True), dict(response_format={})):
+        with pytest.raises(ProviderError):
+            provider._verification_headers(dict(payload, **changed))
+    assert provider.requests == 59
+    provider._verification_headers(payload)
+    ctx = PlanContext("Visible controls", 1, Image.new("RGB", SIZE), SIZE)
+    provider._direct_compact_payload(ctx)
+    with pytest.raises(ProviderError, match="budget closed"):
+        provider._headers()
+    with pytest.raises(ProviderError, match="budget closed"):
+        provider._verification_headers(payload)
+    assert provider.requests == 60
 
 
 def test_referee_cancels_pending_request(monkeypatch):
@@ -352,6 +441,9 @@ def test_invalid_steps_reobserve_once_before_recovery_or_stop(monkeypatch, steps
 
         async def malformed(request):
             payload = await request.json()
+            if "response_format" in payload:
+                assert recover and len(looks) == 3
+                return web.json_response({"choices": [{"message": {"content": '{"task_completed":true}'}}]})
             if compact:
                 assert "tools" not in payload
             else:
@@ -401,7 +493,7 @@ def test_invalid_steps_reobserve_once_before_recovery_or_stop(monkeypatch, steps
             await asyncio.wait_for(bench.play(SHEET, call, notices(), settings), 5)
         assert events[-1][0] == "referee"
         if recover:
-            assert sum(event == "request" for event, _ in events) == 3
+            assert sum(event == "request" for event, _ in events) == 4
             assert [r["reason"] for event, r in events if event == "model_format"] == [reason]
             assert looks == [{}, {"acknowledge": "1"}, {"acknowledge": "2"}]
             assert inputs == [{"type": "no_action"},

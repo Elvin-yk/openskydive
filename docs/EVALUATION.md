@@ -167,7 +167,7 @@ uv run --frozen tide run -n 1 --job-name flash-pilot \
 
 The [card](../benchmarks/realtime_bench.yaml) requests screenshots only. Each
 episode uses a fresh in-memory controller with balanced permissions, no L0,
-memory, desktop capture, microphone or verification tools. The model receives
+memory, desktop capture, microphone or access to the referee. The model receives
 the task, visible frames, time remaining and action history. The loopback
 Tide HTTP interface binds one input to the current frame and decision. A
 local wait consumes real time and settles as `no_action`. A question or
@@ -198,10 +198,29 @@ Version `0.1.3+rtb6` keeps Auto and the same retry budget. The Direct
 desktop and Compact prompts now show independent examples of the same
 actions in each format. The examples follow the current turn's restrictions.
 The benchmark also lists the available inputs and describes the page
-boundary. Rejection hints are limited to the retry request. Run
+boundary. Rejection hints are limited to the retry request.
+
+The rtb6 hypothesis is that retaining the active goal, detecting repeated
+input patterns and checking completion will reduce early stops on conditional
+tasks relative to rtb2 Compact Auto. Direct Compact restates the active
+task and corrections on each turn. Official Flash can request low effort for
+an initial condition, a conditional entry, repeated text or a repeating
+click sequence even if pixels changed. Pure navigation sequences do not
+trigger the new cycle check.
+
+Only the benchmark opts into mandatory visual review for each completion.
+The same Flash endpoint receives a separate low-effort JSON review of the
+visible evidence. It cannot issue input. An incomplete or unavailable
+review requires another observation within the same 60-request cap.
+Count these requests separately from Compact actions and include them in
+latency and usage totals. The reviewer never sees referee state, and
+the referee alone scores the episode. Product verification defaults remain
+unchanged. Keep the earlier build as the baseline and rollback point.
+Compare verified passes, format stops, premature completions, budget stops
+and action intervals before adopting further changes. Run
 `python -m pytest tests/test_direct_prompts.py tests/test_realtime_bench.py`
-to check both decoders and the adapter offline. The records below predate
-these prompt changes.
+to check both decoders and the adapter offline. The records up to rtb5
+predate these prompt changes.
 
 Use each trial's `verifier/evaluation.json` for outcomes. Separate invalid
 episodes from scored failures. For applied inputs, use `frame_age_at_action_s`
@@ -311,6 +330,32 @@ retry on two tasks and passed none. These are event counts per request
 attempt, including retries and interrupted calls. The runs used different
 revisions and observation histories. A comparison of the revised prompts
 needs matched builds and separate measurements of format and task success.
+
+The [independent 0.1.3+rtb6 Compact Auto run](../benchmarks/2026-12-28-realtime-bench-rtb6.json)
+used the revised prompts, goal retention, progress checks and completion
+review. The 15 scheduled trials produced 14 scored failures, no timeouts
+and one invalid trial. Pass@1 was 0/14. Nibbles level 10 had four applied
+inputs. The fifth key action had no recorded receipt. The controller
+reported `input_uncertain` and Tide recorded `agent_exited`. The underlying
+exception is unknown. The local archive preserves all 15 original trials.
+
+The adapter sent 387 Compact action requests and two low-effort reviews.
+Of the action requests, 335 disabled thinking and 52 used low effort.
+All seven format errors led to reobservation. The next request produced
+an applied input five times and a wait twice. Four low-effort replies
+were truncated at 1,536 output tokens, three on the first turn. Median
+first response time was 2.149 seconds. Median capture-to-dispatch time
+was 0.998 seconds across 318 applied inputs. The estimated USD 0.1543
+covers 384 responses with usage. Five attempts lacked usage.
+
+The controller stopped before the referee notice on five scored tasks,
+down from seven in rtb2. Labelcrest and Hushgate Night reached the
+60-request cap. Campfinch stopped after a rejected browser shortcut.
+Pingus stopped on the loop guard after an inconclusive review. The
+reviewer confirmed completion on Nightbell, but the referee found the
+backup page missing at recovery. Fewer early stops did not translate
+into more passes. These independent runs cannot isolate the effects of
+prompt changes, reasoning policy or response timing.
 
 ## Flash desktop comparison
 

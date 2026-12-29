@@ -3,9 +3,68 @@
 from __future__ import annotations
 
 import json
+import re
 
 from ..compact_v2 import encode_action_compact_v2
 from .base import PlanContext
+
+
+_CONDITIONAL = re.compile(
+    r"\b(?:if|unless|until|once|as soon as|only when|whenever|before|after|while|when)\b"
+    r"|如果|除非|一旦|直到|等到|仅当|之后|之前|同时", re.I,
+)
+
+
+def _same_input(a: dict, b: dict) -> bool:
+    """Compare delivered inputs without labels or backend-specific receipts."""
+    kind = a.get("type")
+    if not kind or kind != b.get("type"):
+        return False
+    if kind in ("click", "double_click", "right_click"):
+        return (a.get("button") == b.get("button") and a.get("click_count") == b.get("click_count")
+                and all(type(a.get(k)) is type(b.get(k)) is int and abs(a[k] - b[k]) <= 12 for k in ("x", "y")))
+    if kind == "type":
+        return bool(a.get("text")) and a["text"] == b.get("text")
+    if kind == "key":
+        return bool(a.get("keys")) and a["keys"] == b.get("keys") and a.get("hold_ms") == b.get("hold_ms")
+    return False
+
+
+def progress_check(ctx: PlanContext) -> str:
+    """Flag decision points, never infer application success from changing pixels."""
+    if ctx.drawing or ctx.response_types or ctx.metadata.get("retry_envelope"):
+        return ""
+    if ctx.step == 1 and _CONDITIONAL.search(ctx.task):
+        return "condition"
+    tail = ctx.history[-13:]
+    actions = [(item.get("action") or {}) if item.get("ok") is True else {} for item in tail]
+    if not actions:
+        return ""
+    last = actions[-1]
+    if last.get("type") == "type":
+        repeats = sum(_same_input(last, a) for a in actions[-7:-1])
+        if repeats:
+            return "repeated_text" if repeats == 1 else ""
+        if _CONDITIONAL.search(ctx.task) and not any(a.get("type") == "type" for a in actions[:-1]):
+            return "check_entry"
+    # Fire once on entering a cycle. Pure key sequences, waits and scrolling
+    # commonly repeat intentionally, including on a rapidly changing screen.
+    for n in range(1, min(6, len(actions) // 2) + 1):
+        if not any(a.get("type") in {"click", "right_click", "double_click", "type"} for a in actions[-n:]):
+            continue
+        if all(_same_input(a, b) for a, b in zip(actions[-2 * n:-n], actions[-n:])):
+            if len(actions) == 2 * n or not _same_input(actions[-2 * n - 1], actions[-n - 1]):
+                return "cycle"
+            break
+    return ""
+
+
+PROGRESS_HINTS = {
+    "condition": "Identify the trigger, deadline and what must stay unchanged. Check the trigger before acting.",
+    "cycle": "A sequence of inputs repeated. Check for an error or a missing prerequisite. Change strategy if stuck.",
+    "repeated_text": "The same text was sent earlier. Check for a visible error or duplicate before submitting again.",
+    "check_entry": "Check the entered value and the required conditions before submitting.",
+}
 
 
 def action_examples(ctx: PlanContext, *, compact: bool) -> list[str]:
