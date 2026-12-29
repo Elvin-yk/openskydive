@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -161,6 +162,19 @@ def installed_folder() -> Path | None:
         return None
 
 
+def check_removed(paths: list[Path], log: Path) -> None:
+    """Name everything that an uninstall left behind, with the folders Windows tried to remove."""
+    left = [path for path in paths if path.exists()]
+    if not left:
+        return
+    items = [str(item) for path in left for item in (path, *path.rglob("*"))]
+    print(f"{len(items)} items left:", *items[:60], sep="\n  ")
+    if log.is_file():
+        lines = log.read_text(encoding="utf-16", errors="replace").splitlines()
+        print(*[line for line in lines if re.search(r"FolderRemove|Note: 1: (?:19|23|29)", line)][-60:], sep="\n  ")
+    raise ValueError(f"Uninstall left files or settings behind: {items[:3]}")
+
+
 def installer(work: Path, candidate: Path) -> None:
     """Install and uninstall the MSI for this user, then reopen the original portable copy."""
     if installed_folder():
@@ -207,11 +221,15 @@ def installer(work: Path, candidate: Path) -> None:
             release.run(client / "resources/python/python.exe", "-c",
                         "from comtypes.client import GetModule; GetModule('UIAutomationCore.dll')",
                         cwd=work, env=env, timeout=60)
+            added = [name for name in release.file_digests(client).keys() - current.keys()
+                     if not name.startswith("resources/python/Lib/site-packages/comtypes/gen/")]
+            if added:
+                raise ValueError(f"The application wrote into its program folder: {sorted(added)[:8]}")
         finally:
             release.msiexec("/x", candidate, work / "uninstall.log")
-        left = [path for path in (client, *shortcuts) if path.exists()]
-        if left or installed_folder():
-            raise ValueError(f"Uninstall left files or settings behind: {left}")
+        check_removed([client, *shortcuts], work / "uninstall.log")
+        if installed_folder():
+            raise ValueError("Uninstall left files or settings behind: registry")
         check_profile()
         start(Path(old), original, "0.1.0", "0.1.0")
     check_profile()

@@ -870,10 +870,14 @@ def test_installer_removes_the_interface_modules_that_comtypes_writes():
             node = parents[node]
         folders[item.get("Id")] = "/".join(reversed(names))
     modules = "Programs/OpenSkydive/resources/python/Lib/site-packages/comtypes/gen"
+    files = [folders[item.get("Directory")] for item in package.iter(f"{WIX}RemoveFile")]
+    assert files == [modules + "/__pycache__", modules]
+    # Only the application's own folders, from the innermost outwards. Programs is shared.
+    removed = [folders[item.get("Directory")] for item in package.iter(f"{WIX}RemoveFolder")]
+    assert removed[0] == files[0] and removed[-1] == "Programs/OpenSkydive"
+    assert all(inner.rpartition("/")[0] == outer for inner, outer in zip(removed, removed[1:]))
     for kind in ("RemoveFile", "RemoveFolder"):
-        items = list(package.iter(f"{WIX}{kind}"))
-        assert {folders[item.get("Directory")] for item in items} == {modules, modules + "/__pycache__"}
-        assert all(item.get("On") == "uninstall" for item in items)
+        assert all(item.get("On") == "uninstall" for item in package.iter(f"{WIX}{kind}"))
 
 
 @pytest.mark.parametrize(("desktop", "number"), [("1.2.3", "1.2.3"), ("1.2.3-rc.1", "1.2.3")])
@@ -918,7 +922,7 @@ def test_install_check_never_replaces_an_existing_installation(tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("defect", ["none", "profile", "recording", "old_files", "wrong_runtime",
-                                    "incomplete", "no_shortcut", "leftover"])
+                                    "incomplete", "no_shortcut", "leftover", "written"])
 def test_installer_check_isolates_the_profile_and_detects_changes(tmp_path, monkeypatch, defect):
     old, candidate = tmp_path / "original.zip", tmp_path / "candidate.msi"
     script = "resources/app/electron/main.cjs"
@@ -971,6 +975,11 @@ def test_installer_check_isolates_the_profile_and_detects_changes(tmp_path, monk
         assert (folders[-1] / script).read_text() == ("new" if len(folders) in (2, 3) else "old")
         if len(folders) == 3:
             assert folders[-1] == target
+            interfaces = target / "resources/python/Lib/site-packages/comtypes/gen"
+            interfaces.mkdir(parents=True)
+            (interfaces / "UIAutomationClient.py").touch()
+            if defect == "written":
+                (target / "cache.pyc").touch()
             if defect == "profile":
                 (work / "profile/config.json").write_bytes(b"{}")
             if defect == "recording":
@@ -994,7 +1003,7 @@ def test_installer_check_isolates_the_profile_and_detects_changes(tmp_path, monk
         check_install.installer(tmp_path, candidate)
         assert len(folders) == 4
     else:
-        with pytest.raises(ValueError, match="modified|mismatch|Unexpected client|did not register|left files"):
+        with pytest.raises(ValueError, match="modified|mismatch|Unexpected client|did not register|left files|wrote into"):
             check_install.installer(tmp_path, candidate)
     # Every failure still removes the installed copy.
     assert actions == ["/i", "/x"]
