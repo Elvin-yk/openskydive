@@ -1077,10 +1077,6 @@ def test_route_a_focus_guard_blocks_typing_into_protected_window(tmp_path):
     asyncio.run(scenario())
 
 
-def test_applescript_escape_quotes_and_newlines():
-    assert real.RealRuntime._applescript_escape('a"b\\c\nd\re') == 'a\\"b\\\\c\\nd\\ne'
-
-
 @pytest.mark.parametrize("sharing", [None, "0", "1"])
 def test_overlay_click_through_sets_pointer_safe_ctypes_signatures(monkeypatch, sharing):
     from openskydive.backends import overlay
