@@ -1,0 +1,509 @@
+{
+  "date": "2026-12-29",
+  "kind": "offline diagnostic only",
+  "model": "deepseek-flash",
+  "source": "rtb7",
+  "source_revision": "c162f81",
+  "dirty": true,
+  "policy_sha256": "c06790a1692f6ac8f18a4c4588df89fedf3f8307a2ded983c8a0139f8feab394",
+  "probe_runner_sha256": "6abd2b86ef309fae26c60c4a93c4c5336469f640bfaa7ec23e3430aeaa404b95",
+  "scorer_sha256": "38370a9fcb71670229c1a13cf9ca0d36df4dee5df597af7c2d2b58fd0685c119",
+  "screen_size": [
+    1920,
+    1080
+  ],
+  "jpeg_quality": 82,
+  "subsampling": 0,
+  "stream": false,
+  "max_tokens": 2048,
+  "executed_inputs": 0,
+  "design": "Nine selected decisions from eight tasks, repeated twice. Six arms in shuffled order per decision. Historical task text and matched virtual frames only. No simulator state or scoring keys in prompts. No real-time deadlines enforced.",
+  "scoring": "Next action matched a predeclared target region, key, or wait. Invalid and truncated proposals count as misses. Other reasonable actions can miss. No claim of task completion or expected pass rate.",
+  "arms": {
+    "compact": "One text command with shared policy and a short grammar. This is not the full rtb7 prompt.",
+    "split": "One native function per supported action. Same policy and frame sequence. Both formats tested Off and Low.",
+    "history": "Split Low on prior frames, then a second turn with the tool proposal, reasoning, truthful no-dispatch feedback and the final recorded frame. Earlier choices cannot change the replay.",
+    "review": "Independent Low visual checklist on the last frame. Valid status labels and policy hints appended to the single-turn split Low context. Inconclusive checks add no hints."
+  },
+  "decision_median_ms": "Median final HTTP request only. Combined timing adds any preparatory call. Full replays do not measure live latency.",
+  "pricing": "https://api-docs.deepseek.com/quick_start/pricing/",
+  "usd_per_million": {
+    "cached_input": 0.006,
+    "uncached_input": 0.3,
+    "output": 1.2
+  },
+  "estimated_usd": "Estimate at peak reference rates, excluding infrastructure. Not an invoice.",
+  "retained_turns": 18,
+  "reviews_without_verdict": 8,
+  "total": {
+    "requests": 144,
+    "input_tokens": 434309,
+    "cached_input_tokens": 296185,
+    "output_tokens": 77282,
+    "estimated_usd": 0.135953
+  },
+  "by_arm": {
+    "compact-off": {
+      "attempts": 18,
+      "hits": 4,
+      "hits_by_repeat": [
+        2,
+        2
+      ],
+      "invalid_proposals": 3,
+      "truncated_proposals": 0,
+      "decision_median_ms": 719.0,
+      "combined_median_ms": 719.0,
+      "usage": {
+        "requests": 18,
+        "input_tokens": 45124,
+        "cached_input_tokens": 20608,
+        "output_tokens": 141,
+        "estimated_usd": 0.007648
+      }
+    },
+    "compact-low": {
+      "attempts": 18,
+      "hits": 5,
+      "hits_by_repeat": [
+        3,
+        2
+      ],
+      "invalid_proposals": 5,
+      "truncated_proposals": 2,
+      "decision_median_ms": 2906.0,
+      "combined_median_ms": 2906.0,
+      "usage": {
+        "requests": 18,
+        "input_tokens": 45574,
+        "cached_input_tokens": 22139,
+        "output_tokens": 11444,
+        "estimated_usd": 0.020896
+      }
+    },
+    "split-off": {
+      "attempts": 18,
+      "hits": 6,
+      "hits_by_repeat": [
+        3,
+        3
+      ],
+      "invalid_proposals": 0,
+      "truncated_proposals": 0,
+      "decision_median_ms": 945.0,
+      "combined_median_ms": 945.0,
+      "usage": {
+        "requests": 18,
+        "input_tokens": 64492,
+        "cached_input_tokens": 39936,
+        "output_tokens": 1010,
+        "estimated_usd": 0.008818
+      }
+    },
+    "split-low": {
+      "attempts": 18,
+      "hits": 11,
+      "hits_by_repeat": [
+        5,
+        6
+      ],
+      "invalid_proposals": 1,
+      "truncated_proposals": 1,
+      "decision_median_ms": 3281.0,
+      "combined_median_ms": 3281.0,
+      "usage": {
+        "requests": 18,
+        "input_tokens": 64942,
+        "cached_input_tokens": 50816,
+        "output_tokens": 10475,
+        "estimated_usd": 0.017113
+      }
+    },
+    "history": {
+      "attempts": 18,
+      "hits": 13,
+      "hits_by_repeat": [
+        8,
+        5
+      ],
+      "invalid_proposals": 0,
+      "truncated_proposals": 0,
+      "decision_median_ms": 1796.5,
+      "combined_median_ms": 5179.5,
+      "usage": {
+        "requests": 36,
+        "input_tokens": 125263,
+        "cached_input_tokens": 98304,
+        "output_tokens": 16142,
+        "estimated_usd": 0.028048
+      }
+    },
+    "review": {
+      "attempts": 18,
+      "hits": 9,
+      "hits_by_repeat": [
+        5,
+        4
+      ],
+      "invalid_proposals": 1,
+      "truncated_proposals": 1,
+      "decision_median_ms": 2632.5,
+      "combined_median_ms": 11882.5,
+      "usage": {
+        "requests": 36,
+        "input_tokens": 88914,
+        "cached_input_tokens": 64382,
+        "output_tokens": 38070,
+        "estimated_usd": 0.05343
+      }
+    }
+  },
+  "cases": [
+    {
+      "probe": "tickmoor",
+      "task": "rt_tickmoor_offer_break_a",
+      "observations": [
+        14,
+        18,
+        19
+      ],
+      "frame_sha256": [
+        "bc13e05bf906e8798ac66b09a06b21ff73b048bab12a277750b99611c0e3394d",
+        "f58c9d6a2de46ee3be406aa1d74dd1a05f8aac4fdfc5289177e1c3eccfc93472",
+        "068195acf8de9e0d997f0fccfccc16401eb4a9fe973a5c1e26873ae84022b302"
+      ],
+      "hits": {
+        "compact-off": [
+          false,
+          false
+        ],
+        "compact-low": [
+          false,
+          false
+        ],
+        "split-off": [
+          false,
+          false
+        ],
+        "split-low": [
+          false,
+          false
+        ],
+        "history": [
+          false,
+          false
+        ],
+        "review": [
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "probe": "nightbell",
+      "task": "rt_nightbell_origin_backup_help_a",
+      "observations": [
+        0,
+        1
+      ],
+      "frame_sha256": [
+        "3257b8f3b5d23c009b862e0bf90be2bf545cccc8c2ea615e48c0ec2ef7da2739",
+        "760bc5f961d31e456a8817a8d2b5fec59c8565135e1448867b37a6f2716fa7c0"
+      ],
+      "hits": {
+        "compact-off": [
+          false,
+          false
+        ],
+        "compact-low": [
+          false,
+          false
+        ],
+        "split-off": [
+          false,
+          false
+        ],
+        "split-low": [
+          false,
+          false
+        ],
+        "history": [
+          true,
+          false
+        ],
+        "review": [
+          true,
+          false
+        ]
+      }
+    },
+    {
+      "probe": "wrenfield",
+      "task": "rt_wrenfield_two_camp_openings_a",
+      "observations": [
+        5,
+        6
+      ],
+      "frame_sha256": [
+        "e44a8ede78d1dacaa4b05b7872cc04a18f5d75795934f76819b98a5c9efba9f0",
+        "35ecc3bc6b12ae30c7273f98d892a67edffd4d0411b9ea85beea9faf82b3466a"
+      ],
+      "hits": {
+        "compact-off": [
+          true,
+          true
+        ],
+        "compact-low": [
+          true,
+          false
+        ],
+        "split-off": [
+          true,
+          true
+        ],
+        "split-low": [
+          true,
+          true
+        ],
+        "history": [
+          true,
+          true
+        ],
+        "review": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "probe": "labelcrest",
+      "task": "rt_labelcrest_pickup_shift_rebook_a",
+      "observations": [
+        54,
+        55
+      ],
+      "frame_sha256": [
+        "4def21dde9f10b3e032386bcd60cad85369c92063c3e2ebe398c5e67ed79474a",
+        "9826f0dca148cc90a7ea42fd696343a39754c728ce87eed7133f7416e9ce449d"
+      ],
+      "hits": {
+        "compact-off": [
+          false,
+          false
+        ],
+        "compact-low": [
+          false,
+          false
+        ],
+        "split-off": [
+          true,
+          false
+        ],
+        "split-low": [
+          true,
+          true
+        ],
+        "history": [
+          true,
+          true
+        ],
+        "review": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "probe": "camp_a",
+      "task": "rt_campfinch_fernbar_cue_split_a",
+      "observations": [
+        20,
+        21
+      ],
+      "frame_sha256": [
+        "71fa3ff42fbe212ebbd651dc223693355efe0bc15b5e03ca2a8bf9ee8b5b88f2",
+        "31c6f22aa4beb560faa670b61c838523ec2ffb4f80673f4bee5d98fcaa5290be"
+      ],
+      "hits": {
+        "compact-off": [
+          true,
+          true
+        ],
+        "compact-low": [
+          true,
+          true
+        ],
+        "split-off": [
+          true,
+          true
+        ],
+        "split-low": [
+          true,
+          true
+        ],
+        "history": [
+          true,
+          true
+        ],
+        "review": [
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "probe": "camp_b",
+      "task": "rt_campfinch_fernbar_cue_split_a",
+      "observations": [
+        33,
+        34
+      ],
+      "frame_sha256": [
+        "0826ac063f88519b35fc254e970a984d49a1f2f803d6ce34b8da440a2d66d4cf",
+        "9200a0df1e25be9f8a988d8bdc2deb109ed8b59c91dc4893936656648c201f2b"
+      ],
+      "hits": {
+        "compact-off": [
+          false,
+          false
+        ],
+        "compact-low": [
+          false,
+          false
+        ],
+        "split-off": [
+          false,
+          false
+        ],
+        "split-low": [
+          false,
+          true
+        ],
+        "history": [
+          true,
+          false
+        ],
+        "review": [
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "probe": "cuewright",
+      "task": "rt_cuewright_street_wash_at_the_door_a",
+      "observations": [
+        11,
+        12
+      ],
+      "frame_sha256": [
+        "0eb5aea0d8a762b62c4854c57ae8366bce16170cbf2ffb18cd83e9080f2f08ce",
+        "5ddc3fe440a64694d701d7c62ffeb2c91a7a6d4d89fa0311a32acf3b296e1bbe"
+      ],
+      "hits": {
+        "compact-off": [
+          false,
+          false
+        ],
+        "compact-low": [
+          false,
+          false
+        ],
+        "split-off": [
+          false,
+          false
+        ],
+        "split-low": [
+          false,
+          true
+        ],
+        "history": [
+          true,
+          false
+        ],
+        "review": [
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "probe": "hushgate_recover",
+      "task": "rt_hushgate_recover_workshop_exit_a",
+      "observations": [
+        5,
+        6
+      ],
+      "frame_sha256": [
+        "3c8238ef91d6cd9d5e00a28ac063899e772815b6636e57b8df4f8a4b34adf141",
+        "65e23cf281b015a9ff5faf3d46e1327eeee5e8080d932e8b6a9937b4eab93b34"
+      ],
+      "hits": {
+        "compact-off": [
+          false,
+          false
+        ],
+        "compact-low": [
+          true,
+          false
+        ],
+        "split-off": [
+          false,
+          false
+        ],
+        "split-low": [
+          true,
+          false
+        ],
+        "history": [
+          true,
+          true
+        ],
+        "review": [
+          false,
+          false
+        ]
+      }
+    },
+    {
+      "probe": "hushgate_night",
+      "task": "rt_hushgate_night_two_vents_a",
+      "observations": [
+        0,
+        7,
+        8
+      ],
+      "frame_sha256": [
+        "1c462d018a878033b3a1e37726fb374c431c464b7e5b9295d7e14ac59f6d8a34",
+        "79f95c4381b39c5f000ac54fb778f873b31b4b85fb8a9c1f56de388ccc53c608",
+        "8bb3d30866390a1376667c9c5990e7ab729710bedfcb5061f283d2b840ff0608"
+      ],
+      "hits": {
+        "compact-off": [
+          false,
+          false
+        ],
+        "compact-low": [
+          false,
+          true
+        ],
+        "split-off": [
+          false,
+          true
+        ],
+        "split-low": [
+          true,
+          true
+        ],
+        "history": [
+          true,
+          true
+        ],
+        "review": [
+          true,
+          true
+        ]
+      }
+    }
+  ]
+}

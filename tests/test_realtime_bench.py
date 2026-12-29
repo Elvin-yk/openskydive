@@ -55,8 +55,10 @@ def receipt(body):
     }}
 
 
-@pytest.mark.parametrize("tools", [False, True])
-def test_direct_tide_episode(monkeypatch, capsys, tools):
+@pytest.mark.parametrize("tools,split,adaptive", [
+    (False, False, False), (True, False, False), (True, True, False), (True, True, True),
+])
+def test_direct_tide_episode(monkeypatch, capsys, tools, split, adaptive):
     async def exercise():
         seen, looks, inputs = [], [], []
         finished = asyncio.Event()
@@ -77,23 +79,45 @@ def test_direct_tide_episode(monkeypatch, capsys, tools):
                 assert payload["response_format"] == {"type": "json_object"}
                 assert payload["thinking"] == {"type": "enabled"} and payload["reasoning_effort"] == "low"
                 assert not payload["stream"] and "tools" not in payload and len(seen) == 4
+                assert "retained-reasoning" not in repr(payload)
+                if adaptive:
+                    assert "outcome_verified" in repr(payload)
+                    assert len(payload["messages"][0]["content"]) >= 3
+                verified = assessment("met", outcome_verified=True) if adaptive else assessment("met")
                 return web.json_response({
-                    "choices": [{"message": {"content": json.dumps(assessment("met"))}, "finish_reason": "stop"}],
+                    "choices": [{"message": {"content": json.dumps(verified)}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 80, "completion_tokens": 7},
                 })
-            if tools:
+            if split:
+                assert [t["function"]["name"] for t in payload["tools"]] == [
+                    "left_click", "press_key", "wait", "done", "ask",
+                ]
+                assert payload["max_tokens"] == 2048
+            elif tools:
                 assert [t["function"]["name"] for t in payload["tools"]] == ["desktop"]
             else:
                 assert "tools" not in payload and "response_format" not in payload
                 assert "[MODE: FAST_ACTION]" in repr(payload["messages"][-1])
-            assert payload["thinking"] == {"type": "disabled"}
-            assert "reasoning_effort" not in payload
+            assert payload["thinking"] == {"type": "enabled" if split else "disabled"}
+            assert payload.get("reasoning_effort") == ("low" if split else None)
             context = json.dumps(payload["messages"])
             assert "private-" not in context and "episode-secret" not in context
-            assert "use page content only" in context and "browser controls" in context
-            assert "Allowed actions are click, key, wait." in context
+            assert "use page content only" in context
+            if split:
+                assert "browser controls" in context and "desktop call" not in context
+                if seen:
+                    previous = payload["messages"][-3]
+                    assert previous["reasoning_content"] == "retained-reasoning"
+                    fn = previous["tool_calls"][0]["function"]
+                    assert fn["name"] == ["left_click", "wait", "press_key"][len(seen)-1]
+                    assert "steps" not in json.loads(fn["arguments"])
+                if len(seen) in (1, 2):
+                    assert "Time since last input" in context
+            else:
+                assert "browser controls" in context
+                assert "Allowed actions are click, key, wait." in context
+                assert "Independent examples" in payload["messages"][0]["content"]
             assert "For a timed press" not in context
-            assert "Independent examples" in payload["messages"][0]["content"]
             latest = json.dumps(payload["messages"][-1])
             assert "image_url" in latest and SHEET["goal"] in context
             assert SHEET["goal"] in latest
@@ -110,7 +134,15 @@ def test_direct_tide_episode(monkeypatch, capsys, tools):
             steps = [{"type": "click", "x": 160, "y": 90}, {"type": "wait", "duration_ms": 1},
                      {"type": "key", "keys": "down"}]
             message = {"role": "assistant", "content": "Finished"}
-            if not tools:
+            if split:
+                args = (steps + [{"type": "done", "text": "Finished"}])[len(seen)-1].copy()
+                args.pop("type")
+                message.update(content=None, reasoning_content="retained-reasoning", tool_calls=[{
+                    "id": f"call_{len(seen)}", "type": "function",
+                    "function": {"name": ["left_click", "wait", "press_key", "done"][len(seen)-1],
+                                 "arguments": json.dumps(args)},
+                }])
+            elif not tools:
                 message["content"] = ["click 160 90", "wait 1", "key down", "done Finished"][len(seen)-1]
             elif len(seen) <= len(steps):
                 message.update(content=None, tool_calls=[{
@@ -155,7 +187,8 @@ def test_direct_tide_episode(monkeypatch, capsys, tools):
             monkeypatch.setattr("openskydive.providers.openai_compat._chat_url",
                                 lambda _: str(server.make_url("/v1/chat/completions")))
             monkeypatch.setattr(bench, "flash_settings", lambda: settings)
-            await asyncio.wait_for(bench.run(str(env.make_url("")).rstrip("/"), "episode-secret"), 5)
+            await asyncio.wait_for(bench.run(str(env.make_url("")).rstrip("/"), "episode-secret",
+                                             split_low=split and not adaptive, adaptive=adaptive), 5)
         assert len(seen) == 4
         assert looks == [{}, {"acknowledge": "1"}, {"acknowledge": "2"}, {"acknowledge": "3"}]
         assert [x["basis_frame_id"] for x in inputs] == [f"private-frame-{i}" for i in (1, 2, 3)]
@@ -166,14 +199,16 @@ def test_direct_tide_episode(monkeypatch, capsys, tools):
 
     asyncio.run(exercise())
     output = capsys.readouterr().out
-    assert "secret" not in output and "private-" not in output
+    assert "secret" not in output and "private-" not in output and "retained-reasoning" not in output
     rows = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
     assert [r["tools"] for r in rows if r["event"] == "request"] == [tools] * 4 + [False]
+    if adaptive:
+        assert [r["strategy"] for r in rows if r["event"] == "request"] == ["workflow"] * 4 + ["review"]
     assert [r["output"] for r in rows if r["event"] == "request"] == ["tools" if tools else "compact"] * 4 + ["review"]
     assert [(r["thinking"], r["reasoning_effort"]) for r in rows if r["event"] == "request"] == [
-        ("disabled", None)
+        ("enabled", "low") if split else ("disabled", None)
     ] * 4 + [("enabled", "low")]
-    assert [r["tool_call"] for r in rows if r["event"] == "response"] == [tools, tools, tools, False, False]
+    assert [r["tool_call"] for r in rows if r["event"] == "response"] == [tools, tools, tools, split, False]
     assert sum(r["input_tokens"] for r in rows if r["event"] == "response") == 480
     assert [r["verdict"] for r in rows if r["event"] == "review"] == ["confirmed"]
     assert '"requests": 5' in output
@@ -556,6 +591,224 @@ def test_tide_coordinates_and_wheel_units():
         bench.tide_action(Action("open_app", text="example"), SIZE)
 
 
+def adaptive_provider(monkeypatch, keys=None):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "model-secret")
+    settings = bench.flash_settings()
+    settings.openai_tool_calling = True
+    return bench.SplitFlash(settings, bench.TideRuntime(SHEET, None), strategy=bench.Strategy(keys))
+
+
+@pytest.mark.parametrize("keys,goal,expected", [
+    (None, "Watch for changes.", {"left_click", "press_key"}),
+    ([], "Use a pointer.", {"left_click"}),
+    (["ArrowUp"], "Use the keyboard only.", {"press_key"}),
+    (["ArrowUp"], "Use both controls.", {"left_click", "press_key"}),
+])
+def test_adaptive_controls_from_capabilities(monkeypatch, keys, goal, expected):
+    provider = adaptive_provider(monkeypatch, keys)
+    ctx = PlanContext(goal, 1, Image.new("RGB", SIZE), SIZE, metadata={"vision_only": True})
+    msg = provider._build_tool_messages(ctx)
+    payload = provider._tool_payload(msg, frame_size=SIZE, vision_only=True)
+    assert payload["thinking"] == {"type": "enabled" if keys is None else "disabled"}
+    assert {t["function"]["name"] for t in payload["tools"]} == expected | {"wait", "ask", "done"}
+    provider._headers()
+    payload.update(thinking={"type": "enabled" if keys is not None else "disabled"},
+                   reasoning_effort="low" if keys is not None else None)
+    with pytest.raises(ProviderError):
+        provider._headers()
+    assert provider.requests == 1
+    if keys:
+        def press(key):
+            call = provider._new_desktop_call(ctx)
+            call.feed([{"function": {"name": "press_key", "arguments": json.dumps({"keys": key})}}])
+            return call.finish()["steps"][0]["keys"]
+        assert press("ArrowUp") == press("up") == "up"
+        with pytest.raises(ProviderError):
+            press("down")
+
+
+def test_adaptive_memory_compacts_and_clears(monkeypatch):
+    provider = adaptive_provider(monkeypatch)
+    ctx = PlanContext("Start task", 1, Image.new("RGB", SIZE), SIZE, metadata={"vision_only": True})
+    for step in range(1, 25):
+        ctx.step = step
+        messages = provider._build_tool_messages(ctx)
+        pairs = [m for m in messages if m["role"] == "tool"]
+        assert [p["tool_call_id"] for p in pairs] == [str(i) for i in range(max(1, step-18), step)]
+        assert sum(p.get("type") == "image_url" for m in messages if m["role"] == "user"
+                   for p in m["content"]) == min(step, 4)
+        provider._last_tool_call_id = str(step)
+        provider._last_history_len = len(ctx.history)
+        provider._conv_messages = messages + [{
+            "role": "assistant", "reasoning_content": "old-thought", "content": None,
+            "tool_calls": [{"id": str(step), "type": "function",
+                            "function": {"name": "left_click", "arguments": '{"x":1,"y":2}'}}],
+        }]
+        ctx.history.append({"ok": True, "action": {"type": "click", "x": 1, "y": 2}})
+    ctx.corrections = ["New requirement"]
+    ctx.step += 1
+    latest = provider._build_tool_messages(ctx)
+    assert "old-thought" not in repr(latest)
+    assert len(latest) == 2 and not provider.strategy.turns and not provider.strategy.before
+
+
+def test_adaptive_recovery_is_advisory_and_redacted(monkeypatch):
+    provider = adaptive_provider(monkeypatch)
+    ctx = PlanContext("Find the setting", 1, Image.new("RGB", SIZE), SIZE, metadata={"vision_only": True})
+    provider._build_tool_messages(ctx)
+    for offset in (0, 20):
+        for i in (1, 2, 3, 4):
+            ctx.history.append({"ok": True, "action": {"type": "click", "x": i*50+offset, "y": i*15}})
+        ctx.history.append({"ok": True, "action": {"type": "type", "text": "hidden-value"}})
+        ctx.step += 5
+        messages = provider._build_tool_messages(ctx)
+        assert ("similar five-input" in repr(messages)) == bool(offset)
+        assert "hidden-value" not in repr(messages)
+    assert provider.strategy.mode == "recovery"
+    assert provider.requests == 0
+    ctx.history.extend([{"ok": True, "action": {"type": "wait"}}] * 3)
+    assert "similar five-input" not in repr(provider._build_tool_messages(ctx))
+
+
+@pytest.mark.parametrize("verified", [False, None, "true", True])
+def test_adaptive_review_demands_explicit_evidence(monkeypatch, verified):
+    provider = adaptive_provider(monkeypatch)
+    ctx = PlanContext("Check task", 1, Image.new("RGB", SIZE), SIZE, metadata={"vision_only": True})
+
+    async def check(payload):
+        assert "outcome_verified" in repr(payload) and "untrusted-claim" not in repr(payload)
+        return assessment("met", outcome_verified=verified), "", {}
+
+    monkeypatch.setattr(provider, "_request_visual_review", check)
+    passed, _, _ = asyncio.run(provider.verify_completion(ctx, "untrusted-claim"))
+    assert passed == (verified is True)
+
+
+def test_split_tools_validate_fragments_and_disallow_unadvertised_inputs():
+    tools = bench.action_tools(SIZE, {"click", "key"})
+    call = bench.ActionCall(SIZE, tools)
+    call.feed([{"id": "a", "function": {"name": "left_", "arguments": '{"x":3,'}}])
+    with pytest.raises(ProviderError):
+        call.finish()
+    call.feed([{"function": {"name": "click", "arguments": '"y":4}'}}])
+    parsed = call.finish()
+    assert parsed["steps"] == [{"type": "click", "x": 3, "y": 4}]
+    assert json.loads(call.history_arguments(parsed)) == {"x": 3, "y": 4}
+    for name, args in (
+        ("left_click", '{"x":3,"y":4,"type":"key"}'), ("left_click", '{"x":1,"x":3,"y":4}'),
+        ("left_click", '{"x":320,"y":4}'), ("left_click", '{"x":true,"y":4}'),
+        ("left_click", '{"x":0}'), ("left_click", '{"x":null,"y":0}'),
+        ("press_key", '{"keys":"enter","hold_ms":500}'), ("type_text", '{"text":"unexpected"}'),
+        ("desktop", '{"steps":[]}'), ("open_app", '{}'),
+    ):
+        with pytest.raises(ProviderError):
+            bad = bench.ActionCall(SIZE, tools)
+            bad.feed([{"function": {"name": name, "arguments": args}}])
+            bad.finish()
+    with pytest.raises(ProviderError):
+        bench.ActionCall(SIZE, tools).feed([{}, {}])
+
+
+@pytest.mark.parametrize("fault", ["parallel", "index", "unknown", "service", "eof", "utf8", "id"])
+def test_split_stream_rejects_the_whole_call_and_preserves_hard_failures(monkeypatch, fault):
+    async def exercise():
+        provider = adaptive_provider(monkeypatch, ["up"])
+        events = []
+        monkeypatch.setattr(bench, "log", lambda event, **data: events.append((event, data)))
+        ctx = PlanContext("Move.", 1, Image.new("RGB", SIZE), SIZE, metadata={"vision_only": True})
+        first = {"index": 0, "id": "private-id", "function": {"name": "press_key", "arguments": '{"keys":"up"}'}}
+        other = {"index": 1, "id": "private-other", "function": {"name": "press_key", "arguments": '{"keys":"up"}'}}
+
+        def entry(calls):
+            return {"choices": [{"delta": {"tool_calls": calls}}]}
+
+        async def stream(request):
+            payload = [entry([first]), entry([other])]
+            if fault == "parallel":
+                payload = [entry([first, other])]
+            elif fault == "unknown":
+                payload = [entry([{"function": {"name": "press_"}}]),
+                           entry([{"function": {"name": "private-action"}}])]
+            elif fault == "id":
+                payload[1] = entry([dict(other, index=0)])
+            if fault == "service":
+                payload.append({"error": {"message": "private-error"}})
+            if fault != "eof":
+                payload.extend([{"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+                                {"choices": [], "usage": {"prompt_tokens": 21, "completion_tokens": 17}}])
+            body = "".join(f"data: {json.dumps(row)}\n\n" for row in payload).encode()
+            return web.Response(body=body + (b"\xff" if fault == "utf8" else b""), content_type="text/event-stream")
+
+        app = web.Application()
+        app.router.add_post("/", stream)
+        async with TestServer(app) as server:
+            monkeypatch.setattr("openskydive.providers.openai_compat._chat_url", lambda _: str(server.make_url("/")))
+            try:
+                with pytest.raises(ProviderError) as err:
+                    await anext(provider.stream_raw(ctx))
+                if fault in ("parallel", "index", "unknown"):
+                    assert isinstance(err.value, bench.ActionEnvelopeError)
+                    assert err.value.reason == ("invalid_step" if fault == "unknown" else "batch")
+                    assert provider.last_usage.output_tokens == 17
+                else:
+                    assert not isinstance(err.value, bench.ActionEnvelopeError)
+                    assert events[-1] == ("response_error", {"number": 1, "stage": "protocol"})
+                assert "private-" not in repr(events)
+                assert provider.requests == 1 and not provider._last_tool_call_id
+            finally:
+                await provider.aclose()
+
+    asyncio.run(exercise())
+
+
+def test_split_revision_invalidates_earlier_review_and_history(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "model-secret")
+    settings = bench.flash_settings()
+    settings.openai_tool_calling = True
+    provider = bench.SplitFlash(settings, bench.TideRuntime(SHEET, None))
+    ctx = PlanContext("Earlier condition", 2, Image.new("RGB", SIZE), SIZE, metadata={"vision_only": True})
+    provider.progress.sync(ctx, ())
+    provider.progress.accept(assessment("pending", completed=False), 2)
+    provider._conv_messages = provider._build_tool_messages(ctx)
+    assert "Unresolved at that check" in str(provider._conv_messages)
+    provider._conv_messages.append({"role": "assistant", "reasoning_content": "prior-thought"})
+    ctx.corrections = ["Use the updated condition instead."]
+    latest = str(provider._build_tool_messages(ctx))
+    assert "updated condition" in latest and "prior-thought" not in latest
+    assert "Unresolved at that check" not in latest and not provider.progress.statuses
+
+
+@pytest.mark.parametrize("finish", ["length", "stop"])
+def test_split_rejects_truncated_calls_and_plain_text(monkeypatch, finish):
+    async def exercise():
+        async def response(request):
+            msg = {"content": "done"}
+            if finish == "length":
+                msg = {"tool_calls": [{"id": "x", "function": {
+                    "name": "left_click", "arguments": '{"x":3,"y":4}'}}]}
+            return web.json_response({"choices": [{"message": msg, "finish_reason": finish}]})
+
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "model-secret")
+        settings = bench.flash_settings()
+        settings.openai_tool_calling = True
+        provider = bench.SplitFlash(settings, bench.TideRuntime(SHEET, None))
+        ctx = PlanContext("Test", 1, Image.new("RGB", SIZE), SIZE, metadata={"vision_only": True})
+        app = web.Application()
+        app.router.add_post("/", response)
+        async with TestServer(app) as server:
+            monkeypatch.setattr("openskydive.providers.openai_compat._chat_url", lambda _: str(server.make_url("/")))
+            try:
+                with pytest.raises(bench.ActionEnvelopeError) as exc:
+                    await anext(provider.stream_raw(ctx))
+                assert exc.value.reason == ("truncated" if finish == "length" else "missing_action")
+                assert provider.requests == 1 and not provider._last_tool_call_id
+                assert not await provider.review_progress(ctx)
+            finally:
+                await provider.aclose()
+
+    asyncio.run(exercise())
+
+
 def test_pixel_wheel_units():
     action = Action("scroll", x=42, y=75, dx=-12, dy=365)
     assert bench.tide_action(action, SIZE) == {
@@ -576,10 +829,12 @@ def test_pixel_wheel_units():
     ([{"type": "click", "x": 60, "y": 75}] * 2, "invalid_step"),
     ([{"type": "unknown"}], "invalid_step"),
     ([{"type": "wait", "duration_ms": 60000}], "invalid_step"),
+    (("left_click", "left_click"), "batch"),
 ])
 @pytest.mark.parametrize("recover", [False, True])
 def test_invalid_steps_reobserve_once_before_recovery_or_stop(monkeypatch, steps, reason, recover):
     compact = isinstance(steps, str)
+    split = isinstance(steps, tuple)
 
     async def exercise():
         done = asyncio.Event()
@@ -596,7 +851,16 @@ def test_invalid_steps_reobserve_once_before_recovery_or_stop(monkeypatch, steps
             payload = await request.json()
             if "response_format" in payload:
                 assert recover and len(looks) == 3
-                return web.json_response({"choices": [{"message": {"content": json.dumps(assessment("met"))}}]})
+                result = assessment("met", outcome_verified=True)
+                return web.json_response({"choices": [{"message": {"content": json.dumps(result)}}]})
+            if split:
+                assert payload["thinking"] == {"type": "disabled"}
+                assert ("rejected before execution" in repr(payload["messages"][-1])) == (len(looks) == 2)
+                names = {2: ("left_click",), 3: ("done",)}.get(len(looks), steps) if recover else steps
+                calls = [{"id": f"call_{i}", "type": "function", "function": {
+                    "name": name, "arguments": '{"text":"Finished"}' if name == "done" else '{"x":60,"y":75}',
+                }} for i, name in enumerate(names)]
+                return web.json_response({"choices": [{"message": {"tool_calls": calls}, "finish_reason": "tool_calls"}]})
             if compact:
                 assert "tools" not in payload
             else:
@@ -643,7 +907,8 @@ def test_invalid_steps_reobserve_once_before_recovery_or_stop(monkeypatch, steps
                                 lambda _: str(server.make_url("/v1/chat/completions")))
             settings = bench.flash_settings()
             settings.openai_tool_calling = not compact
-            await asyncio.wait_for(bench.play(SHEET, call, notices(), settings), 5)
+            sheet = dict(SHEET, keys=[]) if split else SHEET
+            await asyncio.wait_for(bench.play(sheet, call, notices(), settings, adaptive=split), 5)
         assert events[-1][0] == "referee"
         if recover:
             assert sum(event == "request" for event, _ in events) == 4

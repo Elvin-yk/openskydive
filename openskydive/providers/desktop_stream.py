@@ -141,8 +141,8 @@ class DesktopCall:
     """Accumulate a bounded call. A valid prefix never authorizes an action."""
 
     def __init__(self, *, vision_only: bool, frame_size: tuple[int, int] | None = None,
-                 expected_name: str = "desktop") -> None:
-        self.expected_name = expected_name
+                 expected_name: str | tuple[str, ...] = "desktop") -> None:
+        self.expected_names = (expected_name,) if isinstance(expected_name, str) else expected_name
         self.frame_size = frame_size
         self.vision_only = vision_only
         self.call_id = ""
@@ -168,16 +168,20 @@ class DesktopCall:
         if any(value is not None and not isinstance(value, str) for value in (name, fragment)):
             raise ProviderError("Invalid desktop function delta.")
         self.name += name or ""
-        if not self.expected_name.startswith(self.name):
-            raise ProviderError(f"Unexpected function, expected {self.expected_name}.")
+        if not any(name.startswith(self.name) for name in self.expected_names):
+            raise ProviderError(f"Unexpected function, expected {' or '.join(self.expected_names)}.")
         if self._args.tell() + len(fragment or "") > MAX_ARGUMENT_CHARS:
             raise ProviderError("Desktop arguments exceed the size limit.")
         self._args.write(fragment or "")
 
     def arguments(self) -> str:
-        if self.name != self.expected_name:
-            raise ProviderError(f"Incomplete {self.expected_name} tool call.")
+        if self.name not in self.expected_names:
+            raise ProviderError(f"Incomplete {' or '.join(self.expected_names)} tool call.")
         return self._args.getvalue()
+
+    def history_arguments(self, parsed: dict[str, Any]) -> str:
+        """Serialize an already validated call in its original tool schema."""
+        return json.dumps(parsed, ensure_ascii=False)
 
     def finish(self, *, drawing: bool = False) -> dict[str, Any]:
         return decode_desktop(self.arguments(), vision_only=self.vision_only, frame_size=self.frame_size,

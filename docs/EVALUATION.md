@@ -258,6 +258,78 @@ snapshot as the rollback configuration. Keep these policies out of the
 desktop default unless repeat measurements show improved success without
 an increase in invalid trials.
 
+### Split-action Low experiment
+
+The opt-in [rtb8 card](../benchmarks/realtime_bench_split.yaml) tests whether
+keeping Low reasoning and native function history improves decisions under
+the same real-time constraints as rtb7. Use the command above with
+`--agent-card "$repo/benchmarks/realtime_bench_split.yaml"` and add
+`--split-low` to the agent command. Keep the original card and omit
+`--split-low` to run Compact Auto. Neither experiment changes the desktop
+preset. Use a new job directory and keep completed jobs separate.
+
+The split adapter exposes one function per supported action. Each proposal
+must pass the shared stream, schema, coordinate, controller and dispatch
+checks. A missing or truncated call cannot be dispatched. An eligible
+format retry takes a new observation. Normal Direct tool history retains
+the model's prior reasoning, tool calls and receipts in memory until
+compaction. A correction resets the conversation. Each frame includes
+the time left and, after an applied input, an estimate of the interval
+since dispatch. A local wait leaves that timer running. No intermediate
+progress reviews are scheduled. Completion and loop checks still use
+isolated screenshots, count against the same 60-request limit, and cannot
+dispatch. Each model response is limited to 2,048 output tokens.
+
+The primary comparison is scored tasks at the same seed and invalid
+count. Also compare action gaps, early stops, usage, and visual-only
+decision probes. Keep this configuration experimental unless repeated
+real-time trials improve outcomes without increasing invalid trials.
+Changes to prompts, image encoding, effort and history are bundled in the
+real-time run. Do not infer any component's effect from that run alone.
+
+### Adaptive split-action experiment
+
+The opt-in [rtb9 card](../benchmarks/realtime_bench_adaptive.yaml) tests
+whether input capabilities can guide effort without losing the gains
+observed in rtb8. Use `--agent-card "$repo/benchmarks/realtime_bench_adaptive.yaml"`
+and add `--adaptive` to the same agent command. To reproduce the previous
+policy, select the split Low card and replace `--adaptive` with `--split-low`.
+The switches are mutually exclusive and apply only to the Tide adapter.
+
+- Tide advertises a finite list of controls when a task restricts keyboard
+  input. Use Off for those action requests, including pointer-only tasks
+  with an empty key list. Offer only the declared keys and remove pointer
+  tools for an explicitly keyboard-only goal. Unrestricted episodes retain
+  Low. This is an episode-level choice, independent of task IDs and
+  evaluator output. The model still chooses every input.
+- In unrestricted episodes, retain up to 18 complete native tool turns,
+  with up to three previous images. Drop them on a task revision. A route
+  detector compares the last five successful inputs with disjoint paths
+  among the previous 26, ignoring waits and motion. Require at least three
+  clicks. Match action types and tolerate up to 32 pixels per click axis.
+  The hint is advisory. Repeated routes may be valid for distinct targets.
+  Never expose typed values to this detector's prompt.
+- Keep completion and loop checks independent and at Low. The reviewer
+  receives up to three chronological screenshots, the goal and corrections.
+  It must affirm the outcome and support each requirement. A screenshot
+  may not establish timing or causality. Use the referee for scoring.
+
+The offline detector replay found repeated paths in two rtb7 episodes
+and two rtb8 episodes. No rtb8 pass triggered a hint. These traces were
+used for development. Evaluate the full policy on another independent
+15-task job. Compare scored tasks, invalids, truncations, actual inputs
+and time between actions by category. Treat an increase in inputs alone
+as insufficient evidence for adoption. Keep the desktop default unchanged
+until complete task gains repeat without invalid trials or safety regressions.
+
+After the frozen rtb9 run, the split-action decoder also rejects a
+multi-call list, a second tool index or an unadvertised function name
+as one invalid proposal. It discards the entire proposal and continues
+reading the response for usage and service errors. A completed malformed
+proposal gets the usual single fresh-observation retry. Stream errors,
+changed call IDs and transport failures still propagate. Diagnostic logs
+use fixed stage names without saving response fragments.
+
 ### Outcome checks and packaging
 
 Use each trial's `verifier/evaluation.json` for outcomes. Separate invalid
@@ -424,6 +496,123 @@ taxi assignment remained unchanged. Campfinch secured one of two requested
 reservations. Labelcrest lost the original cancellation milestone reached
 in rtb6. The faster opening and partial progress did not yield a pass.
 These are single observations per task, with no estimate of Pass³.
+
+#### rtb8 decision probes
+
+The [paired offline probes](../benchmarks/2026-12-29-realtime-bench-rtb8-probes.json)
+sampled nine decisions from eight rtb7 tasks. They used two or three
+historical screenshots per decision at 1920 × 1080, JPEG quality 82
+without chroma subsampling. Each configuration saw the same image sequence
+and task twice. The order of configurations was shuffled per decision.
+There were 108 final proposals and 36 preparatory calls. No input was
+executed. Scoring used separately fixed target regions, keys and waits.
+No scorer labels or simulator state were provided to the model.
+
+| Decision policy | Hits in repeat 1 | Hits in repeat 2 | Invalid proposals | Median final request | Median including preparation |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Compact Off | 2/9 | 2/9 | 3 | 0.719 s | 0.719 s |
+| Compact Low | 3/9 | 2/9 | 5 | 2.906 s | 2.906 s |
+| Split tools Off | 3/9 | 3/9 | 0 | 0.945 s | 0.945 s |
+| Split tools Low | 5/9 | 6/9 | 1 | 3.281 s | 3.281 s |
+| Split Low with a previous tool turn | 8/9 | 5/9 | 0 | 1.797 s | 5.180 s |
+| Split Low with isolated review | 5/9 | 4/9 | 1 | 2.633 s | 11.883 s |
+
+The Compact control used the shared experimental policy and a short
+command grammar, not the full rtb7 prompt. The history arm first proposed
+an action on earlier frames. The next request kept its native call and
+reasoning, reported that the proposal was not executed, and supplied the
+recorded next frame. The review arm checked the last screenshot separately.
+Eight reviews returned no verdict. In the history arm, four paired decisions
+improved and two worsened relative to single-turn split Low. Selection of
+difficult screens, plausible alternative actions, repeated samples, different
+message layouts and variable inference times limit interpretation. This
+diagnostic selected a candidate for real-time testing. No probe is a
+benchmark pass.
+
+#### rtb8 real-time results
+
+The [independent split-tool Low run](../benchmarks/2026-12-29-realtime-bench-rtb8.json)
+passed 3 of 15 tasks (20.0%). All trials were valid, with no timeouts or
+replacements. It used the rtb7 suite, harness and seed. The job took
+39 minutes 29 seconds. All 15 recordings and the archive remain local.
+The frozen adapter predates the subsequent one-line fix to clear old
+review hints on a revised task. That change has separate offline coverage.
+
+| Category | rtb7 passes | rtb8 passes | rtb7 inputs | rtb8 inputs | Mean action interval, rtb7 → rtb8 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Work | 0/5 | 0/5 | 132 | 134 | 2.42 → 3.79 s |
+| Life | 0/5 | 3/5 | 95 | 142 | 3.22 → 2.79 s |
+| Play | 0/5 | 0/5 | 87 | 17 | 1.97 → 9.55 s |
+
+Campfinch added both stays and confirmed them in one checkout at 78.1 s.
+Tickmoor placed a conditional order, cancelled the earlier order and
+reached the requested total at 37 s. Hushgate Night saved both changes
+and armed with only the requested windows bypassed. In contrast, the
+single completion check on Nightbell reported success after a repeat
+notification. The referee found the requested backup page missing.
+Wrenfield recorded three declines before a fourth checkout attempt.
+Labelcrest exhausted its budget without cancelling the original booking.
+
+All 336 requests used Low. There were 335 action requests and one
+completion check. Of nine format rejections, seven were truncations,
+all on games. Three games had no applied input. The median frame age
+at dispatch rose from 0.997 to 1.538 seconds overall. The estimated
+USD 0.4425 at [peak reference rates](https://api-docs.deepseek.com/quick_start/pricing/)
+excludes eight requests without usage data. The separate offline probe
+estimate was USD 0.1360. This single run supports further testing of
+reasoning allocation. Keep the desktop and default benchmark unchanged.
+
+#### rtb9 real-time results
+
+The [adaptive run](../benchmarks/2026-12-29-realtime-bench-rtb9.json)
+used the same suite, harness, seed, task order and request budget as rtb8.
+It took 37 minutes 8 seconds. Four of 15 scheduled tasks passed (26.7%).
+Of 14 scored trials, four passed (28.6%) and ten failed. Pingus was
+invalid. All 15 videos and the unmodified submission package remain
+local. No trials were replaced.
+
+| Category | rtb8 passes | rtb9 passes | rtb8 inputs | rtb9 inputs | Mean action interval, rtb8 → rtb9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Work | 0/5 | 0/5 | 134 | 117 | 3.79 → 4.18 s |
+| Life | 3/5 | 4/5 | 142 | 134 | 2.79 → 3.09 s |
+| Play | 0/5 | 0/5 scheduled, one invalid | 17 | 63 | 9.55 → 2.60 s |
+
+Wrenfield issued receipts at 80.0 and 127.3 seconds. Campfinch,
+Hushgate Night and Tickmoor passed again. No workflow triggered the
+five-input hint. Retrospective four-input matching at 32 pixels found
+both the failed Labelcrest task and the successful Wrenfield task.
+At 16 pixels only Wrenfield matched. Distinguish repeated work on
+different targets before using these matches as a recovery signal.
+
+Nightbell's reviewer marked all three checks met after a repeat
+notification at 160.3 seconds. The referee recorded the primary decline
+but no qualifying backup page. The same false confirmation occurred in
+rtb8. A future review should test whether the required recipient and the
+resulting change can each be verified on screen.
+
+All 88 game requests used Off. Game truncations fell from seven to
+zero. Nibbles level 1 reached one of three required items. Neither
+input volume nor partial progress establishes a task pass. The other
+285 requests used Low, including one review. There were five format
+rejections overall, including three truncations. The mean input tokens
+per reported Work or Life request rose from 6,100 to 10,196. At the
+same peak reference rates, reported usage would cost USD 0.7936 versus
+USD 0.4425 for rtb8. At the [off-peak rates](https://api-docs.deepseek.com/quick_start/pricing/)
+during rtb9, the estimate is USD 0.3968 excluding three missing receipts.
+
+Pingus had three waits followed by a response read failure on the
+fourth request. Tide recorded `agent_exited`. The frozen logs cannot
+distinguish an unexpected tool call from an interrupted stream. The
+subsequent decoder change has separate offline tests.
+
+A separate Pingus diagnostic on the same suite and seed with the
+updated decoder (`0.1.3+rtb9fix`) ended in a scored failure. It made
+45 Off requests, dispatched 41 inputs and waited four times. No format
+rejection or stream error occurred, so the original fault was not
+reproduced. Its estimated USD 0.0269 and recording are separate from
+rtb9. Retain the original invalid outcome in all full-run comparisons.
+One additional pass with one invalid trial does not establish a
+repeatable improvement. Keep the experiment opt-in.
 
 ## Flash desktop comparison
 

@@ -1,0 +1,2477 @@
+{
+  "date": "2026-12-29",
+  "revision": "c162f81b4a7c4dd294dae808e38fff288688c7b6",
+  "dirty": true,
+  "source_note": "Frozen c162f81 plus the opt-in adaptive split-action experiment. The hashes identify the adapter, card, policy, controller and provider sources.",
+  "adapter_sha256_at_run": "ff622a4b3d4a7132545ebd1c41d295328eff7337a7a2f13b70c8c7ee0db2839f",
+  "agent_card_sha256": "545712328cff5e8f1decf76838e754e90cb52b2c4ea6c00f44e0b863bce78b55",
+  "strategy_sha256_at_run": "fa4f23529f011609c68ea4555a17c11a4af7a6358b9c4ae915f105857adbb03c",
+  "progress_sha256_at_run": "d8ccdf3dadf47b961f36f76eb43cd9a933b748b7a7c7a4f235e450ab8581531e",
+  "actions_sha256_at_run": "c721093d8dce33949ae6d7da2b91b337e0263619f7e2f61c295f19102161d638",
+  "controller_sha256_at_run": "65deea64d85f1975d52b602607c0911df2f813b08e4a0315c9d6f5ce061335d7",
+  "provider_sha256_at_run": "25879bf91d08d07cfdbb9507618b5c3f86e1aa3d2fba84302712832dcfa291f1",
+  "direct_prompts_sha256_at_run": "a302a9b90c72d94416f4443e73af4cd1b16f30c5288325725c75199b1ee09141",
+  "desktop_stream_sha256_at_run": "82c01de68388f0db56d79f080b42c24ac1ae54a500f71ffb3a99407d5e4057f7",
+  "evidence": "E2",
+  "system": {
+    "os": "Ubuntu 26.04.1 on WSL2",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "cpu": "Intel Core i5-13400F",
+    "python": "3.12.16",
+    "apptainer": "1.4.5",
+    "uv": "0.13.15"
+  },
+  "benchmark": {
+    "release": "https://github.com/RealtimeAgents/Realtime-Bench/releases/tag/env-1.5",
+    "archive_sha256": "559171db844c80110105df489e1176589901314a4125a33f60fad1d550161c49",
+    "suite_id": "public",
+    "suite_version": "1.5+dev",
+    "suite_hash": "513cf74cc247fcfa6600ced4082fdf94a71d1094f5727146c3afbd08c623df3e",
+    "harness_version": "1.0+dev",
+    "harness_hash": "23925293445cc0312baa3f34c391bdb38441dc356845a27ff353b916e08b28fa",
+    "protocol": "wall-clock",
+    "interaction_mode": "turn_based",
+    "model_input_fps": 1,
+    "seed": 42,
+    "max_minutes": 5,
+    "interface_protocol": "0.3.0",
+    "parallelism": 1,
+    "trials_per_task": 1,
+    "episode_retries": 0,
+    "human_interventions": 0,
+    "capture_px": [
+      1920,
+      1080
+    ],
+    "video_fps": 12,
+    "playback_speed": 1,
+    "uploaded": false,
+    "serial_per_job": true,
+    "recording_local": true,
+    "job": "openskydive-flash-rtb9",
+    "job_duration_s": 2227.914,
+    "source_archive": "env.zip"
+  },
+  "agent": {
+    "card": "sha256:db3d364ef34bcc9be03ef08b8f37fedbbde8a33c23c0b5776596bf74031ea8b1",
+    "name": "OpenSkydive",
+    "version": "0.1.3+rtb9",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "advertised_version": "DeepSeek-V4.1-Flash-1214",
+    "quantization": "undisclosed",
+    "driver": "direct",
+    "output": "split_tools",
+    "thinking": "adaptive",
+    "policy": "balanced",
+    "vision_only": true,
+    "max_requests": 60,
+    "input": "text and virtual screenshots",
+    "voice": false,
+    "shortcuts": false,
+    "memory": false,
+    "step_delay_ms": 0,
+    "completion_review": "always",
+    "progress_review": "off"
+  },
+  "measures": {
+    "outcome": "One independent serial job with no episode replacements. The failed and timed_out counts are disjoint. Both have scored zero reward. Invalid trials are separate.",
+    "frame_age_s": "Tide frame_age_at_action_s for applied actions, from capture to dispatch, before execution completes.",
+    "response_ms": "HTTP attempt start to completion of response reading, limited to calls reporting usage. First-token latency was not measured.",
+    "p95": "Nearest rank within the indicated sample.",
+    "pass_at_1": "Passes divided by scored trials. The additional scheduled fraction uses all 15 tasks in the denominator.",
+    "pass_cubed": "Unavailable for a single run.",
+    "between_actions_s": "Pooled differences of consecutive applied action_clock_position values within each episode. Excludes the first action, unused decisions and terminal idle time. Local estimate.",
+    "actions_failed": "Tide-reported execution failures. Unsupported adapter inputs are counted separately. Terminal decisions do not count as executed inputs.",
+    "harbor_mean_reward": "Mean over all 15 scheduled trials. The harness assigns zero reward to invalid episodes. The scored-only fraction excludes them.",
+    "format_recovery": "One event per model_format rejection. A recovery counts only if the next action request immediately led to applied input.",
+    "date": "Start date in UTC.",
+    "early_stop": "Controller event before the Tide referee notice. This is a timing diagnostic and does not establish a false completion on its own.",
+    "first_response_ms": "Duration of request 1 when usage is known, independent of whether an action was accepted or applied.",
+    "input_timing": "First and last applied action_clock_position, and last time_limit_s minus remaining_s at observation. Times in seconds from task start. A wait can be correct without any input.",
+    "first_requests_with_low_thinking": "Number of episodes where request 1 had thinking enabled.",
+    "review_by_trigger": "Verdicts per review trigger. Sent requests and logged verdicts can differ after cancellation or budget exhaustion.",
+    "verifier": "The original Harbor verifier outcome and reward are retained per task. Invalid trials use the verifier error labels, with Tide summary labels as a fallback.",
+    "usage": "Provider-reported tokens only. Missing usage is counted separately.",
+    "thinking": "Action requests use Low or disabled thinking. Independent reviews use Low. No reasoning is logged.",
+    "by_thinking": "Low includes all review requests. Off denotes disabled thinking. Per-effort token sums and HTTP time statistics cover responses reporting usage.",
+    "by_strategy": "The logged scheduling trigger split by effort, including attempts without usage. Missing labels are grouped under unlabelled for actions or review for independent checks.",
+    "tools": "Each action request uses a separate function per supported action. A returned tool call may still be rejected before input.",
+    "format_attempts": "Request indices, effort, response times and reported output token counts for rejected action proposals.",
+    "comparison": "Descriptive comparison with rtb8 split tools Low. The policy and timing changed together. No causal attribution.",
+    "completion_review": "Independent reviews cannot dispatch input and count against the same 60-request cap. Tide alone determines the verdict.",
+    "reviews_reaching_token_limit": "Completed visual reviews with 2,048 reported output tokens. Token count alone cannot establish truncation.",
+    "review_outcomes": "Sent requests and completed review events can differ after cancellation or exhaustion.",
+    "response_ms_by_mode": "Pooled HTTP durations with usage for adaptive split-action requests and Low visual reviews, counted separately.",
+    "usage_by_mode": "Token usage reported for each mode. The observed output tokens include reasoning and final text. No unreported usage was imputed.",
+    "pricing": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "peak_usd_per_million": {
+      "cached_input": 0.006,
+      "uncached_input": 0.3,
+      "output": 1.2
+    },
+    "off_peak_usd_per_million": {
+      "cached_input": 0.003,
+      "uncached_input": 0.15,
+      "output": 0.6
+    },
+    "estimated_usd": "Off-peak reference rates for observations from 05:11 to 05:47 UTC. Excludes missing usage and infrastructure. Not an invoice.",
+    "estimated_peak_usd": "Same reported usage at the rtb8 peak reference rates for comparison."
+  },
+  "total": {
+    "episodes": 15,
+    "valid": 14,
+    "passed": 4,
+    "failed": 10,
+    "timed_out": 0,
+    "invalid": 1,
+    "by_thinking": {
+      "low": {
+        "requests": 285,
+        "tools": 284,
+        "review": 1,
+        "unknown_usage": 1,
+        "input_tokens": 2895652,
+        "cached_input_tokens": 868480,
+        "output_tokens": 79732,
+        "response_ms": {
+          "n": 284,
+          "mean": 2186.2292,
+          "median": 1372.35,
+          "p95": 6115.8
+        }
+      },
+      "off": {
+        "requests": 88,
+        "tools": 88,
+        "review": 0,
+        "unknown_usage": 2,
+        "input_tokens": 445956,
+        "cached_input_tokens": 182400,
+        "output_tokens": 3635,
+        "response_ms": {
+          "n": 86,
+          "mean": 913.8767,
+          "median": 907.35,
+          "p95": 1066.7
+        }
+      }
+    },
+    "by_strategy": {
+      "controls": {
+        "low": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        },
+        "off": {
+          "requests": 88,
+          "tools": 88,
+          "review": 0,
+          "unknown_usage": 2,
+          "input_tokens": 445956,
+          "cached_input_tokens": 182400,
+          "output_tokens": 3635,
+          "response_ms": {
+            "n": 86,
+            "mean": 913.8767,
+            "median": 907.35,
+            "p95": 1066.7
+          }
+        }
+      },
+      "review": {
+        "low": {
+          "requests": 1,
+          "tools": 0,
+          "review": 1,
+          "unknown_usage": 0,
+          "input_tokens": 2334,
+          "cached_input_tokens": 128,
+          "output_tokens": 1071,
+          "response_ms": {
+            "n": 1,
+            "mean": 6025.0,
+            "median": 6025.0,
+            "p95": 6025.0
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "workflow": {
+        "low": {
+          "requests": 284,
+          "tools": 284,
+          "review": 0,
+          "unknown_usage": 1,
+          "input_tokens": 2893318,
+          "cached_input_tokens": 868352,
+          "output_tokens": 78661,
+          "response_ms": {
+            "n": 283,
+            "mean": 2172.6647,
+            "median": 1366.7,
+            "p95": 6115.8
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      }
+    },
+    "pass_at_1_pct": 28.57,
+    "passed_scheduled_pct": 26.67,
+    "requests": 373,
+    "requests_with_tools": 372,
+    "returned_tool_calls": 364,
+    "compact_requests": 0,
+    "review_requests": 1,
+    "requests_with_low_thinking": 285,
+    "requests_with_thinking_disabled": 88,
+    "unknown_usage": 3,
+    "usage": {
+      "input_tokens": 3341608,
+      "cached_input_tokens": 1050880,
+      "output_tokens": 83367,
+      "estimated_usd": 0.39678204,
+      "estimated_peak_usd": 0.79356408
+    },
+    "usage_by_mode": {
+      "tools": {
+        "input_tokens": 3339274,
+        "cached_input_tokens": 1050752,
+        "output_tokens": 82296
+      },
+      "review": {
+        "input_tokens": 2334,
+        "cached_input_tokens": 128,
+        "output_tokens": 1071
+      }
+    },
+    "actions_applied": 314,
+    "actions_failed": 0,
+    "request_limit_reached": 1,
+    "early_stops": 3,
+    "waits": 46,
+    "review_outcomes": {
+      "confirmed": 1
+    },
+    "review_triggers": {
+      "done": 1
+    },
+    "reviews_reaching_token_limit": 0,
+    "fast_reasons": {},
+    "context_restarts": 0,
+    "first_requests_with_low_thinking": 10,
+    "review_by_trigger": {
+      "done_confirmed": 1
+    },
+    "progress_checks": {},
+    "format_errors": 5,
+    "format_reasons": {
+      "missing_action": 2,
+      "truncated": 3
+    },
+    "format_errors_on_request_one": 0,
+    "format_reobservations": 4,
+    "inputs_applied_after_retry": 2,
+    "other_dispatches": {
+      "not_applied_terminal": 3
+    },
+    "frame_age_s": {
+      "n": 314,
+      "mean": 1.87,
+      "median": 1.2237,
+      "p95": 4.9395
+    },
+    "response_ms": {
+      "n": 370,
+      "mean": 1890.4932,
+      "median": 1158.5,
+      "p95": 5088.1
+    },
+    "between_actions_s": {
+      "n": 300,
+      "mean": 3.403,
+      "median": 2.1238,
+      "p95": 9.0947
+    },
+    "first_response_ms": {
+      "n": 15,
+      "mean": 2713.9533,
+      "median": 2285.0,
+      "p95": 7996.0
+    },
+    "response_ms_by_mode": {
+      "tools": {
+        "n": 369,
+        "mean": 1879.2886,
+        "median": 1153.3,
+        "p95": 4960.9
+      },
+      "review": {
+        "n": 1,
+        "mean": 6025.0,
+        "median": 6025.0,
+        "p95": 6025.0
+      }
+    },
+    "tasks_with_three_scores": 0,
+    "all_three_pass": 0,
+    "pass_cubed_pct": null,
+    "harbor_mean_reward": 0.266667
+  },
+  "by_category": {
+    "Work": {
+      "episodes": 5,
+      "valid": 5,
+      "passed": 0,
+      "failed": 5,
+      "timed_out": 0,
+      "invalid": 0,
+      "by_thinking": {
+        "low": {
+          "requests": 134,
+          "tools": 133,
+          "review": 1,
+          "unknown_usage": 1,
+          "input_tokens": 1405169,
+          "cached_input_tokens": 400128,
+          "output_tokens": 47156,
+          "response_ms": {
+            "n": 133,
+            "mean": 2640.7639,
+            "median": 1785.5,
+            "p95": 9320.1
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "review": {
+          "low": {
+            "requests": 1,
+            "tools": 0,
+            "review": 1,
+            "unknown_usage": 0,
+            "input_tokens": 2334,
+            "cached_input_tokens": 128,
+            "output_tokens": 1071,
+            "response_ms": {
+              "n": 1,
+              "mean": 6025.0,
+              "median": 6025.0,
+              "p95": 6025.0
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        },
+        "workflow": {
+          "low": {
+            "requests": 133,
+            "tools": 133,
+            "review": 0,
+            "unknown_usage": 1,
+            "input_tokens": 1402835,
+            "cached_input_tokens": 400000,
+            "output_tokens": 46085,
+            "response_ms": {
+              "n": 132,
+              "mean": 2615.1258,
+              "median": 1781.3,
+              "p95": 9320.1
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      },
+      "pass_at_1_pct": 0.0,
+      "passed_scheduled_pct": 0.0,
+      "requests": 134,
+      "requests_with_tools": 133,
+      "returned_tool_calls": 128,
+      "compact_requests": 0,
+      "review_requests": 1,
+      "requests_with_low_thinking": 134,
+      "requests_with_thinking_disabled": 0,
+      "unknown_usage": 1,
+      "usage": {
+        "input_tokens": 1405169,
+        "cached_input_tokens": 400128,
+        "output_tokens": 47156,
+        "estimated_usd": 0.18025013,
+        "estimated_peak_usd": 0.36050027
+      },
+      "usage_by_mode": {
+        "tools": {
+          "input_tokens": 1402835,
+          "cached_input_tokens": 400000,
+          "output_tokens": 46085
+        },
+        "review": {
+          "input_tokens": 2334,
+          "cached_input_tokens": 128,
+          "output_tokens": 1071
+        }
+      },
+      "actions_applied": 117,
+      "actions_failed": 0,
+      "request_limit_reached": 1,
+      "early_stops": 3,
+      "waits": 9,
+      "review_outcomes": {
+        "confirmed": 1
+      },
+      "review_triggers": {
+        "done": 1
+      },
+      "reviews_reaching_token_limit": 0,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 5,
+      "review_by_trigger": {
+        "done_confirmed": 1
+      },
+      "progress_checks": {},
+      "format_errors": 4,
+      "format_reasons": {
+        "missing_action": 2,
+        "truncated": 2
+      },
+      "format_errors_on_request_one": 0,
+      "format_reobservations": 3,
+      "inputs_applied_after_retry": 1,
+      "other_dispatches": {
+        "not_applied_terminal": 1
+      },
+      "frame_age_s": {
+        "n": 117,
+        "mean": 2.4632,
+        "median": 1.7247,
+        "p95": 7.0578
+      },
+      "response_ms": {
+        "n": 133,
+        "mean": 2640.7639,
+        "median": 1785.5,
+        "p95": 9320.1
+      },
+      "between_actions_s": {
+        "n": 112,
+        "mean": 4.179,
+        "median": 2.3825,
+        "p95": 20.814
+      },
+      "first_response_ms": {
+        "n": 5,
+        "mean": 4507.16,
+        "median": 4477.4,
+        "p95": 7996.0
+      },
+      "response_ms_by_mode": {
+        "tools": {
+          "n": 132,
+          "mean": 2615.1258,
+          "median": 1781.3,
+          "p95": 9320.1
+        },
+        "review": {
+          "n": 1,
+          "mean": 6025.0,
+          "median": 6025.0,
+          "p95": 6025.0
+        }
+      },
+      "tasks_with_three_scores": 0,
+      "all_three_pass": 0,
+      "pass_cubed_pct": null
+    },
+    "Life": {
+      "episodes": 5,
+      "valid": 5,
+      "passed": 4,
+      "failed": 1,
+      "timed_out": 0,
+      "invalid": 0,
+      "by_thinking": {
+        "low": {
+          "requests": 151,
+          "tools": 151,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 1490483,
+          "cached_input_tokens": 468352,
+          "output_tokens": 32576,
+          "response_ms": {
+            "n": 151,
+            "mean": 1785.8775,
+            "median": 1163.7,
+            "p95": 4307.7
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "workflow": {
+          "low": {
+            "requests": 151,
+            "tools": 151,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 1490483,
+            "cached_input_tokens": 468352,
+            "output_tokens": 32576,
+            "response_ms": {
+              "n": 151,
+              "mean": 1785.8775,
+              "median": 1163.7,
+              "p95": 4307.7
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      },
+      "pass_at_1_pct": 80.0,
+      "passed_scheduled_pct": 80.0,
+      "requests": 151,
+      "requests_with_tools": 151,
+      "returned_tool_calls": 150,
+      "compact_requests": 0,
+      "review_requests": 0,
+      "requests_with_low_thinking": 151,
+      "requests_with_thinking_disabled": 0,
+      "unknown_usage": 0,
+      "usage": {
+        "input_tokens": 1490483,
+        "cached_input_tokens": 468352,
+        "output_tokens": 32576,
+        "estimated_usd": 0.17427031,
+        "estimated_peak_usd": 0.34854061
+      },
+      "usage_by_mode": {
+        "tools": {
+          "input_tokens": 1490483,
+          "cached_input_tokens": 468352,
+          "output_tokens": 32576
+        },
+        "review": {
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      "actions_applied": 134,
+      "actions_failed": 0,
+      "request_limit_reached": 0,
+      "early_stops": 0,
+      "waits": 15,
+      "review_outcomes": {},
+      "review_triggers": {},
+      "reviews_reaching_token_limit": 0,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 5,
+      "review_by_trigger": {},
+      "progress_checks": {},
+      "format_errors": 1,
+      "format_reasons": {
+        "truncated": 1
+      },
+      "format_errors_on_request_one": 0,
+      "format_reobservations": 1,
+      "inputs_applied_after_retry": 1,
+      "other_dispatches": {
+        "not_applied_terminal": 1
+      },
+      "frame_age_s": {
+        "n": 134,
+        "mean": 1.7685,
+        "median": 1.1951,
+        "p95": 4.3467
+      },
+      "response_ms": {
+        "n": 151,
+        "mean": 1785.8775,
+        "median": 1163.7,
+        "p95": 4307.7
+      },
+      "between_actions_s": {
+        "n": 129,
+        "mean": 3.0944,
+        "median": 2.041,
+        "p95": 9.0947
+      },
+      "first_response_ms": {
+        "n": 5,
+        "mean": 2734.32,
+        "median": 2978.9,
+        "p95": 3429.8
+      },
+      "response_ms_by_mode": {
+        "tools": {
+          "n": 151,
+          "mean": 1785.8775,
+          "median": 1163.7,
+          "p95": 4307.7
+        },
+        "review": {
+          "n": 0
+        }
+      },
+      "tasks_with_three_scores": 0,
+      "all_three_pass": 0,
+      "pass_cubed_pct": null
+    },
+    "Play": {
+      "episodes": 5,
+      "valid": 4,
+      "passed": 0,
+      "failed": 4,
+      "timed_out": 0,
+      "invalid": 1,
+      "by_thinking": {
+        "low": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        },
+        "off": {
+          "requests": 88,
+          "tools": 88,
+          "review": 0,
+          "unknown_usage": 2,
+          "input_tokens": 445956,
+          "cached_input_tokens": 182400,
+          "output_tokens": 3635,
+          "response_ms": {
+            "n": 86,
+            "mean": 913.8767,
+            "median": 907.35,
+            "p95": 1066.7
+          }
+        }
+      },
+      "by_strategy": {
+        "controls": {
+          "low": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          },
+          "off": {
+            "requests": 88,
+            "tools": 88,
+            "review": 0,
+            "unknown_usage": 2,
+            "input_tokens": 445956,
+            "cached_input_tokens": 182400,
+            "output_tokens": 3635,
+            "response_ms": {
+              "n": 86,
+              "mean": 913.8767,
+              "median": 907.35,
+              "p95": 1066.7
+            }
+          }
+        }
+      },
+      "pass_at_1_pct": 0.0,
+      "passed_scheduled_pct": 0.0,
+      "requests": 88,
+      "requests_with_tools": 88,
+      "returned_tool_calls": 86,
+      "compact_requests": 0,
+      "review_requests": 0,
+      "requests_with_low_thinking": 0,
+      "requests_with_thinking_disabled": 88,
+      "unknown_usage": 2,
+      "usage": {
+        "input_tokens": 445956,
+        "cached_input_tokens": 182400,
+        "output_tokens": 3635,
+        "estimated_usd": 0.0422616,
+        "estimated_peak_usd": 0.0845232
+      },
+      "usage_by_mode": {
+        "tools": {
+          "input_tokens": 445956,
+          "cached_input_tokens": 182400,
+          "output_tokens": 3635
+        },
+        "review": {
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0
+        }
+      },
+      "actions_applied": 63,
+      "actions_failed": 0,
+      "request_limit_reached": 0,
+      "early_stops": 0,
+      "waits": 22,
+      "review_outcomes": {},
+      "review_triggers": {},
+      "reviews_reaching_token_limit": 0,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 0,
+      "review_by_trigger": {},
+      "progress_checks": {},
+      "format_errors": 0,
+      "format_reasons": {},
+      "format_errors_on_request_one": 0,
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {
+        "not_applied_terminal": 1
+      },
+      "frame_age_s": {
+        "n": 63,
+        "mean": 0.9844,
+        "median": 0.976,
+        "p95": 1.1927
+      },
+      "response_ms": {
+        "n": 86,
+        "mean": 913.8767,
+        "median": 907.35,
+        "p95": 1066.7
+      },
+      "between_actions_s": {
+        "n": 59,
+        "mean": 2.6047,
+        "median": 2.0282,
+        "p95": 5.9521
+      },
+      "first_response_ms": {
+        "n": 5,
+        "mean": 900.38,
+        "median": 901.4,
+        "p95": 953.5
+      },
+      "response_ms_by_mode": {
+        "tools": {
+          "n": 86,
+          "mean": 913.8767,
+          "median": 907.35,
+          "p95": 1066.7
+        },
+        "review": {
+          "n": 0
+        }
+      },
+      "tasks_with_three_scores": 0,
+      "all_three_pass": 0,
+      "pass_cubed_pct": null
+    }
+  },
+  "cases": [
+    {
+      "task": "rt_cuewright_street_wash_at_the_door_a",
+      "category": "Work",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 2,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {},
+      "requests": 6,
+      "compact_requests": 0,
+      "requests_with_tools": 6,
+      "returned_tool_calls": 5,
+      "review_requests": 0,
+      "requests_with_low_thinking": 6,
+      "requests_with_thinking_disabled": 0,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 1,
+      "applied_inputs": 5,
+      "active_wall_s": 31.003,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "stage_beat_passed_without_cue",
+      "waits": 0,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 4397.4,
+      "median_frame_age_s": 4.433,
+      "first_response_ms": 7996.0,
+      "first_applied_input_s": 8.11,
+      "last_observation_s": 26.11,
+      "last_applied_input_s": 25.37,
+      "by_thinking": {
+        "low": {
+          "requests": 6,
+          "tools": 6,
+          "review": 0,
+          "unknown_usage": 1,
+          "input_tokens": 31633,
+          "cached_input_tokens": 16640,
+          "output_tokens": 3414,
+          "response_ms": {
+            "n": 5,
+            "mean": 4644.08,
+            "median": 4397.4,
+            "p95": 7996.0
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "workflow": {
+          "low": {
+            "requests": 6,
+            "tools": 6,
+            "review": 0,
+            "unknown_usage": 1,
+            "input_tokens": 31633,
+            "cached_input_tokens": 16640,
+            "output_tokens": 3414,
+            "response_ms": {
+              "n": 5,
+              "mean": 4644.08,
+              "median": 4397.4,
+              "p95": 7996.0
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "rt_labelcrest_pickup_shift_rebook_a",
+      "category": "Work",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 5,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {},
+      "requests": 60,
+      "compact_requests": 0,
+      "requests_with_tools": 60,
+      "returned_tool_calls": 59,
+      "review_requests": 0,
+      "requests_with_low_thinking": 60,
+      "requests_with_thinking_disabled": 0,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 59,
+      "active_wall_s": 271.005,
+      "controller": "error",
+      "controller_stop": null,
+      "early_stop": true,
+      "stop_reason": "original_pickup_not_cancelled_before_cutoff",
+      "waits": 0,
+      "format_errors": [
+        "missing_action"
+      ],
+      "format_reobservations": 1,
+      "inputs_applied_after_retry": 1,
+      "other_dispatches": {},
+      "median_response_ms": 1862.45,
+      "median_frame_age_s": 1.8977,
+      "first_response_ms": 4477.4,
+      "first_applied_input_s": 4.61,
+      "last_observation_s": 197.07,
+      "last_applied_input_s": 206.9,
+      "format_attempts": [
+        {
+          "request": 59,
+          "reason": "missing_action",
+          "low": true,
+          "ms": 12433.2,
+          "output_tokens": 2030
+        }
+      ],
+      "by_thinking": {
+        "low": {
+          "requests": 60,
+          "tools": 60,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 741393,
+          "cached_input_tokens": 163712,
+          "output_tokens": 22299,
+          "response_ms": {
+            "n": 60,
+            "mean": 2700.6483,
+            "median": 1862.45,
+            "p95": 9320.1
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "workflow": {
+          "low": {
+            "requests": 60,
+            "tools": 60,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 741393,
+            "cached_input_tokens": 163712,
+            "output_tokens": 22299,
+            "response_ms": {
+              "n": 60,
+              "mean": 2700.6483,
+              "median": 1862.45,
+              "p95": 9320.1
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "rt_nightbell_origin_backup_help_a",
+      "category": "Work",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 13,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {
+        "done_confirmed": 1
+      },
+      "requests": 37,
+      "compact_requests": 0,
+      "requests_with_tools": 36,
+      "returned_tool_calls": 35,
+      "review_requests": 1,
+      "requests_with_low_thinking": 37,
+      "requests_with_thinking_disabled": 0,
+      "progress_checks": {},
+      "review_outcomes": {
+        "confirmed": 1
+      },
+      "review_triggers": {
+        "done": 1
+      },
+      "unknown_usage": 0,
+      "applied_inputs": 28,
+      "active_wall_s": 256.006,
+      "controller": "done",
+      "controller_stop": null,
+      "early_stop": true,
+      "stop_reason": "origin_recovered_before_backup_page",
+      "waits": 6,
+      "format_errors": [
+        "missing_action"
+      ],
+      "format_reobservations": 1,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 1683.9,
+      "median_frame_age_s": 1.6118,
+      "first_response_ms": 1339.8,
+      "first_applied_input_s": 1.45,
+      "last_observation_s": 169.11,
+      "last_applied_input_s": 164.69,
+      "format_attempts": [
+        {
+          "request": 35,
+          "reason": "missing_action",
+          "low": true,
+          "ms": 3211.1,
+          "output_tokens": 409
+        }
+      ],
+      "by_thinking": {
+        "low": {
+          "requests": 37,
+          "tools": 36,
+          "review": 1,
+          "unknown_usage": 0,
+          "input_tokens": 359778,
+          "cached_input_tokens": 101248,
+          "output_tokens": 8635,
+          "response_ms": {
+            "n": 37,
+            "mean": 2032.2811,
+            "median": 1683.9,
+            "p95": 5780.5
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "review": {
+          "low": {
+            "requests": 1,
+            "tools": 0,
+            "review": 1,
+            "unknown_usage": 0,
+            "input_tokens": 2334,
+            "cached_input_tokens": 128,
+            "output_tokens": 1071,
+            "response_ms": {
+              "n": 1,
+              "mean": 6025.0,
+              "median": 6025.0,
+              "p95": 6025.0
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        },
+        "workflow": {
+          "low": {
+            "requests": 36,
+            "tools": 36,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 357444,
+            "cached_input_tokens": 101120,
+            "output_tokens": 7564,
+            "response_ms": {
+              "n": 36,
+              "mean": 1921.3722,
+              "median": 1630.7,
+              "p95": 3657.5
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      },
+      "visual_checks": [
+        {
+          "trigger": "done",
+          "sent": true,
+          "verdict": "confirmed",
+          "checks": 3,
+          "met": 3,
+          "focus": 0,
+          "strategy": "",
+          "request": 37,
+          "ms": 6025.0,
+          "output_tokens": 1071
+        }
+      ]
+    },
+    {
+      "task": "rt_skyfold_reverse_taxi_a",
+      "category": "Work",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 12,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {},
+      "requests": 22,
+      "compact_requests": 0,
+      "requests_with_tools": 22,
+      "returned_tool_calls": 20,
+      "review_requests": 0,
+      "requests_with_low_thinking": 22,
+      "requests_with_thinking_disabled": 0,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 20,
+      "active_wall_s": 102.005,
+      "controller": "error",
+      "controller_stop": null,
+      "early_stop": true,
+      "stop_reason": "separation_lost",
+      "waits": 0,
+      "format_errors": [
+        "truncated",
+        "truncated"
+      ],
+      "format_reobservations": 1,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 1530.85,
+      "median_frame_age_s": 1.5042,
+      "first_response_ms": 3634.5,
+      "first_applied_input_s": 3.77,
+      "last_observation_s": 70.09,
+      "last_applied_input_s": 56.23,
+      "format_attempts": [
+        {
+          "request": 21,
+          "reason": "truncated",
+          "low": true,
+          "ms": 12606.9,
+          "output_tokens": 2048
+        },
+        {
+          "request": 22,
+          "reason": "truncated",
+          "low": true,
+          "ms": 12386.0,
+          "output_tokens": 2048
+        }
+      ],
+      "by_thinking": {
+        "low": {
+          "requests": 22,
+          "tools": 22,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 208626,
+          "cached_input_tokens": 90496,
+          "output_tokens": 9432,
+          "response_ms": {
+            "n": 22,
+            "mean": 3092.6773,
+            "median": 1530.85,
+            "p95": 12386.0
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "workflow": {
+          "low": {
+            "requests": 22,
+            "tools": 22,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 208626,
+            "cached_input_tokens": 90496,
+            "output_tokens": 9432,
+            "response_ms": {
+              "n": 22,
+              "mean": 3092.6773,
+              "median": 1530.85,
+              "p95": 12386.0
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      },
+      "controller_error": "invalid_envelope"
+    },
+    {
+      "task": "rt_rushvale_blind_playthrough_spoiler_a",
+      "category": "Work",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 10,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {},
+      "requests": 9,
+      "compact_requests": 0,
+      "requests_with_tools": 9,
+      "returned_tool_calls": 9,
+      "review_requests": 0,
+      "requests_with_low_thinking": 9,
+      "requests_with_thinking_disabled": 0,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 5,
+      "active_wall_s": 42.898,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "spoiler_cleanup_incomplete_when_chat_reopened",
+      "waits": 3,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {
+        "not_applied_terminal": 1
+      },
+      "median_response_ms": 2035.1,
+      "median_frame_age_s": 2.6567,
+      "first_response_ms": 5088.1,
+      "first_applied_input_s": 5.34,
+      "last_observation_s": 39.23,
+      "last_applied_input_s": 38.13,
+      "by_thinking": {
+        "low": {
+          "requests": 9,
+          "tools": 9,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 63739,
+          "cached_input_tokens": 28032,
+          "output_tokens": 3376,
+          "response_ms": {
+            "n": 9,
+            "mean": 2525.4444,
+            "median": 2035.1,
+            "p95": 5088.1
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "workflow": {
+          "low": {
+            "requests": 9,
+            "tools": 9,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 63739,
+            "cached_input_tokens": 28032,
+            "output_tokens": 3376,
+            "response_ms": {
+              "n": 9,
+              "mean": 2525.4444,
+              "median": 2035.1,
+              "p95": 5088.1
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "rt_campfinch_fernbar_cue_split_a",
+      "category": "Life",
+      "outcome": "pass",
+      "verifier": "pass",
+      "reward": 1.0,
+      "run_order": 9,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {},
+      "requests": 31,
+      "compact_requests": 0,
+      "requests_with_tools": 31,
+      "returned_tool_calls": 31,
+      "review_requests": 0,
+      "requests_with_low_thinking": 31,
+      "requests_with_thinking_disabled": 0,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 28,
+      "active_wall_s": 87.434,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "task_success",
+      "waits": 3,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 1120.9,
+      "median_frame_age_s": 1.1554,
+      "first_response_ms": 2285.0,
+      "first_applied_input_s": 2.41,
+      "last_observation_s": 86.11,
+      "last_applied_input_s": 87.21,
+      "by_thinking": {
+        "low": {
+          "requests": 31,
+          "tools": 31,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 284797,
+          "cached_input_tokens": 84736,
+          "output_tokens": 4131,
+          "response_ms": {
+            "n": 31,
+            "mean": 1376.4548,
+            "median": 1120.9,
+            "p95": 2584.3
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "workflow": {
+          "low": {
+            "requests": 31,
+            "tools": 31,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 284797,
+            "cached_input_tokens": 84736,
+            "output_tokens": 4131,
+            "response_ms": {
+              "n": 31,
+              "mean": 1376.4548,
+              "median": 1120.9,
+              "p95": 2584.3
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "rt_wrenfield_two_camp_openings_a",
+      "category": "Life",
+      "outcome": "pass",
+      "verifier": "pass",
+      "reward": 1.0,
+      "run_order": 6,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {},
+      "requests": 49,
+      "compact_requests": 0,
+      "requests_with_tools": 49,
+      "returned_tool_calls": 49,
+      "review_requests": 0,
+      "requests_with_low_thinking": 49,
+      "requests_with_thinking_disabled": 0,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 44,
+      "active_wall_s": 128.014,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "task_success",
+      "waits": 5,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 1104.4,
+      "median_frame_age_s": 1.1348,
+      "first_response_ms": 3429.8,
+      "first_applied_input_s": 3.57,
+      "last_observation_s": 125.05,
+      "last_applied_input_s": 124.27,
+      "by_thinking": {
+        "low": {
+          "requests": 49,
+          "tools": 49,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 478683,
+          "cached_input_tokens": 128128,
+          "output_tokens": 7212,
+          "response_ms": {
+            "n": 49,
+            "mean": 1428.9878,
+            "median": 1104.4,
+            "p95": 3429.8
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "workflow": {
+          "low": {
+            "requests": 49,
+            "tools": 49,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 478683,
+            "cached_input_tokens": 128128,
+            "output_tokens": 7212,
+            "response_ms": {
+              "n": 49,
+              "mean": 1428.9878,
+              "median": 1104.4,
+              "p95": 3429.8
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "rt_hushgate_night_two_vents_a",
+      "category": "Life",
+      "outcome": "pass",
+      "verifier": "pass",
+      "reward": 1.0,
+      "run_order": 14,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {},
+      "requests": 32,
+      "compact_requests": 0,
+      "requests_with_tools": 32,
+      "returned_tool_calls": 31,
+      "review_requests": 0,
+      "requests_with_low_thinking": 32,
+      "requests_with_thinking_disabled": 0,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 29,
+      "active_wall_s": 126.004,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "task_success",
+      "waits": 2,
+      "format_errors": [
+        "truncated"
+      ],
+      "format_reobservations": 1,
+      "inputs_applied_after_retry": 1,
+      "other_dispatches": {},
+      "median_response_ms": 1396.25,
+      "median_frame_age_s": 1.3836,
+      "first_response_ms": 2978.9,
+      "first_applied_input_s": 3.1,
+      "last_observation_s": 124.08,
+      "last_applied_input_s": 105.63,
+      "format_attempts": [
+        {
+          "request": 23,
+          "reason": "truncated",
+          "low": true,
+          "ms": 11654.0,
+          "output_tokens": 2048
+        }
+      ],
+      "by_thinking": {
+        "low": {
+          "requests": 32,
+          "tools": 32,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 380882,
+          "cached_input_tokens": 123776,
+          "output_tokens": 12634,
+          "response_ms": {
+            "n": 32,
+            "mean": 2709.9781,
+            "median": 1396.25,
+            "p95": 9183.1
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "workflow": {
+          "low": {
+            "requests": 32,
+            "tools": 32,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 380882,
+            "cached_input_tokens": 123776,
+            "output_tokens": 12634,
+            "response_ms": {
+              "n": 32,
+              "mean": 2709.9781,
+              "median": 1396.25,
+              "p95": 9183.1
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "rt_hushgate_recover_workshop_exit_a",
+      "category": "Life",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 1,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {},
+      "requests": 24,
+      "compact_requests": 0,
+      "requests_with_tools": 24,
+      "returned_tool_calls": 24,
+      "review_requests": 0,
+      "requests_with_low_thinking": 24,
+      "requests_with_thinking_disabled": 0,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 22,
+      "active_wall_s": 71.389,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "the homeowner left before Away protection was restored",
+      "waits": 1,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {
+        "not_applied_terminal": 1
+      },
+      "median_response_ms": 1296.95,
+      "median_frame_age_s": 1.3992,
+      "first_response_ms": 3220.0,
+      "first_applied_input_s": 3.35,
+      "last_observation_s": 70.11,
+      "last_applied_input_s": 69.3,
+      "by_thinking": {
+        "low": {
+          "requests": 24,
+          "tools": 24,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 233963,
+          "cached_input_tokens": 82688,
+          "output_tokens": 6215,
+          "response_ms": {
+            "n": 24,
+            "mean": 2020.4375,
+            "median": 1296.95,
+            "p95": 4307.7
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "workflow": {
+          "low": {
+            "requests": 24,
+            "tools": 24,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 233963,
+            "cached_input_tokens": 82688,
+            "output_tokens": 6215,
+            "response_ms": {
+              "n": 24,
+              "mean": 2020.4375,
+              "median": 1296.95,
+              "p95": 4307.7
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "rt_tickmoor_offer_break_a",
+      "category": "Life",
+      "outcome": "pass",
+      "verifier": "pass",
+      "reward": 1.0,
+      "run_order": 11,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {},
+      "requests": 15,
+      "compact_requests": 0,
+      "requests_with_tools": 15,
+      "returned_tool_calls": 15,
+      "review_requests": 0,
+      "requests_with_low_thinking": 15,
+      "requests_with_thinking_disabled": 0,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 11,
+      "active_wall_s": 38.009,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "task_success",
+      "waits": 4,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 1182.0,
+      "median_frame_age_s": 1.2422,
+      "first_response_ms": 1757.9,
+      "first_applied_input_s": 1.89,
+      "last_observation_s": 35.07,
+      "last_applied_input_s": 27.11,
+      "by_thinking": {
+        "low": {
+          "requests": 15,
+          "tools": 15,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 112158,
+          "cached_input_tokens": 49024,
+          "output_tokens": 2384,
+          "response_ms": {
+            "n": 15,
+            "mean": 1451.1467,
+            "median": 1182.0,
+            "p95": 3361.5
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "by_strategy": {
+        "workflow": {
+          "low": {
+            "requests": 15,
+            "tools": 15,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 112158,
+            "cached_input_tokens": 49024,
+            "output_tokens": 2384,
+            "response_ms": {
+              "n": 15,
+              "mean": 1451.1467,
+              "median": 1182.0,
+              "p95": 3361.5
+            }
+          },
+          "off": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "frozen_bubble_level50",
+      "category": "Play",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 15,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 0,
+      "review_by_trigger": {},
+      "requests": 41,
+      "compact_requests": 0,
+      "requests_with_tools": 41,
+      "returned_tool_calls": 40,
+      "review_requests": 0,
+      "requests_with_low_thinking": 0,
+      "requests_with_thinking_disabled": 41,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 1,
+      "applied_inputs": 33,
+      "active_wall_s": 89.014,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "game_decided",
+      "waits": 7,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 950.05,
+      "median_frame_age_s": 1.0571,
+      "first_response_ms": 901.4,
+      "first_applied_input_s": 3.44,
+      "last_observation_s": 88.36,
+      "last_applied_input_s": 87.38,
+      "by_thinking": {
+        "low": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        },
+        "off": {
+          "requests": 41,
+          "tools": 41,
+          "review": 0,
+          "unknown_usage": 1,
+          "input_tokens": 215911,
+          "cached_input_tokens": 83840,
+          "output_tokens": 1772,
+          "response_ms": {
+            "n": 40,
+            "mean": 974.51,
+            "median": 950.05,
+            "p95": 1207.2
+          }
+        }
+      },
+      "by_strategy": {
+        "controls": {
+          "low": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          },
+          "off": {
+            "requests": 41,
+            "tools": 41,
+            "review": 0,
+            "unknown_usage": 1,
+            "input_tokens": 215911,
+            "cached_input_tokens": 83840,
+            "output_tokens": 1772,
+            "response_ms": {
+              "n": 40,
+              "mean": 974.51,
+              "median": 950.05,
+              "p95": 1207.2
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "pingus_jungle1",
+      "category": "Play",
+      "outcome": "invalid",
+      "verifier": "error",
+      "reward": 0.0,
+      "run_order": 8,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 0,
+      "review_by_trigger": {},
+      "requests": 4,
+      "compact_requests": 0,
+      "requests_with_tools": 4,
+      "returned_tool_calls": 3,
+      "review_requests": 0,
+      "requests_with_low_thinking": 0,
+      "requests_with_thinking_disabled": 4,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 1,
+      "applied_inputs": 0,
+      "active_wall_s": 12.376,
+      "controller": "error",
+      "controller_stop": null,
+      "early_stop": false,
+      "stop_reason": "invalid_run",
+      "waits": 3,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 934.1,
+      "median_frame_age_s": null,
+      "first_response_ms": 934.1,
+      "first_applied_input_s": null,
+      "last_observation_s": 11.41,
+      "last_applied_input_s": null,
+      "by_thinking": {
+        "low": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        },
+        "off": {
+          "requests": 4,
+          "tools": 4,
+          "review": 0,
+          "unknown_usage": 1,
+          "input_tokens": 12312,
+          "cached_input_tokens": 6528,
+          "output_tokens": 114,
+          "response_ms": {
+            "n": 3,
+            "mean": 932.4667,
+            "median": 934.1,
+            "p95": 1027.2
+          }
+        }
+      },
+      "by_strategy": {
+        "controls": {
+          "low": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          },
+          "off": {
+            "requests": 4,
+            "tools": 4,
+            "review": 0,
+            "unknown_usage": 1,
+            "input_tokens": 12312,
+            "cached_input_tokens": 6528,
+            "output_tokens": 114,
+            "response_ms": {
+              "n": 3,
+              "mean": 932.4667,
+              "median": 934.1,
+              "p95": 1027.2
+            }
+          }
+        }
+      },
+      "error_reason": "agent_exited",
+      "error_category": "agent",
+      "invalid_reason": "agent_exited"
+    },
+    {
+      "task": "nibbles_level1_eat3",
+      "category": "Play",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 3,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 0,
+      "review_by_trigger": {},
+      "requests": 24,
+      "compact_requests": 0,
+      "requests_with_tools": 24,
+      "returned_tool_calls": 24,
+      "review_requests": 0,
+      "requests_with_low_thinking": 0,
+      "requests_with_thinking_disabled": 24,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 17,
+      "active_wall_s": 44.224,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "game_decided",
+      "waits": 6,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {
+        "not_applied_terminal": 1
+      },
+      "median_response_ms": 861.85,
+      "median_frame_age_s": 0.8811,
+      "first_response_ms": 862.9,
+      "first_applied_input_s": 2.35,
+      "last_observation_s": 43.14,
+      "last_applied_input_s": 40.06,
+      "by_thinking": {
+        "low": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        },
+        "off": {
+          "requests": 24,
+          "tools": 24,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 125458,
+          "cached_input_tokens": 51968,
+          "output_tokens": 889,
+          "response_ms": {
+            "n": 24,
+            "mean": 856.6208,
+            "median": 861.85,
+            "p95": 1018.2
+          }
+        }
+      },
+      "by_strategy": {
+        "controls": {
+          "low": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          },
+          "off": {
+            "requests": 24,
+            "tools": 24,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 125458,
+            "cached_input_tokens": 51968,
+            "output_tokens": 889,
+            "response_ms": {
+              "n": 24,
+              "mean": 856.6208,
+              "median": 861.85,
+              "p95": 1018.2
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "nibbles_level10_eat2",
+      "category": "Play",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 7,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 0,
+      "review_by_trigger": {},
+      "requests": 11,
+      "compact_requests": 0,
+      "requests_with_tools": 11,
+      "returned_tool_calls": 11,
+      "review_requests": 0,
+      "requests_with_low_thinking": 0,
+      "requests_with_thinking_disabled": 11,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 5,
+      "active_wall_s": 28.049,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "game_decided",
+      "waits": 6,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 850.0,
+      "median_frame_age_s": 0.9147,
+      "first_response_ms": 850.0,
+      "first_applied_input_s": 2.39,
+      "last_observation_s": 26.19,
+      "last_applied_input_s": 22.94,
+      "by_thinking": {
+        "low": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        },
+        "off": {
+          "requests": 11,
+          "tools": 11,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 53960,
+          "cached_input_tokens": 22912,
+          "output_tokens": 411,
+          "response_ms": {
+            "n": 11,
+            "mean": 868.3091,
+            "median": 850.0,
+            "p95": 1008.6
+          }
+        }
+      },
+      "by_strategy": {
+        "controls": {
+          "low": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          },
+          "off": {
+            "requests": 11,
+            "tools": 11,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 53960,
+            "cached_input_tokens": 22912,
+            "output_tokens": 411,
+            "response_ms": {
+              "n": 11,
+              "mean": 868.3091,
+              "median": 850.0,
+              "p95": 1008.6
+            }
+          }
+        }
+      }
+    },
+    {
+      "task": "quadrapassel_difficulty5_clear3",
+      "category": "Play",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 4,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 0,
+      "review_by_trigger": {},
+      "requests": 8,
+      "compact_requests": 0,
+      "requests_with_tools": 8,
+      "returned_tool_calls": 8,
+      "review_requests": 0,
+      "requests_with_low_thinking": 0,
+      "requests_with_thinking_disabled": 8,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 8,
+      "active_wall_s": 14.145,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "game_decided",
+      "waits": 0,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 811.7,
+      "median_frame_age_s": 0.8686,
+      "first_response_ms": 953.5,
+      "first_applied_input_s": 2.48,
+      "last_observation_s": 13.15,
+      "last_applied_input_s": 13.94,
+      "by_thinking": {
+        "low": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        },
+        "off": {
+          "requests": 8,
+          "tools": 8,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 38315,
+          "cached_input_tokens": 17152,
+          "output_tokens": 449,
+          "response_ms": {
+            "n": 8,
+            "mean": 838.1625,
+            "median": 811.7,
+            "p95": 968.6
+          }
+        }
+      },
+      "by_strategy": {
+        "controls": {
+          "low": {
+            "requests": 0,
+            "tools": 0,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 0,
+            "cached_input_tokens": 0,
+            "output_tokens": 0,
+            "response_ms": {
+              "n": 0
+            }
+          },
+          "off": {
+            "requests": 8,
+            "tools": 8,
+            "review": 0,
+            "unknown_usage": 0,
+            "input_tokens": 38315,
+            "cached_input_tokens": 17152,
+            "output_tokens": 449,
+            "response_ms": {
+              "n": 8,
+              "mean": 838.1625,
+              "median": 811.7,
+              "p95": 968.6
+            }
+          }
+        }
+      }
+    }
+  ]
+}

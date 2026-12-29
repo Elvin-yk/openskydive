@@ -760,6 +760,7 @@ class OpenAICompatProvider(Provider):
     """Set reuse_connections for a task-scoped provider and await aclose at teardown."""
 
     name = "openai"
+    _retry_truncated_tool = False
 
     def __init__(
         self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "",
@@ -1544,6 +1545,10 @@ class OpenAICompatProvider(Provider):
             payload["stream_options"] = {"include_usage": True}
         return payload
 
+    def _new_desktop_call(self, ctx: PlanContext) -> DesktopCall:
+        return DesktopCall(vision_only=ctx.vision_only, frame_size=ctx.pixel_frame,
+                           expected_name="draw" if ctx.drawing else "desktop")
+
     async def _read_desktop_response(
         self, resp: aiohttp.ClientResponse, ctx: PlanContext, *, allow_tools: bool,
     ) -> tuple[str, DesktopCall | None]:
@@ -1578,7 +1583,8 @@ class OpenAICompatProvider(Provider):
                 raise ProviderError("Unexpected desktop response payload.")
             reason = choice.get("finish_reason")
             truncated = reason == "length" and (
-                ctx.drawing or (not allow_tools and (self._direct_compact or self._object_json or self._schema_json))
+                ctx.drawing or (allow_tools and self._retry_truncated_tool)
+                or (not allow_tools and (self._direct_compact or self._object_json or self._schema_json))
             )
             if reason == "tool_calls" and not allow_tools:
                 raise ProviderError("Unexpected tool call in a JSON response.")
@@ -1601,8 +1607,7 @@ class OpenAICompatProvider(Provider):
                 if not allow_tools:
                     raise ProviderError("Unexpected tool call in a JSON response.")
                 if call is None:
-                    call = DesktopCall(vision_only=ctx.vision_only, frame_size=ctx.pixel_frame,
-                                       expected_name="draw" if ctx.drawing else "desktop")
+                    call = self._new_desktop_call(ctx)
                 call.feed(calls)
             if reason == "tool_calls" and call is None:
                 raise ProviderError("Missing desktop tool call.")
@@ -1737,7 +1742,7 @@ class OpenAICompatProvider(Provider):
                             call_id = tool.call_id or f"call_{ctx.step}"
                             call = {
                                 "id": call_id, "type": "function",
-                                "function": {"name": "desktop", "arguments": json.dumps(parsed_args, ensure_ascii=False)},
+                                "function": {"name": tool.name, "arguments": tool.history_arguments(parsed_args)},
                             }
                             thought = str(parsed_args.get("thought") or "").strip()
                             message = str(parsed_args.get("message") or reply_text or "").strip()
