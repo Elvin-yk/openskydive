@@ -23,7 +23,7 @@ A new profile opens a short guide in the ordinary desktop mode. On macOS it show
 
 **Watch a demo** restarts the client with `--demo`, which selects the scripted virtual desktop. Choose **Leave the demo and use the real desktop** in the tray menu to return.
 
-While a task runs with the HUD collapsed, a strip next to the orb shows the step and a Stop button.
+While a task runs with the HUD collapsed, a strip next to the orb shows the step and a Stop button. The view inside the orb moves only while the app listens, transcribes or runs a task.
 
 ## Connect an API
 
