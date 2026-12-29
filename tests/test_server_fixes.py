@@ -9,6 +9,8 @@ from openskydive.config import Settings
 from openskydive.server import Hub, WsClient, create_app
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 def make_app(tmp_path, **kwargs):
     settings = kwargs.pop("settings", Settings(provider="mock", step_delay_ms=0, cursor_speed=0, fps=10))
@@ -35,12 +37,12 @@ def test_voice_reply_is_bound_to_one_question_and_keeps_its_source(tmp_path, mon
         app, _, runtime = make_app(tmp_path)
         async with TestClient(TestServer(app)) as client:
             async with client.ws_connect("/ws?frames=0") as socket:
-                snap = await socket.receive_json(timeout=3)
+                snap = await socket.receive_json(timeout=HANG_S)
                 revision = snap["data"]["settings"]["connection_revision"]
 
                 async def receive(kind):
                     while True:
-                        message = await socket.receive_json(timeout=3)
+                        message = await socket.receive_json(timeout=HANG_S)
                         event = message.get("event", message)
                         if event["type"] == kind:
                             return event
@@ -107,12 +109,12 @@ def test_step_speech_interrupt_retires_only_the_matching_review(tmp_path, gatewa
         try:
             async with TestClient(TestServer(app)) as client:
                 async with client.ws_connect("/ws?frames=0") as socket:
-                    snap = await socket.receive_json(timeout=3)
+                    snap = await socket.receive_json(timeout=HANG_S)
                     revision = snap["data"]["settings"]["connection_revision"]
 
                     async def receive(kind):
                         while True:
-                            message = await socket.receive_json(timeout=3)
+                            message = await socket.receive_json(timeout=HANG_S)
                             if message["type"] == kind:
                                 return message
                             if message["type"] == "event" and message["event"]["type"] == kind:
@@ -206,12 +208,12 @@ def test_step_speech_controls_follow_the_answer_in_the_same_session(tmp_path, mo
         app, _, _ = make_app(tmp_path, settings=settings)
         async with TestClient(TestServer(app)) as client:
             async with client.ws_connect("/ws?frames=0") as socket:
-                snap = await socket.receive_json(timeout=3)
+                snap = await socket.receive_json(timeout=HANG_S)
                 revision = snap["data"]["settings"]["connection_revision"]
 
                 async def receive(kind):
                     while True:
-                        message = await socket.receive_json(timeout=3)
+                        message = await socket.receive_json(timeout=HANG_S)
                         event = message.get("event", message)
                         if event["type"] == kind:
                             return event
@@ -261,16 +263,16 @@ def test_hud_can_skip_cached_preview_and_subscribe_later(tmp_path):
             preview = await client.get("/api/frame.jpg")
             assert preview.status == 200 and await preview.read()
             async with client.ws_connect("/ws?frames=0") as hud:
-                assert (await hud.receive_json(timeout=5))["type"] == "snapshot"
+                assert (await hud.receive_json(timeout=HANG_S))["type"] == "snapshot"
                 await hud.send_json({"type": "ping"})
-                assert (await hud.receive_json(timeout=5))["type"] == "pong"
+                assert (await hud.receive_json(timeout=HANG_S))["type"] == "pong"
                 await hud.send_json({"type": "frames", "enabled": True})
-                frame = await hud.receive_json(timeout=5)
+                frame = await hud.receive_json(timeout=HANG_S)
                 assert frame["type"] == "frame" and frame["data"]["jpeg"]
             # Existing preview clients still get a frame on connect.
             async with client.ws_connect("/ws") as viewer:
-                assert (await viewer.receive_json(timeout=5))["type"] == "snapshot"
-                assert (await viewer.receive_json(timeout=5))["type"] == "frame"
+                assert (await viewer.receive_json(timeout=HANG_S))["type"] == "snapshot"
+                assert (await viewer.receive_json(timeout=HANG_S))["type"] == "frame"
 
     asyncio.run(main())
 
@@ -281,11 +283,11 @@ def test_the_shell_reports_its_keyboard_focus_before_the_next_message(tmp_path):
         seen = []
         rt.set_shell_focus = lambda focused, *, hand_off=False: seen.append((focused, hand_off))
         async with TestClient(TestServer(app)) as client, client.ws_connect("/ws?frames=0") as hud:
-            assert (await hud.receive_json(timeout=5))["type"] == "snapshot"
+            assert (await hud.receive_json(timeout=HANG_S))["type"] == "snapshot"
             for message in ({"focused": True}, {"focused": False, "hand_off": True}, {"focused": "maybe"}):
                 await hud.send_json({"type": "shell_focus", **message})
             await hud.send_json({"type": "ping"})
-            assert (await hud.receive_json(timeout=5))["type"] == "pong"
+            assert (await hud.receive_json(timeout=HANG_S))["type"] == "pong"
         assert seen == [(True, False), (False, True), (False, False)]
 
     asyncio.run(main())
@@ -319,13 +321,13 @@ def test_settings_preview_suppresses_cached_and_in_flight_frames(tmp_path):
             title = "Safe"
             assert (await client.get("/api/frame.jpg")).status == 403
             async with client.ws_connect("/ws") as viewer:
-                assert (await viewer.receive_json(timeout=3))["type"] == "snapshot"
+                assert (await viewer.receive_json(timeout=HANG_S))["type"] == "snapshot"
                 await asyncio.sleep(0.15)
                 await viewer.send_json({"type": "ping"})
-                assert (await viewer.receive_json(timeout=3))["type"] == "pong"
+                assert (await viewer.receive_json(timeout=HANG_S))["type"] == "pong"
                 assert captures == 2
                 title = "Safe"
-                assert (await viewer.receive_json(timeout=3))["type"] == "frame"
+                assert (await viewer.receive_json(timeout=HANG_S))["type"] == "frame"
     asyncio.run(main())
 
 
@@ -365,7 +367,7 @@ def test_confirm_string_false_does_not_approve(tmp_path):
             r = await client.post("/api/session/start", json={"text": "Send a message: should not send"})
             assert r.status == 200
 
-            async def wait_status(predicate, timeout=4.0):
+            async def wait_status(predicate, timeout=HANG_S):
                 loop = asyncio.get_running_loop()
                 deadline = loop.time() + timeout
                 while loop.time() < deadline:
@@ -504,7 +506,7 @@ def test_slow_writer_keeps_only_latest_pending_frame_after_earlier_controls():
         first = {"type": "frame", "data": {"seq": 0}}
         client.enqueue(first)
         writer = asyncio.create_task(client.writer())
-        await asyncio.wait_for(started.wait(), timeout=2)
+        await asyncio.wait_for(started.wait(), timeout=HANG_S)
         # seq 0 is already in flight. Controls must not be overtaken when
         # newer frames replace a frame that was ahead of them in the queue.
         for seq in range(1, 120):
@@ -514,7 +516,7 @@ def test_slow_writer_keeps_only_latest_pending_frame_after_earlier_controls():
         assert client.queue.qsize() == 3
         client.enqueue(None)
         release.set()
-        await asyncio.wait_for(writer, timeout=2)
+        await asyncio.wait_for(writer, timeout=HANG_S)
         assert sent == [
             first, {"type": "event", "n": 1}, {"type": "event", "n": 80},
             {"type": "frame", "data": {"seq": 119}},

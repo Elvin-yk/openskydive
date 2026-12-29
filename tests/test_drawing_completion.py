@@ -14,6 +14,8 @@ from openskydive.config import Settings
 from openskydive.providers.base import Provider
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 MARK = {"type": "annotate", "shape": "circle", "x": 350, "y": 300, "radius": 48, "fill": "#cc3300"}
 PEN = {"type": "ink", "tool": "pen", "points": [[300, 380], [540, 400]], "width": 6}
@@ -72,7 +74,7 @@ def test_terminal_request_requires_live_receipts_and_a_fresh_observation(case):
         runtime.execute = AsyncMock(side_effect=dispatch)
         runtime.capture = AsyncMock(side_effect=capture)
         try:
-            result = await asyncio.wait_for(engine.run_task("Draw two marks"), 5)
+            result = await asyncio.wait_for(engine.run_task("Draw two marks"), HANG_S)
             assert model.calls == (2 if separate else 1)
             assert [a.args[0].type for a in runtime.execute.await_args_list] == ["annotate", "ink"]
             accepted = [e for e in result["events"] if e["type"] == "done"]

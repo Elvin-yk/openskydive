@@ -9,6 +9,8 @@ from openskydive.providers.realtime import (
     pcm16_resample,
 )
 
+from time_limits import HANG_S
+
 
 def test_pcm16_resample():
     pcm = b"".join(int(i * 100).to_bytes(2, "little", signed=True) for i in range(16))
@@ -90,7 +92,7 @@ def test_gemini_live_loop_against_local_ws():
             await session.send_audio(b"\x00\x00" * 10)
             await session.send_frame(b"\xff\xd8\xff")
             await session.send_text("hello")
-            await asyncio.wait_for(collect_until(5), timeout=3)
+            await asyncio.wait_for(collect_until(5), timeout=HANG_S)
             types = [e["type"] for e in got]
             assert types[0] == "setup_complete"
             assert any(e.get("text") == "saw-audio" for e in got)

@@ -16,6 +16,8 @@ from openskydive.providers.openai_compat import _build_tool_system_prompt, _desk
 from openskydive.safety import SafetyPolicy
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 def test_strict_also_reviews_launch_and_vision_never_launches():
     for target in ("notes", "downloads", "https://example.org"):
@@ -61,7 +63,7 @@ def test_direct_uses_fresh_pixels_and_ignores_shortcuts_and_hidden_state(stream)
         engine = AgentEngine(Settings(vision_only=True, step_delay_ms=0, stream_actions=stream),
                              rt, store, provider=predictor)
         try:
-            result = await asyncio.wait_for(engine.run_task("Open Notes"), 5)
+            result = await asyncio.wait_for(engine.run_task("Open Notes"), HANG_S)
             assert result["status"] == "stopped" and engine.stop_reason == "safety_blocked"
             assert rt.desktop.active_app == "notes" and not rt.desktop.notes_text
             assert len(predictor.seen) == 2
@@ -122,7 +124,7 @@ def test_gateway_only_receives_images_and_delivered_inputs():
             rt = VirtualRuntime()
             engine = AgentEngine(cfg, rt, store)
             try:
-                result = await asyncio.wait_for(engine.run_task("Open Notes"), 8)
+                result = await asyncio.wait_for(engine.run_task("Open Notes"), HANG_S)
                 assert result["status"] == "done" and len(seen) == 2
                 assert rt.desktop.active_app == "notes" and not rt.desktop.notes_text
                 for ctx in seen:

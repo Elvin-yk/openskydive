@@ -12,6 +12,8 @@ import pytest
 from openskydive import cli
 from openskydive.backends import mac_native as native
 
+from time_limits import HANG_S
+
 mac_only = pytest.mark.skipif(sys.platform != "darwin", reason="needs the macOS frameworks")
 
 
@@ -210,8 +212,8 @@ def test_the_daemon_ends_with_a_crashed_shell(monkeypatch):
             await asyncio.sleep(0.1)
             assert not waiting.done()
             shell.kill()
-            await asyncio.wait_for(waiting, 3)
-            await asyncio.wait_for(cli._wait_for_desktop_exit(), 3)  # Already gone.
+            await asyncio.wait_for(waiting, HANG_S)
+            await asyncio.wait_for(cli._wait_for_desktop_exit(), HANG_S)  # Already gone.
 
         try:
             asyncio.run(scenario())

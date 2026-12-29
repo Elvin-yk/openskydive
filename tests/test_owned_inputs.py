@@ -9,6 +9,7 @@ from openskydive.actions import Action
 from openskydive.backends.virtual import VirtualRuntime
 
 from controller_fixture import DONE, Script, desktop
+from time_limits import HANG_S
 
 
 async def hold(rt):
@@ -55,7 +56,7 @@ def test_no_held_input_survives_an_ownership_boundary(transport, boundary):
 
             engine._run_turns = run
             engine.broadcaster = listen
-            result = await asyncio.wait_for(engine.run_task("Work with a document"), 3)
+            result = await asyncio.wait_for(engine.run_task("Work with a document"), HANG_S)
             assert result["status"] == {"finish": "done", "error": "error"}.get(boundary, "stopped")
             if boundary not in {"finish", "error", "cancel"}:
                 assert seen and all(released)
@@ -77,7 +78,7 @@ def test_unreleased_input_prevents_a_done_event(transport):
                 await real_release()
 
             rt.release_inputs = release
-            result = await asyncio.wait_for(engine.run_task("Describe this window"), 3)
+            result = await asyncio.wait_for(engine.run_task("Describe this window"), HANG_S)
             assert result["status"] == "error"
             assert result["stop_reason"] == "input_release_failed"
             assert not any(e["type"] == "done" for e in result["events"])
@@ -91,14 +92,14 @@ def test_failed_release_blocks_another_task_before_inference():
             await hold(rt)
             resume = rt.release_inputs
             rt.release_inputs = AsyncMock(side_effect=OSError("secret provider diagnostic"))
-            result = await asyncio.wait_for(engine.run_task("Describe this window"), 3)
+            result = await asyncio.wait_for(engine.run_task("Describe this window"), HANG_S)
             assert not plan.requests
             assert result["status"] == "error" and result["stop_reason"] == "input_release_failed"
             errors = [e["data"] for e in result["events"] if e["type"] == "error"]
             assert [e["code"] for e in errors] == ["input_release_failed"]
             assert "secret" not in str(errors)
             rt.release_inputs = resume
-            result = await asyncio.wait_for(engine.run_task("Describe this window"), 3)
+            result = await asyncio.wait_for(engine.run_task("Describe this window"), HANG_S)
             assert result["status"] == "done"
             assert not rt._held_keys and not rt._held_mouse
     asyncio.run(scenario())
@@ -116,7 +117,7 @@ def test_adjacent_observations_in_one_task_keep_a_matched_hold(transport):
                     assert (await VirtualRuntime.execute(rt, action)).ok
                 return "done"
             engine._run_turns = run
-            result = await asyncio.wait_for(engine.run_task("Work with a document"), 3)
+            result = await asyncio.wait_for(engine.run_task("Work with a document"), HANG_S)
             assert result["status"] == "done"
             assert not rt._held_keys and not rt._held_mouse
     asyncio.run(scenario())

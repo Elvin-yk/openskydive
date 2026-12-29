@@ -33,6 +33,8 @@ from openskydive.protocol.client_v2 import (
 from openskydive.protocol import encode_frame_message, validate_frame_message
 from openskydive.providers.base import Provider, Usage
 
+from time_limits import HANG_S
+
 
 def _v3_samples() -> list[dict]:
     return [
@@ -428,7 +430,7 @@ def test_agent_control_actions_inspect_and_confirm_never_self_approve():
 
         engine.broadcaster = on_event
         try:
-            result = await asyncio.wait_for(engine.run_task("inspect and confirm"), 5)
+            result = await asyncio.wait_for(engine.run_task("inspect and confirm"), HANG_S)
         finally:
             await engine.close()
             store.close()
@@ -501,7 +503,7 @@ def test_agent_confidence_calibration_loaded_and_length_aware(tmp_path):
         seen: list[dict] = []
         engine.broadcaster = lambda ev: _append_event(seen, ev)
         try:
-            result = await asyncio.wait_for(engine.run_task("check confidence"), 5)
+            result = await asyncio.wait_for(engine.run_task("check confidence"), HANG_S)
             status = engine.status()
         finally:
             await engine.close()

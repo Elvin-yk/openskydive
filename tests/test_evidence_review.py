@@ -8,6 +8,7 @@ import pytest
 
 from benchmarks.evidence_review import main, reconcile
 from controller_fixture import CLICK, DONE, Script, desktop
+from time_limits import HANG_S
 from openskydive.actions import Action
 from openskydive.client.recorder import TrajectoryRecorder
 
@@ -132,7 +133,7 @@ def test_live_recorder_with_no_independent_effect_does_not_gain_success_from_don
     async def scenario():
         async with desktop(transport, Script([CLICK], [DONE]), record_trajectory=True) as (engine, rt):
             engine._recordings_dir = tmp_path
-            await asyncio.wait_for(engine.run_task("Inspect the private demo"), 5)
+            await asyncio.wait_for(engine.run_task("Inspect the private demo"), HANG_S)
     asyncio.run(scenario())
     [root] = tmp_path.iterdir()
     form = reconcile(root)

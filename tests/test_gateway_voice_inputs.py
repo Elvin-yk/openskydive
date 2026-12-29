@@ -20,6 +20,8 @@ from openskydive.providers.openai_compat import OpenAICompatProvider
 from openskydive.server import create_app
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 @pytest.mark.parametrize("route", ["direct", "dedicated-stt", "gateway-stt"])
 def test_transcribed_voice_uses_one_image_request_without_model_audio(route):
@@ -72,7 +74,7 @@ def test_transcribed_voice_uses_one_image_request_without_model_audio(route):
                     assert response.status == 200
                     text = (await response.json())["text"]
                     assert text == transcript
-                    result = await asyncio.wait_for(engine.run_task(text, source="voice"), timeout=5)
+                    result = await asyncio.wait_for(engine.run_task(text, source="voice"), timeout=HANG_S)
                     assert result["status"] == "done", result["events"]
                     events = result["events"]
                     assert next(e["data"] for e in events if e["type"] == "task")["source"] == "voice"

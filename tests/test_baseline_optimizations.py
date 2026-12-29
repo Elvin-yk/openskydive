@@ -40,6 +40,8 @@ from openskydive.safety import SafetyPolicy
 from openskydive.store import Store
 from openskydive.ui_elements import describe_point_from_elements
 
+from time_limits import HANG_S
+
 
 def _make_frame(session_id: str, seq: int, color: tuple[int, int, int] = (20, 30, 40)):
     img = Image.new("RGB", (1280, 800), color=color)
@@ -539,7 +541,7 @@ def test_gateway_emit_event_does_not_block_on_slow_socket():
         if state.out_queue is not None:
             await state.out_queue.put(None)
             if state.writer_task is not None:
-                await asyncio.wait_for(state.writer_task, timeout=1.0)
+                await asyncio.wait_for(state.writer_task, timeout=HANG_S)
 
     asyncio.run(scenario())
 

@@ -24,6 +24,8 @@ from openskydive.gateway.stt import GatewaySTT
 from openskydive.protocol import FramePacket, validate_v3_action
 from openskydive.store import Store
 
+from time_limits import HANG_S, HOLD_S
+
 
 class FakeModel:
     def __init__(self):
@@ -39,7 +41,7 @@ class FakeModel:
     def wait(self, where):
         if self.pause == where:
             self.started.set()
-            assert self.resume.wait(5)
+            assert self.resume.wait(HOLD_S)
 
     def encode(self, image, cache):
         color = image.getpixel((0, 0))[0]
@@ -176,7 +178,7 @@ def test_overload_coalesces_pending_frames_and_keeps_requested_pixels():
         m.pause = "encode"
         session = await adapter(m).open(SessionConfig("s", mode="realtime"))
         await session.push_frame(frame(1, 1))
-        assert await asyncio.to_thread(m.started.wait, 3)
+        assert await asyncio.to_thread(m.started.wait, HANG_S)
         try:
             for i in range(2, 15):
                 await session.push_frame(frame(i, i))
@@ -206,7 +208,7 @@ def test_stale_click_or_cancelled_inference_never_executes(operation):
         req = turn(f)
         prompt = asyncio.create_task(collect(session, req))
         try:
-            assert await asyncio.to_thread(m.started.wait, 3)
+            assert await asyncio.to_thread(m.started.wait, HANG_S)
             if operation == "cancel":
                 await session.cancel(req.turn_id)
             elif operation == "close":
@@ -215,7 +217,7 @@ def test_stale_click_or_cancelled_inference_never_executes(operation):
                 await session.push_frame(frame(2, 240))
         finally:
             m.resume.set()
-        events = await asyncio.wait_for(prompt, 4)
+        events = await asyncio.wait_for(prompt, HANG_S)
         assert not any(e.kind == "action" for e in events)
         if operation == "changed":
             assert events[0].data["code"] == "stale_observation"
@@ -282,7 +284,7 @@ def test_full_gateway_works_without_native_audio_or_a_model_download(tmp_path, s
             store = Store(tmp_path / "session.db")
             engine = AgentEngine(settings, VirtualRuntime(), store)
             try:
-                result = await asyncio.wait_for(engine.run_task("Inspect the current screen", source=source), 8)
+                result = await asyncio.wait_for(engine.run_task("Inspect the current screen", source=source), HANG_S)
                 assert result["status"] == "done"
                 assert len(model.tokens) == 1 and "Inspect the current screen" in model.prompts[0]
                 session = next(e["data"] for e in result["events"] if e["type"] == "gateway_session")

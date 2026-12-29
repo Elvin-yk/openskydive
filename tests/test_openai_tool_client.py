@@ -27,6 +27,8 @@ from openskydive.providers.openai_compat import OpenAICompatProvider, probe_open
 from openskydive.server import create_app
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 def _sse(payload: dict[str, Any]) -> bytes:
     return f"data: {json.dumps(payload)}\n\n".encode("utf-8")
@@ -77,7 +79,7 @@ def test_native_tool_commits_only_a_complete_call_and_actual_receipts(interrupt)
             stream = provider.stream_raw(ctx)
             try:
                 first = asyncio.create_task(anext(stream))
-                await asyncio.wait_for(prefix_sent.wait(), 5)
+                await asyncio.wait_for(prefix_sent.wait(), HANG_S)
                 assert not first.done()
                 if interrupt:
                     first.cancel()
@@ -85,7 +87,7 @@ def test_native_tool_commits_only_a_complete_call_and_actual_receipts(interrupt)
                         await first
                 release.set()
                 if not interrupt:
-                    result = json.loads(await asyncio.wait_for(first, 5))
+                    result = json.loads(await asyncio.wait_for(first, HANG_S))
                     assert result["actions"] == [{"type": "key", "keys": "ctrl+l"}]
                     assert not [chunk async for chunk in stream]
                     assert provider.last_usage.total_tokens == 17
@@ -642,7 +644,7 @@ def test_ambiguous_flash_response_gets_one_fresh_turn_and_never_replays_input(mo
             rt.execute = AsyncMock(return_value=ActionResult())
             engine = AgentEngine(cfg, rt, store)
             try:
-                result = await asyncio.wait_for(engine.run_task("Focus the address bar"), 8)
+                result = await asyncio.wait_for(engine.run_task("Focus the address bar"), HANG_S)
                 assert result["status"] == ("done" if recover else "error"), [
                     e["data"] for e in result["events"] if e["type"] == "error"]
                 assert len(requests) == (3 if recover else 2)

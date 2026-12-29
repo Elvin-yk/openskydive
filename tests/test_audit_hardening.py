@@ -41,6 +41,8 @@ from openskydive.safety import SafetyPolicy
 from openskydive.server import create_app
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 def _make_daemon(tmp_path: Path, **kwargs):
     defaults = {"provider": "mock", "cursor_speed": 0, "step_delay_ms": 0}
@@ -112,7 +114,7 @@ def test_daemon_host_origin_headers_and_token(tmp_path: Path):
                         f"/ws?token={token}",
                         headers={"Origin": "http://127.0.0.1:5173"},
                     ) as ws:
-                        snap = await ws.receive_json(timeout=5)
+                        snap = await ws.receive_json(timeout=HANG_S)
                         assert snap["type"] == "snapshot"
         finally:
             runtime.close()
@@ -243,10 +245,10 @@ def test_gateway_origin_guard_and_admission_hardening():
             async with TestClient(server) as http:
                 async with http.ws_connect("/gateway/v1/ws", headers={"Authorization": f"Bearer {raw_token}"}) as ws:
                     await ws.send_json(build_hello(audio=False))
-                    welcome = await ws.receive_json(timeout=5)
+                    welcome = await ws.receive_json(timeout=HANG_S)
                     assert welcome["type"] == "welcome"
                     await ws.send_json({"type": "session.create", "request_id": "r1", "task": "t1"})
-                    created = await ws.receive_json(timeout=5)
+                    created = await ws.receive_json(timeout=HANG_S)
                     assert created["type"] == "session.created"
                     sid = created["session_id"]
                     principal = gw.sessions[sid].owner_principal
@@ -255,7 +257,7 @@ def test_gateway_origin_guard_and_admission_hardening():
 
                     # Second concurrent session on same WS hits per-connection cap.
                     await ws.send_json({"type": "session.create", "request_id": "r2", "task": "t2"})
-                    err_cap = await ws.receive_json(timeout=5)
+                    err_cap = await ws.receive_json(timeout=HANG_S)
                     assert err_cap["type"] == "error"
 
                     # Invalid turn.request field types return bad_message.
@@ -267,13 +269,13 @@ def test_gateway_origin_guard_and_admission_hardening():
                         {"step": 1, "memories": 123},
                     ):
                         await ws.send_json({"type": "turn.request", "session_id": sid, "turn_id": "t_bad", "obs_seq": 1, **bad})
-                        err = await ws.receive_json(timeout=5)
+                        err = await ws.receive_json(timeout=HANG_S)
                         assert err["type"] == "error" and err["error"]["code"] == "bad_message"
 
                     # After idle_timeout_s, idle session is pruned before enforcing max_sessions=1.
                     await asyncio.sleep(0.08)
                     await ws.send_json({"type": "session.create", "request_id": "r3", "task": "t3"})
-                    created2 = await ws.receive_json(timeout=5)
+                    created2 = await ws.receive_json(timeout=HANG_S)
                     assert created2["type"] == "session.created"
                     assert sid not in gw.sessions
 
@@ -426,7 +428,7 @@ def test_agent_post_done_drain_and_speech_reset():
             store = Store(":memory:")
             engine = AgentEngine(Settings(step_delay_ms=0, cursor_speed=0), runtime, store, gateway_client=client)
             try:
-                res = await asyncio.wait_for(engine.run_task("finish now"), timeout=5)
+                res = await asyncio.wait_for(engine.run_task("finish now"), timeout=HANG_S)
                 assert res["status"] == "done"
                 assert res["input_tokens"] == 5
                 runtime.execute.assert_not_awaited()

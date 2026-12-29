@@ -19,14 +19,15 @@ from openskydive.gateway.server import GATEWAY_APP_KEY
 from openskydive.gateway.stt import GatewaySTT
 
 from controller_fixture import Script
+from time_limits import HANG_S, HOLD_S
 
 
-async def until(condition):
+async def until(condition, seconds=HANG_S):
     async def poll():
         while not condition():
             await asyncio.sleep(0.005)
 
-    await asyncio.wait_for(poll(), 2)
+    await asyncio.wait_for(poll(), seconds)
 
 
 @asynccontextmanager
@@ -52,14 +53,14 @@ def test_only_consumed_events_advance_the_cursor_across_a_transport_loss():
             for kind in ("turn.started", "action", "turn.cancelled"):
                 await session.emit_event({"type": kind, "turn_id": "t"}, window_s=10)
             await until(lambda: client._events.qsize() == 3)
-            assert (await client.next_event(timeout=2))["event_seq"] == 2
+            assert (await client.next_event(timeout=HANG_S))["event_seq"] == 2
             assert client.last_event_seq == 2
             await client._close_transport()
             resume = await client.reconnect_and_resume()
             assert resume["replayed_events"] == 2 and client.session_id == session.session_id
-            assert [(await client.next_event(timeout=2))["event_seq"] for _ in range(2)] == [3, 4]
+            assert [(await client.next_event(timeout=HANG_S))["event_seq"] for _ in range(2)] == [3, 4]
             await client.ping()
-            assert (await client.next_event(timeout=2))["type"] == "pong"
+            assert (await client.next_event(timeout=HANG_S))["type"] == "pong"
             assert client.last_event_seq == 4
             await client.close_session()
             await client.create_session(task="Second synthetic task")
@@ -90,13 +91,13 @@ def test_incomplete_replay_requires_a_fresh_task(case):
             await client._close_transport()
             await until(lambda: session.closed or session.ws is None)
             if case == "audio":
-                await until(lambda: session.session_id not in gateway.sessions)
+                await until(lambda: session.session_id not in gateway.sessions, 2)  # Well before the 10 s resume window ends.
             result = await client.connect(resume_session_id=session.session_id, last_event_seq=cursor)
             assert result["type"] == "welcome" and result["session_expired"]
             assert client.session_id is None and client.route is None and not client.session_capabilities
             assert client.frame_seq == client.last_event_seq == 0
             await client.ping()
-            assert (await client.next_event(timeout=2))["type"] == "pong"
+            assert (await client.next_event(timeout=HANG_S))["type"] == "pong"
 
     asyncio.run(scenario())
 
@@ -109,10 +110,10 @@ def test_socket_reader_stops_on_overflow_and_a_fresh_connection_recovers():
             with client.guard_proposal(lambda: retired.append(True)):
                 await session.emit_event({"type": "turn.cancelled"}, window_s=10)
                 await session.emit_event({"type": "action"}, window_s=10)
-                await asyncio.wait_for(client._reader_task, 2)
+                await asyncio.wait_for(client._reader_task, HANG_S)
             assert retired == [True] and not client.connected
-            assert (await client.next_event(timeout=2))["error"]["code"] == "rate_limited"
-            assert await client.next_event(timeout=2) is None
+            assert (await client.next_event(timeout=HANG_S))["error"]["code"] == "rate_limited"
+            assert await client.next_event(timeout=HANG_S) is None
             await client.connect()
             await client.create_session(task="Fresh task")
             assert client.session_id != session.session_id and client.last_event_seq == 1
@@ -134,7 +135,7 @@ def test_client_event_pressure_never_exposes_a_partial_batch(final):
             await client._push_event({"type": final} if final else None)
             await client._push_event({"type": "turn.completed"})
         assert retired == [True] and not client.connected
-        event = await client.next_event(timeout=1)
+        event = await client.next_event(timeout=HANG_S)
         assert event["type"] == "error" and event["error"]["code"] == "rate_limited"
         assert event["error"]["retryable"] is False and await client.next_event() is None
         assert client.last_event_seq == 0
@@ -161,14 +162,14 @@ def test_server_event_pressure_ends_only_the_affected_session(limit):
                 with client.guard_proposal(lambda: retired.append(True)):
                     for _ in range(limit + 2):
                         await session.emit_event({"type": "action"}, window_s=10)
-                    first = await client.next_event(timeout=2)
+                    first = await client.next_event(timeout=HANG_S)
                     assert first["type"] == "error" and first["error"]["code"] == "rate_limited"
-                await until(lambda: session.session_id not in gateway.sessions)
+                await until(lambda: session.session_id not in gateway.sessions, 2)  # Well before the 10 s resume window ends.
                 assert retired == [True] and not session.event_buffer
                 assert session.adapter_session is None and session.writer_task.done()
                 assert await session.emit_event({"type": "action"}, window_s=10) == {}
                 await sibling.ping()
-                assert (await sibling.next_event(timeout=2))["type"] == "pong"
+                assert (await sibling.next_event(timeout=HANG_S))["type"] == "pong"
                 assert list(gateway.sessions) == [sibling.session_id]
                 response = await client.reconnect_and_resume()
                 assert response["type"] == "welcome" and response["session_expired"]
@@ -230,7 +231,7 @@ def test_previous_expiry_cannot_evict_a_resumed_peer():
             await asyncio.sleep(0.36)
             assert not session.closed and session.session_id in gateway.sessions
             await session.emit_event({"type": "turn.started"}, window_s=0.3)
-            assert (await client.next_event(timeout=2))["event_seq"] == 2
+            assert (await client.next_event(timeout=HANG_S))["event_seq"] == 2
 
     asyncio.run(scenario())
 
@@ -246,12 +247,12 @@ def test_reattachment_preserves_unrelated_sessions_on_the_same_transport():
                 assert response["type"] == "welcome.resume"
                 assert original.ws is not sibling.ws and second.session_id == original.session_id
                 await first._send_json({"type": "session.close", "session_id": original.session_id})
-                error = await first.next_event(timeout=2)
+                error = await first.next_event(timeout=HANG_S)
                 assert error["error"]["code"] == "session_expired"
                 await original.emit_event({"type": "turn.started"}, window_s=10)
                 await sibling.emit_event({"type": "turn.cancelled"}, window_s=10)
-                assert (await first.next_event(timeout=2))["session_id"] == sibling.session_id
-                assert (await second.next_event(timeout=2))["session_id"] == original.session_id
+                assert (await first.next_event(timeout=HANG_S))["session_id"] == sibling.session_id
+                assert (await second.next_event(timeout=HANG_S))["session_id"] == original.session_id
                 assert first.last_event_seq == second.last_event_seq == 2
                 assert not sibling.closed and not original.closed
             finally:
@@ -273,20 +274,20 @@ def test_cancel_of_previous_turn_cannot_stop_the_next_one():
             session.adapter_session.infer = delayed
             seq, _, _ = await client.send_frame(Image.new("RGB", (100, 80)), screen_size=(100, 80))
             await client.request_turn(obs_seq=seq, step=2, turn_id="current")
-            await asyncio.wait_for(started.wait(), 2)
-            assert (await client.next_event(timeout=2))["type"] == "turn.started"
+            await asyncio.wait_for(started.wait(), HANG_S)
+            assert (await client.next_event(timeout=HANG_S))["type"] == "turn.started"
             await client.cancel_turn("previous")
             await client.ping()
-            assert (await client.next_event(timeout=2))["type"] == "pong"
+            assert (await client.next_event(timeout=HANG_S))["type"] == "pong"
             assert session.active_turn_id == "current" and not session.cancel_reasons
             release.set()
-            result = await client.next_event(timeout=2)
+            result = await client.next_event(timeout=HANG_S)
             assert result["type"] == "turn.completed" and result["turn_id"] == "current"
             session.adapter_session.cancel = AsyncMock()
             await client.cancel_turn("current")
             await client.cancel_turn("current")
             await client.ping()
-            assert (await client.next_event(timeout=2))["type"] == "pong"
+            assert (await client.next_event(timeout=HANG_S))["type"] == "pong"
             session.adapter_session.cancel.assert_awaited_once_with("current")
 
     asyncio.run(scenario())
@@ -302,8 +303,8 @@ def test_cancel_before_the_first_scheduler_tick_has_one_terminal_event():
             await gateway._handle_turn_cancel(session, {"turn_id": "current"})
             assert session.active_turn_task is session.active_turn_id is None and not session.cancel_reasons
             await session.emit_event({"type": "barrier"}, window_s=10)
-            assert (await client.next_event(timeout=2))["type"] == "turn.cancelled"
-            assert (await client.next_event(timeout=2))["type"] == "barrier"
+            assert (await client.next_event(timeout=HANG_S))["type"] == "turn.cancelled"
+            assert (await client.next_event(timeout=HANG_S))["type"] == "barrier"
 
     asyncio.run(scenario())
 
@@ -317,7 +318,7 @@ def test_encoding_a_frame_cannot_follow_a_replaced_session_or_socket(monkeypatch
 
             def delayed(*args, **kwargs):
                 blocked.set()
-                assert release.wait(5)
+                assert release.wait(HOLD_S)
                 return encode(*args, **kwargs)
 
             monkeypatch.setattr(gateway_client, "encode_frame_message", delayed)
@@ -335,6 +336,6 @@ def test_encoding_a_frame_cannot_follow_a_replaced_session_or_socket(monkeypatch
                 await old
             assert client.frame_seq == 0 and not original.frames
             await client.ping()
-            assert (await client.next_event(timeout=2))["type"] == "pong"
+            assert (await client.next_event(timeout=HANG_S))["type"] == "pong"
 
     asyncio.run(scenario())

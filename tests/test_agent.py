@@ -9,6 +9,8 @@ from openskydive.config import Settings
 from openskydive.providers.base import PlanContext, Provider, ProviderError, Usage
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 def make_engine(tmp_path=None, *, provider=None, settings=None):
     settings = settings or Settings(provider="mock", step_delay_ms=0, cursor_speed=0)
@@ -126,7 +128,7 @@ def test_stop_while_waiting_for_confirmation():
                 await engine.stop("esc_twice")
 
         control["on_event"] = on_event
-        result = await asyncio.wait_for(engine.run_task("Send a message: stop me"), timeout=4)
+        result = await asyncio.wait_for(engine.run_task("Send a message: stop me"), timeout=HANG_S)
         assert result["status"] == "stopped"
         assert result["stop_reason"] == "esc_twice"
         assert rt.desktop.messages == []
@@ -170,7 +172,7 @@ def test_ask_action_waits_for_user_reply_and_captures_memory():
                 await engine.send_message("Remember that I prefer roadmap.md")
 
         control["on_event"] = on_event
-        result = await asyncio.wait_for(engine.run_task("Pick a file"), timeout=4)
+        result = await asyncio.wait_for(engine.run_task("Pick a file"), timeout=HANG_S)
         assert result["status"] == "done"
         assert provider.calls == 2
         assert provider.second_corrections == ["Remember that I prefer roadmap.md"]
@@ -209,7 +211,7 @@ def test_streaming_executes_action_before_stream_ends():
                 provider.release.set()
 
         control["on_event"] = on_event
-        result = await asyncio.wait_for(engine.run_task("annotate then finish"), timeout=4)
+        result = await asyncio.wait_for(engine.run_task("annotate then finish"), timeout=HANG_S)
         assert result["status"] == "done"
         assert provider.finished is True
         assert len(rt.desktop.annotations) == 1
@@ -278,8 +280,8 @@ def test_stop_cancels_inflight_model_stream(streaming):
         provider = SlowProvider()
         engine, rt, store, events, control = make_engine(provider=provider, settings=settings)
         engine.start_task("wait forever")
-        await asyncio.wait_for(provider.started.wait(), timeout=2)
-        await asyncio.wait_for(engine.stop("user"), timeout=2)
+        await asyncio.wait_for(provider.started.wait(), timeout=HANG_S)
+        await asyncio.wait_for(engine.stop("user"), timeout=HANG_S)
         assert provider.cancelled
         assert engine.stop_reason == "user"
         assert engine.session.status == "stopped"

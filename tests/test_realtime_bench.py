@@ -18,6 +18,8 @@ from openskydive.config import Settings
 from openskydive.providers.base import ProviderError
 from openskydive.providers.openai_compat import _decode_direct_compact
 
+from time_limits import HANG_S
+
 SIZE = (320, 180)
 SHEET = {
     "protocol_version": "0.3.0", "rules": "turn_based", "clock": "wall",
@@ -104,7 +106,7 @@ def test_direct_tide_episode(monkeypatch, capsys):
             settings.base_url = str(server.make_url("/v1"))
             settings.api_key = "model-secret"
             monkeypatch.setattr(bench, "flash_settings", lambda: settings)
-            await asyncio.wait_for(bench.run(str(env.make_url("")).rstrip("/"), "episode-secret"), 5)
+            await asyncio.wait_for(bench.run(str(env.make_url("")).rstrip("/"), "episode-secret"), HANG_S)
         assert len(seen) == 4
         assert looks == [{}, {"acknowledge": "1"}, {"acknowledge": "2"}, {"acknowledge": "3"}]
         assert [x["basis_frame_id"] for x in inputs] == [f"private-frame-{i}" for i in (1, 2, 3)]
@@ -145,7 +147,7 @@ def test_referee_cancels_pending_request(monkeypatch):
 
         monkeypatch.setenv("DEEPSEEK_API_KEY", "model-secret")
         monkeypatch.setattr(bench.EpisodeFlash, "stream_raw", stream)
-        await asyncio.wait_for(bench.play(SHEET, call, notices(), bench.flash_settings()), 5)
+        await asyncio.wait_for(bench.play(SHEET, call, notices(), bench.flash_settings()), HANG_S)
         assert cancelled.is_set() and paths == ["/look"]
 
     asyncio.run(exercise())
@@ -264,7 +266,7 @@ def test_invalid_steps_stop_after_reobservation_and_wait_for_verdict(monkeypatch
         monkeypatch.setenv("DEEPSEEK_API_KEY", "model-secret")
         monkeypatch.setattr(bench, "log", log)
         monkeypatch.setattr(bench.EpisodeFlash, "stream_raw", malformed)
-        await asyncio.wait_for(bench.play(SHEET, call, notices(), bench.flash_settings()), 5)
+        await asyncio.wait_for(bench.play(SHEET, call, notices(), bench.flash_settings()), HANG_S)
         assert looks == [{}, {"acknowledge": "1"}]
         assert inputs == [{"type": "no_action"}]
         assert events[-3][1]["code"] == "invalid_envelope"
@@ -303,10 +305,10 @@ def test_controller_stop_keeps_referee_alive_without_dispatch(monkeypatch, code)
         play = bench.play(SHEET, forbidden, notices(), bench.flash_settings())
         if code in {"rate_limited", None}:
             with pytest.raises(RuntimeError, match="Agent or provider failure"):
-                await asyncio.wait_for(play, 3)
+                await asyncio.wait_for(play, HANG_S)
             assert "referee" not in events
         else:
-            await asyncio.wait_for(play, 3)
+            await asyncio.wait_for(play, HANG_S)
             assert events[-3:] == ["error", "controller", "referee"]
 
     asyncio.run(exercise())

@@ -18,6 +18,8 @@ from openskydive.providers.base import Provider, Usage
 from openskydive.store import Store
 from tests.controller_fixture import CLICK, DONE, Script, desktop
 
+from time_limits import HANG_S
+
 
 @asynccontextmanager
 async def step_engine(provider, **options):
@@ -89,7 +91,7 @@ def test_direct_read_is_not_cancelled_at_a_mouse_poll(monkeypatch, kind):
     async def scenario():
         async with desktop("direct", Response(), policy="permissive", stream_actions=True) as (engine, runtime):
             runtime.mode = "real"
-            result = await asyncio.wait_for(engine.run_task("Adjust the toolbar"), 3)
+            result = await asyncio.wait_for(engine.run_task("Adjust the toolbar"), HANG_S)
             assert reads == ["received", "returned"]
             assert engine._stream_task is None
             if kind == "error":
@@ -125,7 +127,7 @@ def test_gateway_event_arriving_on_mouse_poll_deadline_is_never_dropped(monkeypa
         model = Script([CLICK], [DONE])
         async with desktop("gateway", model, policy="permissive") as (engine, runtime):
             runtime.mode = "real"
-            result = await asyncio.wait_for(engine.run_task("Adjust the toolbar"), timeout=5)
+            result = await asyncio.wait_for(engine.run_task("Adjust the toolbar"), timeout=HANG_S)
             assert delayed and result["status"] == "done", result["events"]
             assert [c.args[0].type for c in runtime.execute.await_args_list] == ["click"]
             assert len(model.requests) == 2
@@ -161,7 +163,7 @@ def test_mouse_polls_do_not_restart_a_pending_gateway_read(monkeypatch, timeout)
                 return await consume(*args, **kwargs, idle_timeout_s=0.3 if timeout else 2.0)
 
             monkeypatch.setattr(engine, "_consume_gateway_turn", bounded)
-            result = await asyncio.wait_for(engine.run_task("Adjust the toolbar"), timeout=5)
+            result = await asyncio.wait_for(engine.run_task("Adjust the toolbar"), timeout=HANG_S)
             assert engine._stream_task is None
             if timeout:
                 assert reads == ["waiting", "closed"] and result["status"] == "error"
@@ -194,7 +196,7 @@ def test_gateway_guidance_retires_queued_actions(interrupt_at):
                     approvals.append(engine.resolve_confirmation(True, ev["data"]["request_id"]))
 
             engine.broadcaster = correct
-            result = await asyncio.wait_for(engine.run_task("open notes"), timeout=5)
+            result = await asyncio.wait_for(engine.run_task("open notes"), timeout=HANG_S)
             assert result["status"] == "done"
             assert provider.prompts == [[], [correction]]
             assert result["input_tokens"] == 14  # Include usage already sent for the superseded batch.
@@ -225,9 +227,9 @@ def test_gateway_guidance_wakes_stalled_step_and_falls_back_to_request():
         async with step_engine(Stalled()) as (engine, client):
             client.send_user_message = AsyncMock(side_effect=ConnectionError("failed send"))
             engine.start_task("Wait for the report to appear")
-            await asyncio.wait_for(started.wait(), timeout=5)
+            await asyncio.wait_for(started.wait(), timeout=HANG_S)
             await engine.send_message("switch")
-            await asyncio.wait_for(engine._runner, timeout=5)
+            await asyncio.wait_for(engine._runner, timeout=HANG_S)
             assert engine.session.status == "done"
             assert engine.session.history[-1]["detail"] == "switch"
             client.send_user_message.assert_awaited_once_with("switch")
@@ -257,7 +259,7 @@ def test_gateway_takeover_after_progress_interrupts_a_stalled_turn():
 
             engine.broadcaster = on_event
             engine.start_task("Observe the window")
-            await asyncio.wait_for(paused.wait(), 4)
+            await asyncio.wait_for(paused.wait(), HANG_S)
             assert any(c.kwargs.get("reason") == "mouse_takeover" for c in client.cancel_turn.await_args_list)
             await engine.stop()
             assert engine.session.status == "stopped"
@@ -269,7 +271,7 @@ def test_gateway_takeover_after_progress_interrupts_a_stalled_turn():
 def test_gateway_step_limit_applies_inside_batch():
     async def scenario():
         async with step_engine(Batch(), max_steps=1) as (engine, _):
-            result = await asyncio.wait_for(engine.run_task("open notes"), timeout=5)
+            result = await asyncio.wait_for(engine.run_task("open notes"), timeout=HANG_S)
             assert result["status"] == "error"
             assert result["steps"] == 1
             assert any(e["type"] == "error" and "maximum" in e["data"]["message"] for e in result["events"])
@@ -286,7 +288,7 @@ def test_gateway_superseded_usage_can_stop_the_next_action():
                     await engine.send_message("finish instead")
 
             engine.broadcaster = correct
-            result = await asyncio.wait_for(engine.run_task("open notes"), timeout=5)
+            result = await asyncio.wait_for(engine.run_task("open notes"), timeout=HANG_S)
             assert result["stop_reason"] == "budget"
             assert result["input_tokens"] == 7
             assert result["steps"] == 1
@@ -306,7 +308,7 @@ def test_gateway_stop_in_overlay_cancels_once_before_dispatch():
                     await engine.stop("user")
 
             engine.broadcaster = stop
-            result = await asyncio.wait_for(engine.run_task("open notes"), timeout=5)
+            result = await asyncio.wait_for(engine.run_task("open notes"), timeout=HANG_S)
             assert result["status"] == "stopped"
             engine.runtime.execute.assert_not_awaited()
             client.cancel_turn.assert_awaited_once()
@@ -327,7 +329,7 @@ def test_gateway_mouse_takeover_discards_old_observation():
                     await engine.send_message("skip click")
 
             engine.broadcaster = correct
-            result = await asyncio.wait_for(engine.run_task("open notes"), timeout=5)
+            result = await asyncio.wait_for(engine.run_task("open notes"), timeout=HANG_S)
             assert result["status"] == "done"
             engine.runtime.execute.assert_not_awaited()
             assert client.frame_seq == 2
@@ -349,7 +351,7 @@ def test_gateway_shortcut_correction_stays_with_the_active_goal():
                     await engine.send_message("新建标签页")
 
             engine.broadcaster = correct
-            result = await asyncio.wait_for(engine.run_task("Search for the manual in the browser"), timeout=5)
+            result = await asyncio.wait_for(engine.run_task("Search for the manual in the browser"), timeout=HANG_S)
             assert result["status"] == "done"
             assert len(provider.prompts) == 2 and provider.prompts[-1][-1] == "新建标签页"
             assert not any(call.args[0].type in {"key", "click"} for call in engine.runtime.execute.await_args_list)
@@ -370,7 +372,7 @@ def test_gateway_mid_session_l0_guidance_bypasses_vlm():
                     await engine.send_message("上下上下。")
 
             engine.broadcaster = correct
-            result = await asyncio.wait_for(engine.run_task("页面是2048游戏，按照我的指挥按方向键。"), timeout=5)
+            result = await asyncio.wait_for(engine.run_task("页面是2048游戏，按照我的指挥按方向键。"), timeout=HANG_S)
             assert result["status"] == "done"
             # Only the first turn calls the provider. L0 handles the mid-session arrow sequence.
             assert len(provider.prompts) == 1
@@ -398,13 +400,13 @@ def test_loss_during_a_gateway_proposal_retires_the_entire_batch(phase):
                     requests.append(event["data"]["request_id"])
                 client = engine._gateway
                 await client._ws.close()
-                await asyncio.wait_for(client._reader_task, 2)
+                await asyncio.wait_for(client._reader_task, HANG_S)
                 lost.set()
 
             engine.broadcaster = drop
             task = asyncio.create_task(engine.run_task("Inspect the toolbar"))
-            await asyncio.wait_for(lost.wait(), 3)
-            result = await asyncio.wait_for(task, 2)
+            await asyncio.wait_for(lost.wait(), HANG_S)
+            result = await asyncio.wait_for(task, HANG_S)
             assert result["status"] == "stopped" and result["stop_reason"] == "gateway_lost"
             assert len(model.requests) == 1 and rt.execute.await_count == int(phase == "action")
             assert any(e["type"] == "error" and e["data"].get("code") == "gateway_lost" for e in result["events"])
@@ -431,7 +433,7 @@ def test_loss_before_any_proposal_can_resume_the_pending_turn_once():
         plan = Delayed([CLICK], [DONE])
         async with desktop("gateway", plan, policy="permissive") as (engine, rt):
             task = asyncio.create_task(engine.run_task("Inspect the toolbar"))
-            await asyncio.wait_for(ready.wait(), 3)
+            await asyncio.wait_for(ready.wait(), HANG_S)
             gateway = engine._gateway
             sid = gateway.session_id
             reconnected = asyncio.Event()
@@ -445,9 +447,9 @@ def test_loss_before_any_proposal_can_resume_the_pending_turn_once():
 
             gateway.reconnect_and_resume = observe
             await gateway._ws.close()
-            await asyncio.wait_for(reconnected.wait(), 3)
+            await asyncio.wait_for(reconnected.wait(), HANG_S)
             resume.set()
-            result = await asyncio.wait_for(task, 4)
+            result = await asyncio.wait_for(task, HANG_S)
             assert result["status"] == "done" and len(plan.requests) == 2
             rt.execute.assert_awaited_once()
 

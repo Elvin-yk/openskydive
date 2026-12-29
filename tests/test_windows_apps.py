@@ -36,6 +36,8 @@ from openskydive.gateway import AdapterRegistry, StepProviderAdapter, create_gat
 from openskydive.gateway.stt import GatewaySTT
 from openskydive.providers.openai_compat import OpenAICompatProvider
 
+from time_limits import HANG_S, HOLD_S
+
 APPEND = CASES[0]
 CHECK = CASES[7]
 DONE = {"type": "done", "text": "Model says private-value is done"}
@@ -355,7 +357,7 @@ def test_timeout_during_inference_retires_the_late_proposal(memory):
 
         async with service([slow]) as (settings, _):
             try:
-                row = await asyncio.wait_for(run_case(APPEND, settings, timeout=1), 5)
+                row = await asyncio.wait_for(run_case(APPEND, settings, timeout=1), HANG_S)
                 assert requested.is_set()
                 assert row["status"] == "timeout" and row["stop_requested"]
             finally:
@@ -420,7 +422,7 @@ def test_last_observation_drains_before_terminal_checks(memory, monkeypatch):
 
         async def submit(engine, task, *, source):
             await engine.runtime.execute(Action(**WRITE))
-            await asyncio.wait_for(started.wait(), 1)
+            await asyncio.wait_for(started.wait(), HANG_S)
             return {"status": "done"}
 
         memory.read = read
@@ -1322,14 +1324,14 @@ def test_private_reader_records_timeout_and_discards_late_result(monkeypatch):
 
     def late_probe(_client, valid):
         entered.set()
-        assert release.wait(timeout=2)
+        assert release.wait(timeout=HOLD_S)
         observed_valid.append(valid())
         return "private-content-must-not-leak"
 
     async def scenario():
         try:
             task = asyncio.create_task(surface.controls._call(late_probe, 0.05))
-            assert await asyncio.to_thread(entered.wait, 2)
+            assert await asyncio.to_thread(entered.wait, HANG_S)
             assert await task is None
             assert surface.controls.status == "timeout"
             assert len(surface.controls.checks) == 1

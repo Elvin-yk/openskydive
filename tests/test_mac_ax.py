@@ -14,6 +14,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from controller_fixture import DONE, Script, desktop
+from time_limits import HOLD_S
 from openskydive.actions import Action
 from openskydive.backends import mac_ax, mac_native, real
 from openskydive.backends.base import ActionResult
@@ -169,7 +170,7 @@ def test_a_withdrawn_read_releases_the_reader(screen):
     release = threading.Event()
 
     async def run():
-        assert await screen.controls._call(lambda client, valid: release.wait(5), 0.02) is None
+        assert await screen.controls._call(lambda client, valid: release.wait(HOLD_S), 0.02) is None
         assert screen.controls.status == "timeout"
         assert await screen.controls._call(lambda client, valid: 1, 1) is None  # Still busy.
         release.set()

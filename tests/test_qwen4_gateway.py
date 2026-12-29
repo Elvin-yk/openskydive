@@ -54,6 +54,8 @@ from openskydive.protocol import FramePacket, ProtocolError
 from openskydive.protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from openskydive.protocol.client_v2 import build_profile, default_client_capabilities
 
+from time_limits import HANG_S
+
 MODEL = "qwen4-35b-a3b"
 
 
@@ -699,7 +701,7 @@ def test_qwen4_gateway_negotiation_model_identity_and_health():
                 await client.request_turn(obs_seq=obs_seq, step=1)
                 events = []
                 while True:
-                    event = await client.next_event(timeout=5)
+                    event = await client.next_event(timeout=HANG_S)
                     assert event is not None
                     events.append(event)
                     if event["type"] in {"turn.completed", "turn.failed"}:

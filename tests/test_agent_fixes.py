@@ -10,6 +10,8 @@ from openskydive.providers.base import PlanContext, Provider, Usage
 from openskydive.providers.mock import MockProvider
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 def make_engine(tmp_path=None, *, provider=None, settings=None, runtime=None):
     settings = settings or Settings(provider="mock", step_delay_ms=0, cursor_speed=0)
@@ -74,7 +76,7 @@ def test_streaming_done_counts_trailing_usage_before_budget_check(budget):
                 reported.set()
 
         control["on_event"] = on_event
-        result = await asyncio.wait_for(engine.run_task("finish"), timeout=3)
+        result = await asyncio.wait_for(engine.run_task("finish"), timeout=HANG_S)
         assert (result["input_tokens"], result["output_tokens"]) == (8, 5)
         assert result["status"] == ("stopped" if budget else "done")
         assert result["stop_reason"] == ("budget" if budget else None)
@@ -111,7 +113,7 @@ def test_streaming_done_does_not_block_on_stalled_usage(monkeypatch, stop):
 
         control["on_event"] = on_event
         task = asyncio.create_task(engine.run_task("finish"))
-        await asyncio.wait_for(waiting.wait(), timeout=2)
+        await asyncio.wait_for(waiting.wait(), timeout=HANG_S)
         if stop:
             await asyncio.wait_for(engine.stop("user"), timeout=2)
         result = await asyncio.wait_for(task, timeout=2)
@@ -198,8 +200,8 @@ def test_stop_while_waiting_for_user_input():
 
         control["on_event"] = on_event
         engine.start_task("ask me")
-        await asyncio.wait_for(asked.wait(), timeout=2)
-        await asyncio.wait_for(engine.stop("user"), timeout=2)
+        await asyncio.wait_for(asked.wait(), timeout=HANG_S)
+        await asyncio.wait_for(engine.stop("user"), timeout=HANG_S)
         assert engine.session.status == "stopped"
         assert engine.state == "idle"
         assert any(e["type"] == "stopped" for e in events)
@@ -224,7 +226,7 @@ def test_confirmation_request_id_validation_and_pending_snapshot():
                 checked.set()
 
         control["on_event"] = on_event
-        result = await asyncio.wait_for(engine.run_task("Send a message: confirm me"), timeout=4)
+        result = await asyncio.wait_for(engine.run_task("Send a message: confirm me"), timeout=HANG_S)
         assert checked.is_set()
         assert seen["wrong"] is False
         assert seen["right"] is True
@@ -370,7 +372,7 @@ def test_mouse_takeover_between_steps_discards_stale_key(movement):
                         await asyncio.Event().wait()
                     finally:
                         # The next request must wait even if Resume arrives during cleanup.
-                        await asyncio.wait_for(resumed.wait(), 2)
+                        await asyncio.wait_for(resumed.wait(), HANG_S)
                         cleaned.set()
                 yield '{"type":"key","keys":"left"}'
 
@@ -392,7 +394,7 @@ def test_mouse_takeover_between_steps_discards_stale_key(movement):
 
         control["on_event"] = on_event
         try:
-            result = await asyncio.wait_for(engine.run_task("Follow the pointer"), 4)
+            result = await asyncio.wait_for(engine.run_task("Follow the pointer"), HANG_S)
             assert result["status"] == "done"
             paused = [e for e in events if e["type"] == "state" and e["data"].get("reason") == "mouse_takeover"]
             assert len(paused) == (0 if movement == "agent_only" else 1)
@@ -449,7 +451,7 @@ def test_approval_click_is_not_takeover_but_subsequent_motion_is(move_after_appr
 
         control["on_event"] = on_event
         try:
-            result = await asyncio.wait_for(engine.run_task("Use the arrow keys"), 4)
+            result = await asyncio.wait_for(engine.run_task("Use the arrow keys"), HANG_S)
             assert [e["data"]["category"] for e in events if e["type"] == "confirm_request"] == ["strict", "strict"]
             assert [e["data"]["action"]["keys"] for e in events
                     if e["type"] == "action" and e["data"]["action"]["type"] == "key"] == (
@@ -476,7 +478,7 @@ def test_stop_before_dispatch_prevents_input(streaming, interrupt_at):
                 await engine.stop("user")
 
         control["on_event"] = interrupt
-        result = await asyncio.wait_for(engine.run_task("Send a message: interrupt"), timeout=4)
+        result = await asyncio.wait_for(engine.run_task("Send a message: interrupt"), timeout=HANG_S)
         assert result["status"] == "stopped"
         assert result["stop_reason"] == "user"
         assert not rt.desktop.messages
@@ -515,7 +517,7 @@ def test_guidance_invalidates_rest_of_batch(streaming):
                 await engine.send_message("skip annotation")
 
         control["on_event"] = correct
-        result = await asyncio.wait_for(engine.run_task("annotate"), timeout=4)
+        result = await asyncio.wait_for(engine.run_task("annotate"), timeout=HANG_S)
         assert result["status"] == "done"
         assert not rt.desktop.annotations
         assert [e["data"]["text"] for e in events if e["type"] == "done"] == ["skip annotation"]
@@ -542,7 +544,7 @@ def test_guidance_during_mouse_takeover_waits_for_idle_and_recaptures():
                 await engine.send_message("skip annotation")
 
         control["on_event"] = correct
-        result = await asyncio.wait_for(engine.run_task("annotate"), timeout=4)
+        result = await asyncio.wait_for(engine.run_task("annotate"), timeout=HANG_S)
         assert result["status"] == "done"
         assert not rt.desktop.annotations
         assert [e["type"] for e in events if e["type"] in {"observation", "action", "state"}] == [
@@ -578,9 +580,9 @@ def test_guidance_wakes_stalled_turn_and_preserves_usage(streaming):
         settings = Settings(provider="mock", stream_actions=streaming, step_delay_ms=0)
         engine, _, _, events, _ = make_engine(provider=StalledProvider(), settings=settings)
         task = asyncio.create_task(engine.run_task("Wait for the report to appear"))
-        await asyncio.wait_for(started.wait(), timeout=2)
+        await asyncio.wait_for(started.wait(), timeout=HANG_S)
         assert await engine.send_message("new target")
-        result = await asyncio.wait_for(task, timeout=4)
+        result = await asyncio.wait_for(task, timeout=HANG_S)
         assert result["status"] == "done"
         assert result["input_tokens"] == 7
         assert snapshots == [[], ["new target"], ["new target"]]
@@ -606,7 +608,7 @@ def test_point_instead_of_click_publishes_the_revised_scope():
                 engine.resolve_confirmation(False, event["data"]["request_id"], alternative="point")
 
         control["on_event"] = point
-        result = await asyncio.wait_for(engine.run_task("Click Notes"), 4)
+        result = await asyncio.wait_for(engine.run_task("Click Notes"), HANG_S)
         assert result["status"] == "done"
         assert [e["data"]["action"]["type"] for e in events if e["type"] == "action"] == ["annotate"]
         states = [e["data"] for e in events if e["type"] == "state"]
@@ -635,7 +637,7 @@ def test_guidance_retires_pending_confirmation():
                 stale_approvals.append(engine.resolve_confirmation(True, ev["data"]["request_id"]))
 
         control["on_event"] = correct
-        result = await asyncio.wait_for(engine.run_task("Send a message: keep"), timeout=4)
+        result = await asyncio.wait_for(engine.run_task("Send a message: keep"), timeout=HANG_S)
         assert result["status"] == "done"
         assert rt.desktop.draft == "keep" and not rt.desktop.messages
         assert stale_approvals == [False]
@@ -669,7 +671,7 @@ def test_casual_voice_instructions_reach_model_without_pre_model_rejection(phras
         )
         engine, _, store, events, _ = make_engine(settings=settings, provider=CaptureProvider())
         try:
-            result = await asyncio.wait_for(engine.run_task(phrase, source="voice"), timeout=4)
+            result = await asyncio.wait_for(engine.run_task(phrase, source="voice"), timeout=HANG_S)
             assert result["status"] == "done"
             assert seen == [phrase]
             assert not [e for e in events if e["type"] == "error"]
@@ -751,7 +753,7 @@ def test_uia_partial_snapshot_click_passes_through():
         )
         engine, _, store, events, _ = make_engine(settings=settings, provider=TwoStep(), runtime=rt)
         try:
-            res = await asyncio.wait_for(engine.run_task("Click OK"), timeout=4)
+            res = await asyncio.wait_for(engine.run_task("Click OK"), timeout=HANG_S)
             assert res["status"] == "done"
             rt.controls.activate.assert_not_awaited()
             assert any(e["type"] == "action" and e["data"]["action"]["type"] == "click" and e["data"]["ok"] for e in events)
@@ -812,7 +814,7 @@ def test_blinking_patch_under_pointer_passes_through():
         )
         engine, _, store, events, _ = make_engine(settings=settings, provider=ClickThenDone(), runtime=rt)
         try:
-            res = await asyncio.wait_for(engine.run_task("Focus input"), timeout=4)
+            res = await asyncio.wait_for(engine.run_task("Focus input"), timeout=HANG_S)
             assert res["status"] == "done"
             assert any(e["type"] == "action" and e["data"]["action"]["type"] == "click" and e["data"]["ok"] for e in events)
         finally:
@@ -887,7 +889,7 @@ def test_type_followed_by_enter_not_blocked_by_scope():
         )
         engine, rt, store, events, _ = make_engine(settings=settings, provider=TypeEnterDone())
         try:
-            res = await asyncio.wait_for(engine.run_task("Type hello and press enter"), timeout=4)
+            res = await asyncio.wait_for(engine.run_task("Type hello and press enter"), timeout=HANG_S)
             assert res["status"] == "done"
             acts = [e["data"] for e in events if e["type"] == "action"]
             assert [a["action"]["type"] for a in acts] == ["open_app", "type", "key", "done"]
@@ -968,7 +970,7 @@ def test_format_retry_resets_after_successful_step():
             provider=prov,
         )
         try:
-            res = await asyncio.wait_for(engine.run_task("Press enter then finish"), timeout=4)
+            res = await asyncio.wait_for(engine.run_task("Press enter then finish"), timeout=HANG_S)
             assert res["status"] == "done", events[-5:]
             assert prov.calls == 4
             assert len([e for e in events if e["type"] == "model_format"]) == 2
@@ -1007,7 +1009,7 @@ def test_direct_action_error_gets_one_pre_input_retry():
                 provider=prov,
             )
             try:
-                res = await asyncio.wait_for(engine.run_task("Finish"), timeout=4)
+                res = await asyncio.wait_for(engine.run_task("Finish"), timeout=HANG_S)
                 assert res["status"] == expected, (fail_times, events[-5:])
                 assert prov.calls == 2
             finally:
@@ -1103,7 +1105,7 @@ def test_transient_http_503_and_429_retry_then_succeed_while_402_fails_immediate
                 provider=prov,
             )
             try:
-                res = await asyncio.wait_for(engine.run_task("Finish"), timeout=4)
+                res = await asyncio.wait_for(engine.run_task("Finish"), timeout=HANG_S)
                 assert res["status"] == expected_status, (statuses, events[-5:])
                 assert prov.calls == expected_calls
             finally:
@@ -1146,7 +1148,7 @@ def test_screen_changed_populates_effect_norm1000_history_and_repeat_warning(mon
 
         rt.capture = capture
         try:
-            res = await asyncio.wait_for(engine.run_task("Click center"), timeout=4)
+            res = await asyncio.wait_for(engine.run_task("Click center"), timeout=HANG_S)
             assert res["status"] == "error"
             assert any(e["data"].get("code") == "loop_guard" for e in events)
             assert prov.contexts[1].history[-1]["screen_changed"] is False
@@ -1185,7 +1187,7 @@ def test_stale_observation_backs_off_in_real_mode():
         rt.sleep_interruptible = fake_sleep
         engine._run_turn = AsyncMock(return_value="stale_observation")
         try:
-            res = await asyncio.wait_for(engine.run_task("Wait for the report to appear"), timeout=4)
+            res = await asyncio.wait_for(engine.run_task("Wait for the report to appear"), timeout=HANG_S)
             assert res["status"] == "error"
             assert delays == [150, 300, 450]
         finally:

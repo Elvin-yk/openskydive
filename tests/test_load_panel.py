@@ -13,6 +13,7 @@ from openskydive.gateway import AdapterRegistry, create_gateway_app
 from openskydive.gateway.stt import GatewaySTT
 
 from vllm_fixture import completion, engine
+from time_limits import HANG_S
 
 
 def test_button_receipt_cannot_replace_a_visible_effect():
@@ -58,7 +59,7 @@ def test_controller_and_verifier_are_independent(profile, preroll, x, outcome):
                 async with client(str(server.make_url("/")), "local", profile) as c:
                     if preroll:
                         await c.engine.open_media(listening=False)
-                        await asyncio.wait_for(warmed.wait(), 3)
+                        await asyncio.wait_for(warmed.wait(), HANG_S)
                     result = await c.run("blue", False)
                     assert c.session_id and calls
             assert result["dispatches"] == 1, result

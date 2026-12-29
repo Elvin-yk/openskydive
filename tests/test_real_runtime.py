@@ -12,6 +12,8 @@ from PIL import Image
 from openskydive.actions import Action
 from openskydive.backends import real
 
+from time_limits import HANG_S, HOLD_S
+
 
 pytestmark = pytest.mark.skipif(not real.IS_WIN, reason="Windows input path tests")
 
@@ -492,15 +494,15 @@ def test_task_cleanup_waits_for_a_dispatched_mouse_down(monkeypatch):
             send(batch)
             if len(calls) == 1:
                 entered.set()
-                assert resume.wait(3)
+                assert resume.wait(HOLD_S)
 
         monkeypatch.setattr(real, "_send_inputs", block)
         pending = asyncio.create_task(rt.execute(Action("mouse_down", button="left")))
-        assert await asyncio.to_thread(entered.wait, 2)
+        assert await asyncio.to_thread(entered.wait, HANG_S)
         cleanup = asyncio.create_task(rt.release_inputs())
         await asyncio.sleep(0)
         resume.set()
-        await asyncio.wait_for(asyncio.gather(pending, cleanup), 3)
+        await asyncio.wait_for(asyncio.gather(pending, cleanup), HANG_S)
         assert [a[0][1] for a in calls] == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
         assert rt._held_state() == ([], [])
     asyncio.run(scenario())
@@ -530,7 +532,7 @@ def test_windows_hold_survives_reobservation_but_not_model_completion(monkeypatc
                     seen.append((event["type"], runtime._held_state()[0].copy()))
 
             engine.broadcaster = listen
-            result = await asyncio.wait_for(engine.run_task("Hold shift on the canvas"), 5)
+            result = await asyncio.wait_for(engine.run_task("Hold shift on the canvas"), HANG_S)
             assert result["status"] == "done", result["events"]
             expected = [("observation", []), ("observation", [0x10])]
             if matched:
@@ -856,7 +858,7 @@ def test_cancelling_real_worker_during_hold_drains_key_release(monkeypatch):
 
         monkeypatch.setattr(real, "_send_inputs", notify)
         task = asyncio.create_task(rt.execute(Action("key", keys="a", hold_ms=1800)))
-        assert await asyncio.to_thread(pressed.wait, 1)
+        assert await asyncio.to_thread(pressed.wait, HANG_S)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, .7)
@@ -1003,13 +1005,13 @@ def test_route_a_one_shot_ownership_never_auto_reclaims_and_resumes_explicitly(t
             provider=OneStepProvider(),
         )
         engine.start_task("finish after resume")
-        await asyncio.wait_for(paused_ev.wait(), timeout=2.0)
+        await asyncio.wait_for(paused_ev.wait(), timeout=HANG_S)
         # Must remain paused (USER_OWNED) even after waiting 0.9s — NEVER auto-reclaim!
         await asyncio.sleep(0.9)
         assert engine.state == "paused"
         assert engine.status()["ownership"] == "user"
         assert await engine.resume() is True
-        await asyncio.wait_for(engine._runner, timeout=3.0)
+        await asyncio.wait_for(engine._runner, timeout=HANG_S)
         assert engine.session is not None and engine.session.status == "done"
         assert any(e["type"] == "state" and e["data"].get("reason") == "user_resumed" for e in events)
         store.close()
@@ -1063,7 +1065,7 @@ def test_route_a_focus_guard_blocks_typing_into_protected_window(tmp_path):
             broadcaster=on_ev,
             provider=TypeThenDoneProvider(),
         )
-        res = await asyncio.wait_for(engine.run_task("open notepad and write hello"), timeout=3.0)
+        res = await asyncio.wait_for(engine.run_task("open notepad and write hello"), timeout=HANG_S)
         assert res["status"] == "done"
         key_evs = [e for e in events if e["type"] == "action" and e["data"]["action"]["type"] == "key"]
         assert len(key_evs) == 1

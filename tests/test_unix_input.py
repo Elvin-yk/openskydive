@@ -11,6 +11,8 @@ from openskydive.actions import Action
 from openskydive.backends import mac_native, real
 from openskydive.backends.mac_native import Foreground, Window
 
+from time_limits import HANG_S
+
 SHELL, EDITOR = 7, 42
 
 
@@ -310,7 +312,7 @@ def test_mac_double_escape_stops(mac, monkeypatch):
     monkeypatch.setattr(mac_native, "escape_down", lambda: next(states, False))
     stopped = threading.Event()
     close = mac.start_esc_watcher(stopped.set)
-    assert stopped.wait(2)
+    assert stopped.wait(HANG_S)
     close()
 
 

@@ -14,6 +14,8 @@ from openskydive.providers import codex, codex_server
 from openskydive.providers.base import PlanContext, ProviderError
 from openskydive.providers.factory import create_provider
 
+from time_limits import HANG_S
+
 
 def _ctx(*, vision=False):
     return PlanContext(
@@ -191,7 +193,7 @@ def test_codex_interruption_reaps_child_and_ignores_old_turn(cli, stall, cancel)
     async def run():
         provider = codex.CodexProvider(timeout=10 if cancel else 0.02)
         task = asyncio.create_task(_collect(provider, _ctx()))
-        await asyncio.wait_for(cli.started.wait(), 3)
+        await asyncio.wait_for(cli.started.wait(), HANG_S)
         if cancel:
             if stall == "output":
                 await asyncio.sleep(0.01)  # let the reader deliver the turn ID
@@ -231,9 +233,9 @@ def test_unphased_answer_cannot_act_before_turn_success(cli):
     cli.stall = "output"
 
     async def run():
-        provider = codex.CodexProvider(timeout=3)
+        provider = codex.CodexProvider(timeout=HANG_S)
         first = asyncio.create_task(anext(provider.stream_raw(_ctx())))
-        await asyncio.wait_for(cli.started.wait(), 3)
+        await asyncio.wait_for(cli.started.wait(), HANG_S)
         cli.event("item/completed", item={"type": "agentMessage", "text": cli.answer})
         cli.event("turn/completed", turn={"id": "a", "status": "failed"})
         with pytest.raises(ProviderError, match="did not complete"):
@@ -316,10 +318,10 @@ def test_partial_plan_is_never_replayed_or_marked_done_on_failure(cli, failure):
     cli.stall = "output"
 
     async def run():
-        provider = codex.CodexProvider(timeout=3)
+        provider = codex.CodexProvider(timeout=HANG_S)
         stream = provider.stream_raw(_ctx())
         first = asyncio.create_task(anext(stream))
-        await asyncio.wait_for(cli.started.wait(), 3)
+        await asyncio.wait_for(cli.started.wait(), HANG_S)
         item = {"type": "agentMessage", "phase": "final_answer", "id": "f"}
         prefix = '{"steps":[{"type":"key","keys":"ctrl+l"}'
         cli.event("item/started", item=item)

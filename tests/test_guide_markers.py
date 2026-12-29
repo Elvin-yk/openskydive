@@ -19,6 +19,7 @@ from openskydive.providers.openai_compat import (
 )
 
 from controller_fixture import CLICK, DONE, Script, desktop
+from time_limits import HANG_S
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
@@ -27,7 +28,7 @@ def test_a_guide_request_to_act_cannot_redraw_the_first_click_forever(transport,
     async def scenario():
         async with desktop(transport, MockProvider(), policy="guide", max_steps=5) as (engine, rt):
             rt.execute = AsyncMock(wraps=VirtualRuntime.execute.__get__(rt))
-            result = await asyncio.wait_for(engine.run_task(task), 4)
+            result = await asyncio.wait_for(engine.run_task(task), HANG_S)
             assert result["status"] == "stopped" and result["stop_reason"] == "guide_repeated"
             assert result["verification"] == "unknown" and result["steps"] == 2
             assert not any(e["type"] in ("done", "model_completion") for e in result["events"])
@@ -46,7 +47,7 @@ def test_scripted_icon_guidance_uses_the_named_application(transport, app, templ
     async def scenario():
         async with desktop(transport, MockProvider(), policy="guide") as (engine, rt):
             rt.execute = AsyncMock(wraps=VirtualRuntime.execute.__get__(rt))
-            result = await asyncio.wait_for(engine.run_task(template.format(APP_TITLES[app])), 4)
+            result = await asyncio.wait_for(engine.run_task(template.format(APP_TITLES[app])), HANG_S)
             assert result["status"] == "done" and result["steps"] == 1
             assert result["verification"] == "unknown"
             [marker] = rt.desktop.annotations
@@ -62,7 +63,7 @@ def test_scripted_icon_guidance_uses_the_named_application(transport, app, templ
 def test_unknown_icons_are_not_replaced_with_a_photo_task(transport, task):
     async def scenario():
         async with desktop(transport, MockProvider(), policy="guide") as (engine, rt):
-            result = await asyncio.wait_for(engine.run_task(task), 4)
+            result = await asyncio.wait_for(engine.run_task(task), HANG_S)
             assert result["status"] != "done" and result["steps"] == 1
             rt.execute.assert_not_awaited()
 
@@ -76,7 +77,7 @@ def test_guide_preserves_distinct_markers_and_blocks_an_oscillating_plan(transpo
         model = Script([CLICK], [{**CLICK, "x": 312}], [{**CLICK, "x": CLICK["x"] + offset}], [DONE])
         async with desktop(transport, model, policy="guide", loop_guard=guard) as (engine, rt):
             rt.execute = AsyncMock(wraps=VirtualRuntime.execute.__get__(rt))
-            result = await asyncio.wait_for(engine.run_task("Highlight the available icons"), 4)
+            result = await asyncio.wait_for(engine.run_task("Highlight the available icons"), HANG_S)
             duplicate = guard and offset <= 3
             assert result["status"] == ("stopped" if duplicate else "done")
             assert len(model.requests) == (3 if duplicate else 4)
@@ -100,7 +101,7 @@ def test_a_user_correction_can_request_the_marker_again(transport):
                     await engine.send_message("Highlight both icons again")
 
             engine.broadcaster = correct
-            result = await asyncio.wait_for(engine.run_task("Highlight both icons"), 4)
+            result = await asyncio.wait_for(engine.run_task("Highlight both icons"), HANG_S)
             assert result["status"] == "done" and engine.session.revision == 1
             assert len(rt.overlay_snapshot()["items"]) == 2
             assert [c.args[0].type for c in rt.execute.await_args_list] == ["annotate", "annotate"]
@@ -115,7 +116,7 @@ def test_a_multi_target_guide_shows_each_named_app_once(transport, task):
     async def scenario():
         async with desktop(transport, MockProvider(), policy="guide") as (engine, rt):
             rt.execute = AsyncMock(wraps=VirtualRuntime.execute.__get__(rt))
-            result = await asyncio.wait_for(engine.run_task(task), 4)
+            result = await asyncio.wait_for(engine.run_task(task), HANG_S)
             assert result["status"] == "done" and result["steps"] == 3
             assert [rt.desktop._hit(a["x"], a["y"])[:2] for a in rt.desktop.annotations] == [
                 ("open", "notes"), ("open", "files"),
@@ -131,7 +132,7 @@ def test_guide_instructions_in_a_note_are_still_literal(transport):
         async with desktop(transport, MockProvider(), policy="auto") as (engine, rt):
             rt.execute = AsyncMock(wraps=VirtualRuntime.execute.__get__(rt))
             literal = "Point out the Files icon"
-            result = await asyncio.wait_for(engine.run_task(f"Write a note: {literal}"), 4)
+            result = await asyncio.wait_for(engine.run_task(f"Write a note: {literal}"), HANG_S)
             assert result["status"] == "done" and rt.desktop.notes_text == literal
             assert not rt.desktop.annotations
 
@@ -169,7 +170,7 @@ def replay(transport, actions, tools, *, policy="guide", task="Write hello in No
                     while engine.state != "waiting_user":
                         await asyncio.sleep(0.01)
                     await engine.send_message(answer)
-                result = await asyncio.wait_for(running, 6)
+                result = await asyncio.wait_for(running, HANG_S)
                 sent = [call.args[0].type for call in rt.execute.await_args_list]
         return result, sent, bodies
     return asyncio.run(scenario())

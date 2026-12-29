@@ -14,6 +14,7 @@ from openskydive.backends import real
 from openskydive.backends.windows_display import DisplayUnavailable, Monitor, checked_layout
 
 from controller_fixture import CLICK, DONE, Script, assisted, desktop
+from time_limits import HANG_S
 
 
 PRIMARY = Monitor(901, (0, 0, 1920, 1080), 150)
@@ -140,7 +141,7 @@ def test_old_observation_never_authorizes_the_same_size_new_layout(route, when):
             rt.execute.side_effect = move
             engine._emit_auto_overlay = overlay
             engine.broadcaster = listen
-            result = await asyncio.wait_for(engine.run_task("Click Notes"), 5)
+            result = await asyncio.wait_for(engine.run_task("Click Notes"), HANG_S)
             assert changed and not sent
             assert result["status"] in {"stopped", "error"} and len(provider.requests) == 1
             assert not any("layout" in c.metadata or "display_layout" in c.metadata for c in provider.requests)
@@ -222,7 +223,7 @@ def test_unavailable_geometry_never_leaks_a_request_or_dispatches_an_old_control
                     changed.append(True)
                 engine._emit_auto_overlay = overlay
 
-            result = await asyncio.wait_for(engine.run_task("press up" if case == "local" else "Click Notes"), 5)
+            result = await asyncio.wait_for(engine.run_task("press up" if case == "local" else "Click Notes"), HANG_S)
             assert result["status"] in {"error", "stopped"}
             assert len(script.requests) == int(case == "native")
             if case == "moving_client":

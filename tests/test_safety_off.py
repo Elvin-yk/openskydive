@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 from aiohttp.test_utils import TestClient, TestServer
 
 from controller_fixture import DONE, Script, assisted, desktop
+from time_limits import HANG_S
 from openskydive.actions import Action
 from openskydive.agent import AgentEngine
 from openskydive.backends.base import ActionResult
@@ -114,7 +115,7 @@ def test_off_agent_executes_blocked_action_without_confirmation_and_reports_stat
     async def scenario():
         plan = Script([{"type": "type", "text": "rm -rf /"}], [DONE])
         async with desktop("direct", plan, policy="off") as (engine, rt):
-            result = await asyncio.wait_for(engine.run_task("Run the command"), 5)
+            result = await asyncio.wait_for(engine.run_task("Run the command"), HANG_S)
             assert result["status"] == "done"
             assert not any(e["type"] == "confirm_request" for e in result["events"])
             assert not any(e["type"] == "action" and e["data"].get("blocked") for e in result["events"])
@@ -146,7 +147,7 @@ def test_off_agent_skips_confirmation_for_risky_click_and_model_confirm():
             [DONE],
         )
         async with desktop("direct", plan, policy="off") as (engine, rt):
-            result = await asyncio.wait_for(engine.run_task("Click pay"), 5)
+            result = await asyncio.wait_for(engine.run_task("Click pay"), HANG_S)
             assert result["status"] == "done"
             assert not any(e["type"] == "confirm_request" for e in result["events"])
             actions = [e["data"] for e in result["events"] if e["type"] == "action"]
@@ -161,7 +162,7 @@ def test_default_policy_agent_still_blocks_catastrophic_action():
     async def scenario():
         plan = Script([{"type": "type", "text": "rm -rf /"}])
         async with desktop("direct", plan) as (engine, rt):
-            result = await asyncio.wait_for(engine.run_task("Run the command"), 5)
+            result = await asyncio.wait_for(engine.run_task("Run the command"), HANG_S)
             assert result["status"] == "stopped" and result["stop_reason"] == "safety_blocked"
             rt.execute.assert_not_awaited()
             assert not any(e["type"] == "confirm_request" for e in result["events"])
@@ -186,7 +187,7 @@ def test_off_agent_does_not_construct_or_call_monitor():
         plan = Script([{"type": "type", "text": "rm -rf /"}], [DONE])
         engine = AgentEngine(settings, runtime, store, provider=plan, monitor_provider=spy)
         try:
-            result = await asyncio.wait_for(engine.run_task("Run the command"), 5)
+            result = await asyncio.wait_for(engine.run_task("Run the command"), HANG_S)
             assert result["status"] == "done"
             assert spy.calls == 0
             assert engine._monitor_provider is None
@@ -223,7 +224,7 @@ def test_off_disables_mouse_takeover_guard_without_changing_saved_toggle():
         plan = Script([{"type": "key", "keys": "left"}], [DONE])
         engine = AgentEngine(settings, runtime, store, provider=plan)
         try:
-            result = await asyncio.wait_for(engine.run_task("Press left"), 5)
+            result = await asyncio.wait_for(engine.run_task("Press left"), HANG_S)
             assert result["status"] == "done"
             assert not any(
                 e["type"] == "state" and e["data"].get("state") == "paused" for e in result["events"]
@@ -247,7 +248,7 @@ def test_off_disables_focus_guard_input_block():
             title = "Confidential - Chromium"
             rt.foreground_window_title = lambda: title
             rt.capture_foreground = lambda: (title, False)
-            result = await asyncio.wait_for(engine.run_task("Type stray text"), 6)
+            result = await asyncio.wait_for(engine.run_task("Type stray text"), HANG_S)
             events = [e["data"] for e in result["events"] if e["type"] == "action"]
             assert any(
                 e["action"]["type"] == "type" and e["ok"] and not e.get("focus_blocked")

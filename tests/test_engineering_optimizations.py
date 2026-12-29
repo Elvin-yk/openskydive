@@ -32,6 +32,8 @@ from openskydive.providers.openai_compat import (
 from openskydive.safety import SafetyPolicy
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 def _engine(*, settings: Settings | None = None, runtime=None) -> tuple[AgentEngine, list[dict]]:
     events: list[dict] = []
@@ -430,7 +432,7 @@ def test_agent_recovers_from_qa_invalid_step_on_retry():
         )
         eng._provider = prov
         eng._provider_override = prov
-        result = await asyncio.wait_for(eng.run_task("What score is shown?"), timeout=5)
+        result = await asyncio.wait_for(eng.run_task("What score is shown?"), timeout=HANG_S)
         assert result["status"] == "done"
         assert prov.calls == 2
         assert any(e["type"] == "reobserve" and e["data"].get("reason") == "invalid_envelope" for e in events)
@@ -866,7 +868,7 @@ def test_direct_compact_error_rollback_and_length_truncation_retry():
                 )
                 eng._provider = prov
                 eng._provider_override = prov
-                result = await asyncio.wait_for(eng.run_task("Recover truncated turn"), timeout=5)
+                result = await asyncio.wait_for(eng.run_task("Recover truncated turn"), timeout=HANG_S)
                 assert result["status"] == "done"
                 assert prov.calls == 2
                 assert seen_meta[1].get("retry_envelope") is True
@@ -1198,7 +1200,7 @@ def test_server_ws_voice_stop_keeps_listening_while_user_stop_closes(tmp_path):
                     await ws.send_json({"type": "stop", "reason": "user"})
                     seen_stopped = False
                     for _ in range(10):
-                        msg = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+                        msg = await asyncio.wait_for(ws.receive_json(), timeout=HANG_S)
                         if msg.get("type") == "voice_state" and msg.get("data", {}).get("state") == "stopped":
                             seen_stopped = True
                             break

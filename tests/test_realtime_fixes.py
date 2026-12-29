@@ -9,6 +9,8 @@ from openskydive.gateway import RealtimeProviderAdapter, SessionConfig, TurnRequ
 from openskydive.protocol import encode_frame_message, validate_frame_message
 from openskydive.providers.realtime import GeminiLiveSession, OpenAIRealtimeSession
 
+from time_limits import HANG_S
+
 
 def _observation(seq):
     img = Image.new("RGB", (64, 64), "black" if seq == 1 else "white")
@@ -104,12 +106,12 @@ def test_realtime_waits_for_an_inflight_push_before_sending_prompt():
         session = await _realtime_adapter(rt)
         frame = _observation(1)
         push = asyncio.create_task(session.push_frame(frame))
-        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.wait_for(started.wait(), HANG_S)
         infer = asyncio.create_task(_infer(session, frame))
         await asyncio.sleep(0)
         rt.send_text.assert_not_awaited()
         release.set()
-        await asyncio.wait_for(asyncio.gather(push, infer), 2)
+        await asyncio.wait_for(asyncio.gather(push, infer), HANG_S)
         rt.send_frame.assert_awaited_once_with(frame.data)
         rt.send_text.assert_awaited_once_with("read")
         await session.close()
@@ -132,7 +134,7 @@ def test_close_with_full_event_queue_unblocks_events():
             async for event in session.events():
                 received.append(event)
 
-        await asyncio.wait_for(drain(), timeout=1)
+        await asyncio.wait_for(drain(), timeout=HANG_S)
         assert len(received) == session._events.maxsize - 1
 
     asyncio.run(main())
