@@ -92,7 +92,8 @@ export function OverlayApp() {
         return;
       }
       if (msg.kind === "clear") {
-        paint.update(null, undefined, now);
+        // A finished drawing comes with the message and stays.
+        paint.update(normalizeSnapshot(msg.snapshot), undefined, now);
         legacyRef.current = [];
         fallbackRef.current = [];
         scheduleRender();

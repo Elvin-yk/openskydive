@@ -79,6 +79,7 @@ export interface SkydiveShellBridge {
   onTogglePauseResume: (cb: () => void) => () => void;
   onToggleRecording: (cb: () => void) => () => void;
   onEmergencyStop: (cb: (data: { reason?: string }) => void) => () => void;
+  onClearDrawings?: (cb: () => void) => () => void;
   onSharingChanged?: (cb: (visible: boolean) => void) => () => void;
   onPinChanged: (cb: (pinned: boolean) => void) => () => void;
   onOverlayEvent: (cb: (payload: OverlayEventMessage) => void) => () => void;
@@ -413,6 +414,8 @@ export interface OverlayCanvasInfo {
 
 export interface OverlayItem {
   id?: string;
+  /** Part of a finished drawing, which stays until the user clears it. */
+  kept?: boolean;
   kind?: string;
   shape?: string;
   canvas_id?: string;

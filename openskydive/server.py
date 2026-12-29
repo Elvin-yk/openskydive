@@ -436,6 +436,8 @@ def create_app(
             "status": engine.status(),
             "settings": public_settings(),
             "runtime": _public_runtime_info(runtime),
+            # A window that reconnects redraws what is still on the screen.
+            "overlay": runtime.overlay_snapshot(),
             "session": session_payload,
             "sessions": store.list_sessions(24),
             "memories": store.list_memories(60),

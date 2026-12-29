@@ -10,6 +10,7 @@ import type {
   GatewayModelIdentity,
   GatewayReadiness,
   OverlayEventMessage,
+  OverlaySnapshot,
   ProviderTestResult,
   TimelineItem,
   TranscribeResult,
@@ -307,6 +308,7 @@ export class DaemonClient {
   private ready = false;
   private revision?: number;
   private wantFrames = false;
+  private kept: OverlaySnapshot | null = null;
 
   constructor(httpUrl: string, wsUrl: string, handlers: DaemonClientHandlers, token = "") {
     this.httpUrl = httpUrl.replace(/\/$/, "");
@@ -349,7 +351,7 @@ export class DaemonClient {
   }
 
   stop(reason = "user", keepListening = false, origin?: SpeechOrigin | null): boolean {
-    this.handlers.onOverlay({ kind: "clear" });
+    this.clearMarks();
     return this.send({
       type: "stop",
       reason,
@@ -386,8 +388,20 @@ export class DaemonClient {
     this.send({ type: "shell_focus", focused, ...(handOff && { hand_off: true }) });
   }
 
-  clearAnnotations(): void {
-    this.send({ type: "clear_annotations" });
+  clearAnnotations(): boolean {
+    return this.send({ type: "clear_annotations" });
+  }
+
+  private showScene(data: Record<string, unknown>): void {
+    const snapshot = data.snapshot as OverlaySnapshot | undefined;
+    const items = snapshot?.items?.filter((item) => item.kept) ?? [];
+    this.kept = snapshot && items.length ? { ...snapshot, items } : null;
+    this.handlers.onOverlay({ kind: "overlay_snapshot", ...data } as unknown as OverlayEventMessage);
+  }
+
+  /** Drop the marks of a task that starts, stops or fails. A finished drawing waits for the user. */
+  private clearMarks(): void {
+    this.handlers.onOverlay({ kind: "clear", ...(this.kept && { snapshot: this.kept }) });
   }
 
   setVoiceState(state: "idle" | "listening" | "speaking", utterance?: string): void {
@@ -645,7 +659,9 @@ export class DaemonClient {
       if (this.ws !== ws) return;
       this.ready = false;
       this.revision = undefined;
-      this.handlers.onOverlay({ kind: "clear" });
+      // The service sends the scene again when it reconnects.
+      this.kept = null;
+      this.clearMarks();
       this.handlers.onConnectionChange(false);
       if (!this.destroyed) {
         this.reconnectTimer = window.setTimeout(() => this.openSocket(), 1400);
@@ -674,7 +690,7 @@ export class DaemonClient {
   private handleMessage(msg: Record<string, unknown>): void {
     const mtype = msg.type;
     if (mtype === "snapshot") {
-      const data = msg.data as { status: DaemonStatus; settings: ClientSettings };
+      const data = msg.data as { status: DaemonStatus; settings: ClientSettings; overlay?: OverlaySnapshot | null };
       if (data?.status && data?.settings) {
         this.revision = data.settings.connection_revision;
         this.handlers.onSnapshot(data.status, data.settings);
@@ -685,6 +701,7 @@ export class DaemonClient {
           runtime: data.status.runtime,
           screen: data.status.screen,
         });
+        if (data.overlay?.items?.length) this.showScene({ snapshot: data.overlay });
         if (this.ws && !this.ready) {
           this.ready = true;
           this.handlers.onConnectionChange(true);
@@ -745,9 +762,9 @@ export class DaemonClient {
       // lifetime across successful completion and periodic idle snapshots.
       if (st === "idle") {
         this.handlers.onConfirmRequest(null);
-        if (data.status && data.status !== "done") this.handlers.onOverlay({ kind: "clear" });
+        if (data.status && data.status !== "done") this.clearMarks();
       } else if (st === "running" && patch.session_id && patch.task) {
-        this.handlers.onOverlay({ kind: "clear" });
+        this.clearMarks();
       }
       this.handlers.onOverlay({ kind: "state", state: st });
       return;
@@ -943,7 +960,7 @@ export class DaemonClient {
     }
 
     if (etype === "overlay_snapshot") {
-      this.handlers.onOverlay({ kind: "overlay_snapshot", ...data } as unknown as OverlayEventMessage);
+      this.showScene(data);
       return;
     }
 
@@ -967,7 +984,8 @@ export class DaemonClient {
     }
 
     if (etype === "annotation_clear") {
-      this.handlers.onOverlay({ kind: "clear" });
+      this.kept = null;
+      this.clearMarks();
       return;
     }
 
@@ -1145,7 +1163,7 @@ export class DaemonClient {
           default: protection = t("The front window is protected. Switch to the target window and try again.");
         }
       }
-      this.handlers.onOverlay({ kind: "clear" });
+      this.clearMarks();
       const beforeInput = ["control_state_target", "control_state_missing", "step_abstained"].includes(code)
         && data.cause === "spoken_target";
       const earlySpeech = ["dictation_incomplete", "dictation_destination", "dictation_ambiguous", "dictation_target",

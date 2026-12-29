@@ -1255,6 +1255,11 @@ export function HudApp() {
       stopAll(d?.reason || "hotkey");
       showBriefToast(t("Task stopped"), 2000);
     });
+    const offClearDrawings = window.skydiveShell?.onClearDrawings?.(() => {
+      if (!clientRef.current?.clearAnnotations()) {
+        showBriefToast(t("Not connected to the local service. Try again shortly."), 3000);
+      }
+    });
     const offSharing = window.skydiveShell?.onSharingChanged?.(setShareHud);
     const offPin = window.skydiveShell?.onPinChanged((isPinned) => setPinned(isPinned));
 
@@ -1267,6 +1272,7 @@ export function HudApp() {
       offToggleRec?.();
       offPolicy?.();
       offStop?.();
+      offClearDrawings?.();
       offPin?.();
       offSharing?.();
       if (toastTimerRef.current !== null) {

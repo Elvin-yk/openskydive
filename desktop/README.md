@@ -75,6 +75,8 @@ A standalone launch such as “open the browser” can use L0 when enabled. A re
 
 Open the HUD history to check the selected planner and its first proposed action for each task or correction. A local shortcut shows L0. The next entries identify a rejected target, a request for approval or an attempted action. A proposal alone cannot establish that an application received input.
 
+Ask for a picture, such as “draw a sun”, to sketch on the screen. A finished drawing stays above other windows and lets clicks through. To remove it, say or type “clear”, or choose **Clear drawings from the screen** in the tray or orb menu. Quitting the app also removes it. Marks that point at controls still disappear after a few seconds.
+
 Control hints on Windows and macOS have a separate switch. Save the action connection first and check Data destinations before enabling sharing. Up to 48 filtered foreground names, roles and centers can accompany an action request. Changing the recipient or enabling Vision only clears consent. See the [Windows trial and recovery options](../QUICKSTART.md#windows-control-assistance).
 
 With a Windows real desktop and a daemon started by this shell, **remote viewers and recordings can see the orb, task text, approvals, annotations and visible Settings fields by default**. Right-click the tray icon and uncheck **Show the orb, annotations and Settings on remote desktop** to enable window-wide capture protection. The switch updates open windows and Settings opened later. The setup guide stays protected unless you also check **Also show the setup guide**. Restarting restores startup preferences. Protection depends on the capture tool.

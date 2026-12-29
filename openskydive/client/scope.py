@@ -67,6 +67,31 @@ def clear_annotations_requested(text: str) -> bool:
     ))
 
 
+_DRAWN = r"(?:(?:[画畫]|[图圖][画畫]|涂鸦|塗鴉|标注|標註|[画畫]迹|[笔筆]迹)(?:的(?:东西|東西|[内內]容))?)"
+_ON_SCREEN = (r"(?:(?:屏幕|螢幕|桌面)(?:上|里|裡)?面?|[当當]前|所有|全部|[这這那](?:些|[个個]|幅|[张張])?|"
+              r"[刚剛](?:才|[刚剛])|之前|[画畫]好|的)*")
+_CLEAR = r"(?:清除|清空|清掉|清屏|擦掉|擦除|擦干[净淨])"
+_REMOVE = r"(?:去掉|拿掉|[删刪]掉|[删刪]除)"
+_EVERY = r"(?:都|全部?|[给給]我)*"
+# "Remove" must name the drawing, since on its own it can mean a file or a selection.
+_CLEAR_DRAWING = re.compile(
+    rf"(?:[请請]|麻[烦煩]|[帮幫]我|你|先|[现現]在)*(?:{_CLEAR}(?:一下)?(?:它[们們]?|{_ON_SCREEN}{_DRAWN}?)"
+    rf"|{_REMOVE}{_ON_SCREEN}{_DRAWN}"
+    rf"|把(?:它[们們]?|{_ON_SCREEN}{_DRAWN}?){_EVERY}{_CLEAR}|把{_ON_SCREEN}{_DRAWN}{_EVERY}{_REMOVE})(?:吧|了)?"
+    r"|(?:(?:please|now|just) )*(?:(?:clear|erase|wipe)(?: (?:it|that|this|them|everything|all))?"
+    r"|(?:clear|erase|wipe|remove|delete) (?:(?:all|of|the|my|your|this|that|these|those) )*"
+    r"(?:screen|overlay|drawings?|sketch(?:es)?|doodles?|marks|annotations?)"
+    r"(?: (?:off|from|on) (?:the |my )?(?:screen|desktop))?)(?: please| now)?",
+    re.I,
+)
+
+
+def clear_drawing_requested(text: str) -> bool:
+    """Accept a short request to clear. Use it only while a drawing is on the screen,
+    because a bare "clear" otherwise belongs to the application in front."""
+    return bool(_CLEAR_DRAWING.fullmatch(_withdrawal_words(text)))
+
+
 def drawing_withdrawal(text: str) -> bool:
     """Match a complete instruction, preserving corrections such as 'don't draw the stem'."""
     return bool(_END_DRAWING.fullmatch(_withdrawal_words(text)))

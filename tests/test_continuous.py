@@ -721,7 +721,7 @@ def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native)
                     assert (center[1] < 120) == (index >= 2)
                     assert image.getpixel((5, 5))[0] < 50
             assert runtime.capture.return_value.getpixel((640, 400)) == desktop
-            assert runtime.overlay_snapshot()["expires_at_epoch"]
+            assert all(item["kept"] for item in runtime.overlay_snapshot()["items"])
 
     asyncio.run(run())
 

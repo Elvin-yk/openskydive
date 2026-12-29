@@ -925,6 +925,51 @@ test("Electron overlay keeps persistent snapshots visible until an empty snapsho
   assert.equal(overlayWin.received.at(-1).kind, "clear");
 });
 
+test("a finished drawing outlives later tasks, failures and Stop until it is cleared", () => {
+  const { event, client, windows: { overlayWin } } = desktop();
+  const mark = (id, more) => ({ id, kind: "annotation", shape: "circle", x: 9, y: 9, radius: 4, expires_at_epoch: null, ...more });
+  const scene = (...items) => ({ screen: [1920, 1080], items });
+  const shown = () => {
+    const last = overlayWin.received.findLast((msg) => msg.kind !== "state");
+    assert.equal(last.kind, "clear");
+    return (last.snapshot?.items ?? []).map((item) => item.id);
+  };
+  const start = (session_id) => event("state", { state: "running", session_id, task: "next" });
+
+  // Marks of an unfinished drawing leave with their task.
+  event("overlay_snapshot", { snapshot: scene(mark("a")), step: 1 });
+  event("state", { state: "idle", session_id: "1", status: "stopped" });
+  assert.deepEqual(shown(), []);
+  assert.equal(overlayWin.visible, false);
+
+  event("overlay_snapshot", { snapshot: scene(mark("a", { kept: true })), step: 1 });
+  event("state", { state: "idle", session_id: "2", status: "done" });
+  assert.equal(overlayWin.received.at(-1).kind, "state");
+  start("3");
+  assert.deepEqual(shown(), ["a"]);
+  event("overlay_snapshot", { snapshot: scene(mark("a", { kept: true }), mark("b")), step: 1 });
+  client.stop();
+  assert.deepEqual(shown(), ["a"]);
+  event("error", { message: "failed" });
+  event("state", { state: "idle", session_id: "3", status: "error" });
+  assert.deepEqual(shown(), ["a"]);
+  assert.equal(overlayWin.visible, true);
+
+  event("annotation_clear", {});
+  assert.deepEqual(shown(), []);
+  assert.equal(overlayWin.visible, false);
+  start("4");
+  assert.deepEqual(shown(), []);
+
+  // The service repeats the scene for a window that reconnects.
+  client.handleMessage({ type: "snapshot", data: {
+    status: { state: "idle" }, settings: { connection_revision: 1 }, overlay: scene(mark("a", { kept: true })),
+  } });
+  assert.equal(overlayWin.visible, true);
+  start("5");
+  assert.deepEqual(shown(), ["a"]);
+});
+
 test("only the authoritative drawing reaches the renderer and brief hints cannot hide it", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1700000000000 });
   const { event, windows: { overlayWin } } = desktop();

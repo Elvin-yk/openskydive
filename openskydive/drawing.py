@@ -228,6 +228,9 @@ def drawing_note(meta: dict, *, tool_capacity: int | None = None) -> str:
         parts.append(f"Completed {count} drawing action{'s' if count != 1 else ''}. Continue from the visible marks.")
     else:
         parts.append("Use the desktop as a reference. Check existing marks before adding new ones.")
+    if meta.get("earlier_drawing") is True:
+        parts.append("The screen also shows a finished drawing from an earlier request. It does not complete this one. "
+                     "Unless the user refers to it, leave it alone and draw in free space beside it.")
     if meta.get("drawing_feedback") == "obscured_mark":
         parts.append(OBSCURED_MARK)
     repair = drawing_repair(meta)

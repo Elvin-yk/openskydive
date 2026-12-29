@@ -604,6 +604,8 @@
   "Type an instruction": "输入指令",
   "Stop the task now": "立即停止任务",
   "■ Stop the task now": "■ 立即停止任务",
+  "Clear drawings from the screen": "清除屏幕上的画",
+  "Not connected to the local service. Try again shortly.": "未连接客户端服务，请稍后再试。",
   "Stop recording and transcribe": "停止录音并转写",
   "This may delete or lose something for good.": "这一步可能会永久删除或丢失内容。",
   "This may send or publish something to other people.": "这一步可能会把内容发送或发布给别人。",

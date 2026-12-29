@@ -1247,6 +1247,7 @@ class OverlayEngine:
         self._canvases: dict[str, _Canvas] = {}
         self._drawing_items: set[int] | None = None
         self._previous_drawing: set[int] = set()
+        self._kept_drawings: set[int] = set()
         self._drawing_patch: _DrawingPatch | None = None
         self._active_canvas = "default"
         self._canvases["default"] = _Canvas(id="default", title="Default", created_at=time.monotonic())
@@ -1369,19 +1370,35 @@ class OverlayEngine:
             held = self._drawing_items or set()
             return tuple(item["id"] for item in items if id(item) in held)
 
-    def finish_drawing(self, ttl_ms: int, *, now: float | None = None) -> None:
-        """Start the normal display timeout together for the remaining marks."""
+    def finish_drawing(self, ttl_ms: int | None, *, now: float | None = None) -> None:
+        """Keep a finished drawing until it is cleared, or give the task's marks one timeout.
+
+        A timeout leaves marks from an earlier finished drawing alone, so a failed
+        follow-up cannot take that drawing off the screen.
+        """
         with self._lock:
             held, self._drawing_items = self._drawing_items, None
             self._drawing_patch = None
             self._previous_drawing = held or set()
             if not held:
                 return
+            if ttl_ms is None:
+                self._kept_drawings |= held
+                return
             expires = self._expires_at(time.monotonic() if now is None else now, ttl_ms or self.default_ttl_ms)
             for canvas in self._canvases.values():
                 for item in canvas.items:
-                    if id(item) in held:
+                    if id(item) in held and id(item) not in self._kept_drawings:
                         item["expires_at"] = expires
+
+    def earlier_drawing(self) -> bool:
+        """Whether the active surface shows a finished drawing that this task does not hold."""
+        with self._lock:
+            return bool(self._earlier_items_locked())
+
+    def _earlier_items_locked(self) -> list[dict[str, Any]]:
+        earlier = self._kept_drawings - (self._drawing_items or set())
+        return [item for item in self._canvases[self._active_canvas].items if id(item) in earlier]
 
     def _project_marks(self, result: Image.Image, items: list[dict[str, Any]]) -> None:
         """Composite each translucent path once, independent of its sampling density."""
@@ -1431,10 +1448,13 @@ class OverlayEngine:
             canvas = self._canvases[self._active_canvas]
             held = self._drawing_items or set()
             items = [copy.deepcopy(item) for item in canvas.items if id(item) in held]
+            # A shared capture already contains the finished drawings.
+            earlier = ([] if background.info.get("_client_overlay_visible")
+                       else copy.deepcopy(self._earlier_items_locked()))
             patch = self._drawing_patch
             style = self.render_style
         masks = background.info.get("_client_masks", ())
-        if not items and not masks:
+        if not items and not earlier and not masks:
             return background
         result = background.convert("RGB")
         # A flat privacy mask looks like an ideal blank canvas. Distinguish
@@ -1447,6 +1467,7 @@ class OverlayEngine:
             for x in range(-h, w, spacing):
                 pen.line((x, h, x + h, 0), fill=(79, 79, 79), width=max(2, spacing // 5))
             result.paste(hatch, (left, top))
+        self._project_marks(result, earlier)
         if not items or reference is None or not background.info.get("_client_overlay_visible"):
             self._project_marks(result, items)
             return result
@@ -1506,7 +1527,8 @@ class OverlayEngine:
                 "active_canvas": self._active_canvas,
                 "render_style": self.render_style,
                 "canvases": self._canvas_list_locked(),
-                "items": copy.deepcopy(canvas.items),
+                "items": [{**copy.deepcopy(item), **({"kept": True} if id(item) in self._kept_drawings else {})}
+                          for item in canvas.items],
             }
 
     def render_pil(
@@ -1680,6 +1702,7 @@ class OverlayEngine:
     # -- item placement / removal / selection refs ---------------------------
     def _handle_removed(self, canvas: _Canvas, item: dict[str, Any]) -> None:
         self._previous_drawing.discard(id(item))
+        self._kept_drawings.discard(id(item))
         if self._drawing_items is not None and id(item) in self._drawing_items:
             self._drawing_patch = None
             self._drawing_items.discard(id(item))

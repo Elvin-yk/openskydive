@@ -1156,6 +1156,14 @@ function refreshTrayMenu() {
 const trayTip = () => (process.platform === "darwin"
   ? "OpenSkydive" : t("OpenSkydive · Click to type · Right-click for the menu"));
 
+// A finished drawing covers every window until someone clears it, so both menus offer that.
+const clearDrawingsItem = () => ({
+  label: t("Clear drawings from the screen"),
+  click: () => {
+    if (hudWin && !hudWin.isDestroyed()) hudWin.webContents.send("hud:clear-drawings");
+  },
+});
+
 function buildTrayMenu() {
   const visible = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isVisible());
   const pinned = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isAlwaysOnTop());
@@ -1179,6 +1187,7 @@ function buildTrayMenu() {
         }
       },
     },
+    clearDrawingsItem(),
     { type: "separator" },
     permissionsItem(),
     { type: "separator" },
@@ -1423,6 +1432,7 @@ function setupIpc() {
 
     template.push(
       { type: "separator" },
+      clearDrawingsItem(),
       permissionsItem(),
       {
         label: t("Settings…"),
@@ -1604,7 +1614,8 @@ function setupIpc() {
         return;
       }
     } else if (kind === "clear" || kind === "annotation_clear") {
-      if (overlaySceneUntil !== null) overlaySceneUntil = 0;
+      const kept = overlaySnapshotInfo(payload, now).persistent;
+      if (kept || overlaySceneUntil !== null) overlaySceneUntil = kept ? Infinity : 0;
       overlayHintUntil = 0;
     } else {
       return;

@@ -35,7 +35,7 @@ from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .client.documents import capture_block_reason, client_settings_visible
 from .client.continuous import ContinuousTurns
 from .client.scope import (
-    STEP_ABSTENTION, TaskScope, clear_annotations_requested, drawing_followup, drawing_withdrawal,
+    STEP_ABSTENTION, TaskScope, clear_annotations_requested, clear_drawing_requested, drawing_followup, drawing_withdrawal,
     standalone_withdrawal,
 )
 from .client.turns import GatewayTurns, Turn, changed_tiles
@@ -389,12 +389,13 @@ class AgentEngine:
             raise ValueError("Task text is empty.")
         session = SessionInfo(id=uuid.uuid4().hex[:12], task=task, started_at=time.time(),
                               source=source, spoken=spoken)
-        session.scope = TaskScope(read_only=self.settings.policy == "guide" or clear_annotations_requested(task)).restrict(task)
+        session.scope = TaskScope(read_only=self.settings.policy == "guide" or self._clears_drawing(task)).restrict(task)
         previous = self.session
-        if (previous and previous.status == "done" and previous.scope.drawing
-                and previous.drawing_surface and drawing_followup(task)):
+        surface = (previous.drawing_surface if previous and previous.status == "done" and previous.scope.drawing
+                   else None)
+        if drawing_followup(task) and (surface or self._drawing_kept()):
             session.scope = TaskScope(read_only=True, drawing=True)
-            session.resume_surface = previous.drawing_surface
+            session.resume_surface = surface
         self.session = session
         self.last_tier = None
         self._current_source = source
@@ -698,6 +699,14 @@ class AgentEngine:
             await self.close_media()
         return True
 
+    def _drawing_kept(self) -> bool:
+        """Whether a finished drawing is still on the screen."""
+        snapshot = self.runtime.overlay_snapshot()
+        return isinstance(snapshot, dict) and any(item.get("kept") for item in snapshot.get("items", ()))
+
+    def _clears_drawing(self, text: str) -> bool:
+        return clear_annotations_requested(text) or (clear_drawing_requested(text) and self._drawing_kept())
+
     async def clear_annotations(self) -> None:
         """Retire an active drawing before clearing so pending marks cannot reappear."""
         session = self.session
@@ -713,7 +722,9 @@ class AgentEngine:
         if not text or not self.active or self.session is None or self._cancel.is_set():
             return False
         route = resolve_connection(self.settings, gateway=self.using_gateway)
-        if clear_annotations_requested(text) and self.session.scope.drawing:
+        # While a question is open, a bare "clear" can be its answer.
+        if (clear_annotations_requested(text) and (self.session.scope.drawing or self._drawing_kept())
+                or self.state == "running" and self.session.scope.drawing and clear_drawing_requested(text)):
             await self.clear_annotations()
             return True
         if drawing_withdrawal(text) and self.session.scope.drawing:
@@ -1261,7 +1272,7 @@ class AgentEngine:
                 return
             route = resolve_connection(self.settings, gateway=self.using_gateway)
             final_transcript = session.source == "voice" and not session.spoken and route.mode == "step"
-            if not session.spoken and not session.revision and clear_annotations_requested(session.task):
+            if not session.spoken and not session.revision and self._clears_drawing(session.task):
                 await self.clear_annotations()
                 session.status = await self._finish_task(session, {
                     "step": 0, "session_id": session.id, "reason": "annotation_clear",
@@ -1636,7 +1647,9 @@ class AgentEngine:
         session.drawing_background = None
         overlay, session.drawing_overlay = session.drawing_overlay, None
         if overlay is not None:
-            overlay.finish_drawing(self.settings.annotate_ttl_ms)
+            # Marks on controls go stale when the window changes. A sketch does not.
+            keep = session.status == "done" and not session.scope.multi_location
+            overlay.finish_drawing(None if keep else self.settings.annotate_ttl_ms)
             await self._publish_overlay_snapshot(session.step)
 
     async def _observe_turn(self, session: SessionInfo) -> Turn | None:
@@ -1740,6 +1753,8 @@ class AgentEngine:
                 drawing_feedback=session.drawing_feedback,
                 drawing_action_limit=min(MAX_DRAWING_ACTIONS, self.settings.max_steps - session.step),
             )
+            if session.drawing_overlay is not None and session.drawing_overlay.earlier_drawing():
+                meta["earlier_drawing"] = True
             if not session.spoken:
                 meta["drawing_targets"] = session.scope.multi_location
         elif session.pending_inspect_crop is not None:

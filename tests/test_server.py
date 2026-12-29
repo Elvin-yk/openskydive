@@ -51,6 +51,7 @@ def test_http_and_websocket_flow(tmp_path):
             snapshot = await ws.receive_json(timeout=3)
             assert snapshot["type"] == "snapshot"
             assert snapshot["data"]["settings"]["provider"] == "mock"
+            assert snapshot["data"]["overlay"]["items"] == []
 
             frame_left = False
             for _ in range(30):
