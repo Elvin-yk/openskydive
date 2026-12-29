@@ -171,7 +171,7 @@ memory, desktop capture, microphone or access to the referee. The model receives
 the task, visible frames, time remaining and action history. The loopback
 Tide HTTP interface binds one input to the current frame and decision. A
 local wait consumes real time and settles as `no_action`. A question or
-confirmation stops input. Version `0.1.3+rtb6` uses the preset's Compact
+confirmation stops input. Version `0.1.3+rtb7` uses the preset's Compact
 output with Direct's automatic thinking policy. Ordinary turns disable
 thinking. Selected recovery turns enable [low effort](https://api-docs.deepseek.com/guides/thinking_mode/).
 An action-format retry uses the ordinary setting. The adapter checks the
@@ -221,6 +221,44 @@ and action intervals before adopting further changes. Run
 `python -m pytest tests/test_direct_prompts.py tests/test_realtime_bench.py`
 to check both decoders and the adapter offline. The records up to rtb5
 predate these prompt changes.
+
+### Timed Compact Auto checks
+
+Version `0.1.3+rtb7` tests whether a faster opening, a change of strategy
+after repeated inputs and separate checks for each part of the goal improve
+scored passes over rtb6. These changes apply to the benchmark's Compact
+adapter. The desktop preset and its verification defaults stay unchanged.
+
+* The opening keeps the conditional instruction without spending a Low
+  turn on that cue alone. The adapter suppresses optional Low calls near
+  a deadline or the request cap and for two requests after a Low response.
+  A response taking at least four seconds extends the cooldown to six.
+  The budget uses the episode clock, a shorter relative time limit in the
+  task when recognized and urgency reported by the visual check.
+* A repeating click sequence or repeated entry starts a fresh action
+  context. It keeps the goal, corrections and latest observation, describes
+  recent input types and click positions, and suggests a different route.
+  The usual action validation, takeover and loop guard still apply.
+* The adapter may spend up to three of the 60 requests on intermediate
+  visual checks, at least six steps apart. A check retires its frame
+  without GUI input. The controller observes again before asking for an
+  action. Mandatory completion checks and guard checks share the same
+  request budget.
+* The same Flash model sees the current screenshot and numbered user
+  requirements in a separate conversation. It sees no actor claim, prior
+  review or referee data. Completion requires a positive verdict, a
+  matching check for each requirement and nonempty evidence for every
+  satisfied item. The actor receives fixed status labels and a strategy
+  hint tied to a user requirement. A correction clears the assessment.
+  Visual assessments can still be wrong, especially for earlier events.
+
+Compare passes, invalid trials, first response times, repeated inputs,
+format stops, review outcomes and request exhaustion. Retain the rtb6
+snapshot as the rollback configuration. Keep these policies out of the
+desktop default unless repeat measurements show improved success without
+an increase in invalid trials.
+
+### Outcome checks and packaging
 
 Use each trial's `verifier/evaluation.json` for outcomes. Separate invalid
 episodes from scored failures. For applied inputs, use `frame_age_at_action_s`
@@ -356,6 +394,36 @@ reviewer confirmed completion on Nightbell, but the referee found the
 backup page missing at recovery. Fewer early stops did not translate
 into more passes. These independent runs cannot isolate the effects of
 prompt changes, reasoning policy or response timing.
+
+The [independent 0.1.3+rtb7 Compact Auto run](../benchmarks/2026-12-29-realtime-bench-rtb7.json)
+used the same public suite, harness and seed as rtb6. All 15 trials
+were scored failures. Pass@1 was 0/15 with no invalid trials, timeouts
+or replacements. The job ran for 40 minutes and 17 seconds. The archive
+and 15 recordings remain local.
+
+Opening response times fell on all 15 tasks. Their median fell from
+2.149 to 0.918 seconds. The first request used Low on zero tasks, down
+from 14 in rtb6. Of 379 Compact requests, 12 used Low. Five replies
+were rejected, including one truncation. Each retry on a new observation
+produced an applied input. Median frame age was 0.997 seconds over 314
+applied inputs. The 95th percentile between inputs rose from 4.230 to
+7.054 seconds. Five controllers stopped before the referee, including
+two at the request cap and two at the loop guard.
+
+The actor restarted its conversation 23 times across six tasks. The 22
+separate Low reviews included 17 intermediate checks, two loop checks
+and three completion checks. Nine found unmet requirements. The other
+13 used the full 2,048 output tokens and returned no usable verdict,
+including all three completion checks. These 13 reviews took 134.1 seconds
+of the 175.6 seconds spent on reviews. The USD 0.2530 estimate covers
+399 reported responses at the recorded peak reference rates. Two requests
+had no usage. Rates differed from the rtb6 estimate.
+
+Skyfold maintained separation and landed the reciprocal arrival, but the
+taxi assignment remained unchanged. Campfinch secured one of two requested
+reservations. Labelcrest lost the original cancellation milestone reached
+in rtb6. The faster opening and partial progress did not yield a pass.
+These are single observations per task, with no estimate of Pass³.
 
 ## Flash desktop comparison
 

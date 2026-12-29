@@ -1909,7 +1909,15 @@ class AgentEngine:
             return "replan"
         provider = self._provider
         try:
-            outcome = await self._consume_model_turn(session, ctx, provider)
+            review = getattr(provider, "review_progress", None)
+            if (ctx.vision_only and self.settings.system2_verify_done == "always"
+                    and callable(review) and await review(ctx)):
+                # A visual checkpoint consumes this observation. Never act on
+                # the older frame after a second inference or a correction.
+                await self._emit("reobserve", {"reason": "progress_review", "step": ctx.step})
+                outcome = "replan"
+            else:
+                outcome = await self._consume_model_turn(session, ctx, provider)
         except (ActionEnvelopeError, ReadOnlyViolation) as exc:
             ctx.metadata["rejection"] = exc.reason
             details = exc.details if isinstance(exc, ActionEnvelopeError) else {}

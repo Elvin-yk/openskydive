@@ -26,6 +26,15 @@ SHEET = {
 }
 
 
+def assessment(*statuses, completed=True, **fields):
+    return {
+        "task_completed": completed,
+        "checks": [{"id": i, "status": status, "evidence": "private-model-fact"}
+                   for i, status in enumerate(statuses, 1)],
+        **fields,
+    }
+
+
 def frame(n):
     buf = BytesIO()
     Image.new("RGB", SIZE, (n, 0, 0)).save(buf, "PNG")
@@ -69,7 +78,7 @@ def test_direct_tide_episode(monkeypatch, capsys, tools):
                 assert payload["thinking"] == {"type": "enabled"} and payload["reasoning_effort"] == "low"
                 assert not payload["stream"] and "tools" not in payload and len(seen) == 4
                 return web.json_response({
-                    "choices": [{"message": {"content": '{"task_completed":true}'}, "finish_reason": "stop"}],
+                    "choices": [{"message": {"content": json.dumps(assessment("met"))}, "finish_reason": "stop"}],
                     "usage": {"prompt_tokens": 80, "completion_tokens": 7},
                 })
             if tools:
@@ -200,15 +209,14 @@ def test_unverified_or_premature_done_needs_new_evidence(monkeypatch):
             if n % 2:
                 return web.json_response({"choices": [{"message": {"content": "done Finished"}}]})
             if n == 2:
-                return web.json_response({"choices": [{"message": {"content": json.dumps({
-                    "task_completed": False, "next_action_plan": "private-model-hint",
-                })}}]})
+                report = assessment("pending", completed=False, next_action_plan="private-model-hint")
+                return web.json_response({"choices": [{"message": {"content": json.dumps(report)}}]})
             if n == 4:
                 return web.json_response({"choices": [{"finish_reason": "length",
                                            "message": {"content": '{"task_completed":true}'}}]})
             if n == 6:
                 return web.json_response({"error": "unavailable"}, status=503)
-            return web.json_response({"choices": [{"message": {"content": '{"task_completed":true}'}}]})
+            return web.json_response({"choices": [{"message": {"content": json.dumps(assessment("met"))}}]})
 
         monkeypatch.setattr(bench, "log", record)
         monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
@@ -220,6 +228,9 @@ def test_unverified_or_premature_done_needs_new_evidence(monkeypatch):
         assert len(requests) == 8 and len(looks) == 4
         assert inputs == [{"type": "no_action"}] * 3
         assert "private-model-hint" not in repr(requests) + repr(events)
+        assert "private-model-fact" not in repr(requests) + repr(events)
+        assert len(requests[1]["messages"]) == 1 and "Finished" not in repr(requests[1])
+        assert "1=pending" in repr(requests[2])
         assert "Completion unconfirmed" in repr(requests[2]["messages"][-1])
         assert [x["verdict"] for k, x in events if k == "review"] == ["incomplete", "unknown", "unknown", "confirmed"]
         assert [x["reason"] for k, x in events if k == "reobserve"] == [
@@ -228,6 +239,148 @@ def test_unverified_or_premature_done_needs_new_evidence(monkeypatch):
         assert sum(k == "done" for k, _ in events) == 1
 
     asyncio.run(exercise())
+
+
+def test_compact_review_requires_every_visible_condition_and_resets_on_correction(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
+    provider = bench.EpisodeFlash(bench.flash_settings(), bench.TideRuntime(SHEET, None))
+    ctx = PlanContext("Check 1.25 units. Preserve the other row.", 8, Image.new("RGB", SIZE),
+                      SIZE, metadata={"vision_only": True})
+    state = provider.progress
+    state.sync(ctx, ())
+    assert state.clauses == ("Check 1.25 units.", "Preserve the other row.")
+    for bad in (None, {"task_completed": True}, assessment("met"), assessment("met", "done"),
+                assessment("met", "met", checks=[{"id": 1, "status": "met", "evidence": "ok"}] * 2),
+                assessment("met", "met", checks=[{"id": i, "status": "met", "evidence": " "} for i in (1, 2)])):
+        assert state.accept(bad, 8) is None
+    # Even a positive overall verdict must not outrank an unmet constraint.
+    assert state.accept(assessment("met", "unknown", focus=1, strategy="private-hint"), 8) is False
+    assert state.focus == 2 and "Preserve the other row." in state.prompt(9)
+    assert "private-" not in state.prompt(9)
+    assert state.accept(assessment("met", "met"), 9)
+    ctx.corrections = ["Keep both rows unchanged."]
+    payload = provider._direct_compact_payload(ctx)[0]
+    assert not state.statuses and not state.focus and "Earlier visual check" not in repr(payload)
+    assert "Keep both rows unchanged." in state.review_prompt()
+    assert state.accept(assessment("met", "met"), 10) is None
+
+
+def test_compact_auto_spares_opening_deadline_budget_and_slow_turns(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
+    runtime = bench.TideRuntime(SHEET, None)
+    provider = bench.EpisodeFlash(bench.flash_settings(), runtime)
+    ctx = PlanContext("If ready, proceed.", 1, Image.new("RGB", SIZE), SIZE, metadata={"vision_only": True})
+
+    def mode():
+        return provider._direct_compact_payload(ctx)[0]["thinking"]["type"]
+
+    assert mode() == "disabled" and provider._fast_reason == "opening"
+    ctx.step = 3
+    ctx.history = [{"ok": True, "action": {"type": "click", "x": 102, "y": 91}}] * 2
+    runtime.remaining_s = 28
+    assert mode() == "enabled"
+    runtime.remaining_s = 8
+    assert mode() == "disabled" and provider._fast_reason == "deadline"
+    runtime.remaining_s = 28
+    provider.requests = 7
+    provider.progress.record_low(7, 5)
+    assert mode() == "disabled" and provider._fast_reason == "cooldown"
+    provider.requests = 14
+    assert mode() == "enabled"
+    provider.requests = 57
+    assert mode() == "disabled" and provider._fast_reason == "budget"
+    provider.requests = 15
+    ctx.metadata["retry_envelope"] = True
+    assert mode() == "disabled"
+    ctx.metadata.clear()
+    ctx.task = "Get to the finish within 15 seconds."
+    runtime.remaining_s = 22
+    assert mode() == "disabled" and provider._fast_reason == "deadline"
+    ctx.task = "Continue while the timer is running."
+    assert mode() == "enabled"
+
+
+def test_stalled_review_consumes_frame_and_restarts_without_old_actions(monkeypatch):
+    async def exercise():
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
+        sent, looks, actions, events = [], [], [], []
+        finished = asyncio.Event()
+
+        def record(event, **fields):
+            events.append((event, fields))
+            if event == "controller":
+                finished.set()
+
+        async def notices():
+            await finished.wait()
+            yield SimpleNamespace(json=lambda: {"kind": "ended", "cause": "task"})
+
+        async def call(path, body):
+            if path == "/look":
+                looks.append(body)
+                # Alternate bright and dark frames so the ordinary static-screen
+                # recovery path never masks the repeating sequence.
+                n = len(looks)
+                return frame(240 - n if n % 2 else n) | {"remaining_s": 90 - n}
+            actions.append(body)
+            return receipt(body)
+
+        async def chat(request):
+            body = await request.json()
+            sent.append(body)
+            if "response_format" in body:
+                msg = json.dumps(assessment("pending", "unknown", focus=2, strategy="alternate")
+                                 if len(sent) == 7 else assessment("met", "met"))
+            else:
+                msg = (["click 40 60", "click 100 60", "click 160 60"] * 2 +
+                       ["unused", "click 230 60", "done Claimed"])[len(sent) - 1]
+            return web.json_response({"choices": [{"message": {"content": msg}}],
+                                      "usage": {"prompt_tokens": 40, "completion_tokens": 5}})
+
+        monkeypatch.setattr(bench, "log", record)
+        app = web.Application()
+        app.router.add_post("/chat", chat)
+        async with TestServer(app) as server:
+            monkeypatch.setattr("openskydive.providers.openai_compat._chat_url", lambda _: str(server.make_url("/chat")))
+            sheet = dict(SHEET, goal="Prepare the form. Confirm the second field.")
+            await asyncio.wait_for(bench.play(sheet, call, notices(), bench.flash_settings()), 6)
+        assert len(looks) == 9 and len(sent) == 10
+        assert [(r["trigger"], r["verdict"]) for k, r in events if k == "review"] == [
+            ("stalled", "incomplete"), ("done", "confirmed")]
+        assert [r["reason"] for k, r in events if k == "reobserve"] == ["progress_review"]
+        assert actions[6]["action"] == {"type": "no_action"}
+        assert actions[7]["basis_frame_id"] == "private-frame-8"
+        assert actions[7]["action"]["parameters"]["x"] == 230 and len(actions) == 8
+        assert len(sent[6]["messages"]) == 1 and len(sent[7]["messages"]) == 2
+        assert "click 40 60" not in repr(sent[7]) and "private-model-" not in repr(sent)
+        assert "different visible route" in repr(sent[7]) and "2=unknown" in repr(sent[7])
+        assert "Claimed" not in repr(sent[-1]) and "2=unknown" not in repr(sent[-1])
+        assert sent[7]["thinking"] == {"type": "disabled"}
+        assert sum(x["context_restart"] for k, x in events if k == "request") == 1
+
+    asyncio.run(exercise())
+
+
+def test_progress_checkpoints_are_bounded_and_never_issued_on_waits_or_retries(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "offline")
+    provider = bench.EpisodeFlash(bench.flash_settings(), bench.TideRuntime(SHEET, None))
+    ctx = PlanContext("Use both dates. Preserve the address.", 12, Image.new("RGB", SIZE),
+                      SIZE, metadata={"vision_only": True})
+    state = provider.progress
+    state.sync(ctx, ())
+    for kind in ("wait", "scroll", "key"):
+        ctx.history = [{"action": {"type": kind}, "ok": True}] * 11
+        assert not state.checkpoint(ctx, "")
+    ctx.history = [{"action": {"type": "click"}, "ok": True}] * 11
+    assert state.checkpoint(ctx, "") == "progress"
+    ctx.metadata["retry_envelope"] = True
+    assert not state.checkpoint(ctx, "cycle")
+    ctx.metadata.clear()
+    state.checked_step = 12
+    assert not state.checkpoint(ctx, "cycle")
+    state.checkpoints = 3
+    ctx.step = 37
+    assert not state.checkpoint(ctx, "repeated_text")
 
 
 def test_review_budget_and_route_are_shared_with_compact(monkeypatch):
@@ -443,7 +596,7 @@ def test_invalid_steps_reobserve_once_before_recovery_or_stop(monkeypatch, steps
             payload = await request.json()
             if "response_format" in payload:
                 assert recover and len(looks) == 3
-                return web.json_response({"choices": [{"message": {"content": '{"task_completed":true}'}}]})
+                return web.json_response({"choices": [{"message": {"content": json.dumps(assessment("met"))}}]})
             if compact:
                 assert "tools" not in payload
             else:

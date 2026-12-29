@@ -20,11 +20,15 @@ from openskydive.agent import AgentEngine
 from openskydive.backends.base import ActionResult, Runtime
 from openskydive.config import Settings, load_settings
 from openskydive.protocol.actions_v3 import canonicalize_key_chord
-from openskydive.providers.base import ActionEnvelopeError, ProviderError, ReadOnlyViolation, Usage
+from openskydive.providers.base import (
+    DIRECT_FRAME_MAX_WIDTH, ActionEnvelopeError, ProviderError, ReadOnlyViolation, Usage, image_data_url,
+)
 from openskydive.providers.direct_prompts import progress_check
 from openskydive.providers.openai_compat import OpenAICompatProvider
 from openskydive.store import Store
 from openskydive.websocket import websocket_session
+
+from .realtime_progress import VisualProgress
 
 VERSION = "0.3.0"  # Tide's HTTP interface in env-1.5
 MAX_REQUESTS = 60
@@ -65,13 +69,58 @@ class EpisodeFlash(OpenAICompatProvider):
         self.requests = 0
         self._pending_payload = None
         self._progress_check = ""
+        self.progress = VisualProgress()
+        self._fast_reason = ""
+        self._last_low = False
+        self._restarting = False
+
+    def _pressure(self):
+        remaining = self.runtime.remaining_s
+        if remaining is not None and self.progress.relative_limit is not None:
+            elapsed = max(0, self.runtime.time_limit_s - remaining)
+            remaining = min(remaining, self.progress.relative_limit - elapsed)
+        return self.progress.pressure(remaining, MAX_REQUESTS - self.requests, self.requests + 1)
+
+    def _should_escalate_thinking(self, ctx):
+        enabled = super()._should_escalate_thinking(ctx)
+        if not self._direct_compact or not enabled:
+            return enabled
+        # A conditional sentence alone says nothing about how long the first
+        # opportunity will last. Keep its trigger hint even on the fast path.
+        self._fast_reason = ("opening" if self._progress_check == "condition" and not ctx.history
+                             else self._pressure())
+        return not self._fast_reason
+
+    async def review_progress(self, ctx):
+        if not self._direct_compact or not ctx.vision_only or self.runtime.ended:
+            return False
+        self.progress.sync(ctx, self._compact_guidance(ctx))
+        if self._pressure() or MAX_REQUESTS - self.requests < 6:
+            return False
+        trigger = self.progress.checkpoint(ctx, progress_check(ctx))
+        if not trigger:
+            return False
+        self.progress.checkpoints += 1
+        await self.verify_completion(ctx, "", trigger=trigger)
+        return True
 
     def _direct_compact_payload(self, ctx, **options):
-        result = super()._direct_compact_payload(ctx, **options)
-        self._pending_payload = result[0]
+        self.progress.sync(ctx, self._compact_guidance(ctx))
         self._progress_check = progress_check(ctx)
-        self._add_clock(self._pending_payload["messages"])
-        return result
+        self._fast_reason = ""
+        self.progress.redirect(ctx, self._progress_check)
+        payload, base, committed, mode, cross_task = super()._direct_compact_payload(ctx, **options)
+        self._restarting = self.progress.restart_step == ctx.step and ctx.vision_only
+        if self._restarting:
+            # Stop imitating the repeated proposals. The latest message still
+            # includes the task, corrections, receipt and current observation.
+            base = base[:1]
+            payload["messages"] = [*base, payload["messages"][-1]]
+        if note := self.progress.prompt(ctx.step):
+            payload["messages"][-1]["content"].append({"type": "text", "text": note})
+        self._pending_payload = payload
+        self._add_clock(payload["messages"])
+        return payload, base, committed, mode, cross_task
 
     def _tool_payload(self, messages, **options):
         # Let Direct choose thinking per turn. Check the actual payload on every HTTP attempt.
@@ -103,8 +152,11 @@ class EpisodeFlash(OpenAICompatProvider):
                 or (payload.get("thinking") == {"type": "enabled"} and effort == "low")):
             raise ProviderError("Unexpected Flash thinking configuration.")
         self.requests += 1
+        self._last_low = effort == "low"
         log("request", number=self.requests, tools=output == "tools", thinking=payload["thinking"]["type"],
             output=output, progress_check=self._progress_check if output == "compact" else "",
+            fast_reason=self._fast_reason if output == "compact" else "",
+            context_restart=output == "compact" and self._restarting,
             reasoning_effort=effort)
         self.started = time.monotonic()
         return super()._headers()
@@ -112,12 +164,38 @@ class EpisodeFlash(OpenAICompatProvider):
     async def verify_completion(self, ctx, claimed_summary, **options):
         before = self.requests
         self.last_usage = Usage()
-        result = await super().verify_completion(ctx, claimed_summary, **options)
+        trigger = options.get("trigger", "done")
+        if self._direct_compact and ctx.vision_only:
+            # Isolate the reviewer from the actor's claim, prior reasoning and
+            # earlier assessments. Only client-selected labels go back.
+            self.progress.sync(ctx, self._compact_guidance(ctx))
+            current = image_data_url(ctx.screen, max_width=DIRECT_FRAME_MAX_WIDTH, quality=72, subsampling=2)
+            response = await self._request_visual_review({
+                "model": self.model, "stream": False, "temperature": 0.1,
+                "max_tokens": 2048, "response_format": {"type": "json_object"},
+                "thinking": {"type": "enabled"}, "reasoning_effort": "low",
+                "messages": [{"role": "user", "content": [
+                    {"type": "text", "text": self.progress.review_prompt()},
+                    {"type": "image_url", "image_url": {"url": current, "detail": "high"}},
+                ]}],
+            })
+            passed = self.progress.accept(response[0] if response else None, ctx.step)
+            if passed is not None and response[0].get("urgent") is True:
+                self.progress.urgent_until = self.requests + 5
+            self.progress.redirect(ctx, trigger)
+            if passed is None:
+                result = (True, "verifier_skipped", "")
+            else:
+                result = (passed, "" if passed else "Incomplete", "")
+        else:
+            result = await super().verify_completion(ctx, claimed_summary, **options)
         if self.requests > before:
             self._log_response(False)
         completed, reason, _ = result
         verdict = "unknown" if reason == "verifier_skipped" else "confirmed" if completed else "incomplete"
-        log("review", trigger=options.get("trigger", "done"), verdict=verdict, sent=self.requests > before)
+        log("review", trigger=trigger, verdict=verdict, sent=self.requests > before,
+            checks=len(self.progress.statuses), met=self.progress.statuses.count("met"),
+            focus=self.progress.focus, strategy=self.progress.strategy)
         return result
 
     async def _read_desktop_response(self, resp, ctx, **options):
@@ -133,8 +211,11 @@ class EpisodeFlash(OpenAICompatProvider):
     def _log_response(self, called):
         usage = self.last_usage
         reported = bool(usage.input_tokens or usage.output_tokens)
+        elapsed = time.monotonic() - self.started
+        if self._last_low:
+            self.progress.record_low(self.requests, elapsed)
         log("response", number=self.requests, tool_call=called,
-            ms=round((time.monotonic() - self.started) * 1000, 1),
+            ms=round(elapsed * 1000, 1),
             input_tokens=usage.input_tokens if reported else None,
             cached=usage.cached_input_tokens if reported else None,
             output_tokens=usage.output_tokens if reported else None)
@@ -242,6 +323,7 @@ class TideRuntime(Runtime):
         self.pending: tuple[str, str] | None = None
         self.ack: str | None = None
         self.decisions: set[str] = set()
+        self.time_limit_s = sheet["time_limit_s"]
         self.remaining_s = None
         self.ended = False
         self.refused = False
@@ -332,11 +414,12 @@ async def play(sheet: dict, call, notices, settings: Settings) -> None:
     settings.custom_instructions = (
         "The virtual desktop runs in real time. Check the current state and any deadline before acting. "
         "Stay inside the task application. In a browser use page content only. Avoid the address bar, "
-        "browser controls and shortcuts for history, reload, tabs or navigation. "
+        "browser controls and shortcuts for zoom, history, reload, tabs or navigation. "
         f"Allowed actions are {', '.join(sorted(inputs))}. Use one per turn. Ignore examples of unavailable actions. "
         "Check each requested outcome on the latest screen before finishing. "
-        "For a conditional task, keep monitoring until the trigger is visible. Do not act on an assumption. "
-        "While waiting for an event, wait up to 15000 ms per turn based on the visible timing and recheck. "
+        "For a conditional task, prepare reversible navigation before the trigger. Only commit when it is visible. "
+        "Use the on-screen deadline if earlier than the session limit. Keep waits short near an event, "
+        "up to 15000 ms only for a distant event. Recheck each result and keep monitoring pending events. "
         "A click or a changing clock alone does not confirm success. If an error persists, change your approach."
     )
     if "hold_key" in runtime.allowed:
@@ -408,6 +491,8 @@ async def run(address: str, token: str) -> None:
             async with session.request("GET" if body is None else "POST", address + path,
                                        json=body, headers=headers, allow_redirects=False) as response:
                 if response.status != 200:
+                    if path == "/act":
+                        log("dispatch_error", http_status=response.status)
                     raise RuntimeError(f"Tide HTTP {response.status}")
                 return await response.json()
 

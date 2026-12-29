@@ -2012,7 +2012,6 @@ class OpenAICompatProvider(Provider):
         """Risk-triggered System 2 visual completion verifier / loop planner reusing the frozen prefix."""
         if not self.api_key and not _is_local(self.base_url):
             return True, "verifier_skipped", ""
-        url = _chat_url(self.base_url)
         use_compact_mem = bool(self._direct_compact and len(self._compact_messages) >= 3)
         if use_compact_mem:
             fw, fh = ctx.pixel_frame
@@ -2078,6 +2077,27 @@ class OpenAICompatProvider(Provider):
         if self._official_flash:
             payload["thinking"] = {"type": "enabled"}
             payload["reasoning_effort"] = "low"
+        response = await self._request_visual_review(payload)
+        if response is None:
+            return True, "verifier_skipped", ""
+        parsed, text, message = response
+        if not isinstance(parsed.get("task_completed"), bool):
+            return True, "verifier_skipped", ""
+        if use_compact_mem and not ctx.vision_only:
+            asst_msg: dict[str, Any] = {"role": "assistant", "content": text}
+            reasoning = message.get("reasoning_content") if isinstance(message, dict) else None
+            if isinstance(reasoning, str) and reasoning:
+                asst_msg["reasoning_content"] = reasoning
+            self._compact_messages = [*self._compact_messages, reflect_user_msg, asst_msg]
+        reason = str(parsed.get("reason") or ("Incomplete" if not parsed["task_completed"] else ""))[:240]
+        hint = str(parsed.get("next_hint") or parsed.get("next_action_plan") or "")[:240]
+        return parsed["task_completed"], reason, hint
+
+    async def _request_visual_review(
+        self, payload: dict[str, Any],
+    ) -> tuple[dict[str, Any], str, dict[str, Any]] | None:
+        """Read one complete review without accepting actions or modifying the conversation."""
+        url = _chat_url(self.base_url)
         timeout = aiohttp.ClientTimeout(total=20, sock_connect=8)
         session = self._session
         owned = False
@@ -2094,16 +2114,16 @@ class OpenAICompatProvider(Provider):
                             del payload["reasoning_effort"]
                             continue
                     if resp.status >= 400:
-                        return True, "verifier_skipped", ""
+                        return None
                     data = await read_desktop_json(resp)
                     break
         except Exception:  # noqa: BLE001
-            return True, "verifier_skipped", ""
+            return None
         finally:
             if owned:
                 await session.close()
         if not isinstance(data, dict):
-            return True, "verifier_skipped", ""
+            return None
         usage = data.get("usage")
         if isinstance(usage, dict):
             self.last_usage = Usage(
@@ -2117,19 +2137,9 @@ class OpenAICompatProvider(Provider):
             message = choice.get("message")
             if (data.get("error") is not None or choice.get("finish_reason") not in (None, "stop")
                     or not isinstance(message, dict) or message.get("tool_calls")):
-                return True, "verifier_skipped", ""
+                return None
             text = "".join(_visible_parts(message)).strip()
             parsed = load_desktop_json(text)
         except ProviderError:
-            return True, "verifier_skipped", ""
-        if not isinstance(parsed.get("task_completed"), bool):
-            return True, "verifier_skipped", ""
-        if use_compact_mem and not ctx.vision_only:
-            asst_msg: dict[str, Any] = {"role": "assistant", "content": text}
-            reasoning = message.get("reasoning_content") if isinstance(message, dict) else None
-            if isinstance(reasoning, str) and reasoning:
-                asst_msg["reasoning_content"] = reasoning
-            self._compact_messages = [*self._compact_messages, reflect_user_msg, asst_msg]
-        reason = str(parsed.get("reason") or ("Incomplete" if not parsed["task_completed"] else ""))[:240]
-        hint = str(parsed.get("next_hint") or parsed.get("next_action_plan") or "")[:240]
-        return parsed["task_completed"], reason, hint
+            return None
+        return parsed, text, message

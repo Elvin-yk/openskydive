@@ -1,5 +1,5 @@
 name: OpenSkydive
-version: 0.1.3+rtb6
+version: 0.1.3+rtb7
 models:
   - model: deepseek/deepseek-flash
     role: main
@@ -9,6 +9,7 @@ settings:
   output: compact
   thinking: auto
   completion_review: always
+  progress_review: bounded
   policy: balanced
   vision_only: true
   max_requests: 60
