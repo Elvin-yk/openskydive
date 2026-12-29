@@ -52,7 +52,7 @@ test("English source text stays out of other scripts", () => {
   // Spoken commands and language names are the only exceptions.
   for (const path of [...sources, "hud.html", "settings.html", "welcome.html", "overlay.html"]) {
     const lines = read(path).split("\n").filter(line => /[\u3000-\u303f\u4e00-\u9fff]/.test(line));
-    const allowed = path === "src/shared/audio.ts" ? /CONTROL_REQUEST|STOP_ZH|\.test\(text\)|raw\.|words\.split/
+    const allowed = path === "src/shared/audio.ts" ? /CONTROL_REQUEST|HESITATION|STOP_ZH|\.test\(text\)|raw\.|words\.split/
       : /简体中文|SPOKEN|en: "English"|\/\[\.。\]/;
     assert.deepEqual(lines.filter(line => !allowed.test(line)), [], path);
   }

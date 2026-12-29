@@ -62,6 +62,32 @@ def test_marking_visible_targets_uses_the_desktop(task):
         assert scope.read_only and not scope.drawing
 
 
+@pytest.mark.parametrize("task", [
+    "在屏幕上画一只猫", "圈出保存按钮", "把这个按钮圈起来", "设置按钮在哪里", "不要点击，告诉我保存在哪", "只标注，不要操作",
+    "打开记事本", "Draw a cat", "Circle the save button", "Point an arrow at the Wi-Fi icon", "Where is the save button?",
+    "Open Notepad",
+])
+def test_spoken_hesitation_never_changes_what_a_request_permits(task):
+    openings = ("um, ", "Uh ", "well, ", "Okay so ") if task.isascii() else ("嗯，", "呃 ", "那个，", "嗯那个，", "好的，")
+    for initial in (TaskScope(), TaskScope().restrict("画一朵花"), TaskScope().restrict("圈出设置按钮")):
+        typed = initial.restrict(task)
+        for opening in openings:
+            assert initial.restrict(opening + task) == typed, opening
+    # The model still receives the user's own words.
+    assert TaskScope().restrict("嗯，" + task).planning_text("嗯，" + task) == "嗯，" + task
+
+
+@pytest.mark.parametrize("task", ["把这个按钮圈起来", "圈住保存按钮", "Point an arrow at the Wi-Fi icon"])
+def test_everyday_requests_to_mark_a_control_stay_read_only(task):
+    scope = TaskScope().restrict(task)
+    assert scope.read_only and scope.single_location and not scope.drawing
+
+
+@pytest.mark.parametrize("task", ["那个画是谁的", "那个画图软件在哪下载", "umbrella drawing app", "Welcome screen settings"])
+def test_a_word_that_only_looks_like_a_hesitation_is_kept(task):
+    assert not TaskScope().restrict(task).drawing
+
+
 def test_drawing_corrections_preserve_the_canvas_until_a_change_of_intent():
     scope = TaskScope().restrict("进入画画模式")
     for correction in ("画一朵花", "不要画花茎", "再加两片叶子", "改成蓝色", "add two petals", "Draw petals around the center"):
