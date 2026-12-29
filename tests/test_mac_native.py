@@ -3,6 +3,7 @@
 import asyncio
 import ctypes
 import importlib.util
+import platform
 import subprocess
 import sys
 
@@ -165,6 +166,8 @@ def test_capture_calls_match_the_system_signatures():
     objc.class_getInstanceMethod.restype = objc.class_getClassMethod.restype = ctypes.c_void_p
     objc.class_getInstanceMethod.argtypes = objc.class_getClassMethod.argtypes = [ctypes.c_void_p] * 2
     objc.method_getTypeEncoding.restype, objc.method_getTypeEncoding.argtypes = ctypes.c_char_p, [ctypes.c_void_p]
+    # BOOL is a signed char on Intel and a bool on Apple silicon. Both take c_bool's 0 or 1.
+    boolean = b"c" if platform.machine() == "x86_64" else b"B"
     for owner, selector, on_class, encoding in (
         ("SCShareableContent", "getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:", True, b"v@:BB@?"),
         ("SCShareableContent", "displays", False, b"@@:"),
@@ -182,7 +185,7 @@ def test_capture_calls_match_the_system_signatures():
         find = objc.class_getClassMethod if on_class else objc.class_getInstanceMethod
         method = find(native._class(owner), native._selector(selector))
         assert method, selector
-        assert objc.method_getTypeEncoding(method).translate(None, b"0123456789") == encoding, selector
+        assert objc.method_getTypeEncoding(method).translate(None, b"0123456789") == encoding.replace(b"B", boolean), selector
 
 
 def test_repeated_capture_failures_use_the_other_method(monkeypatch):
