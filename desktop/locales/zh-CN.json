@@ -161,6 +161,7 @@
   "Show the orb, annotations and Settings on remote desktop": "远程桌面可见（悬浮球、标注和设置）",
   "Also show the setup guide": "同时显示初始引导",
   "Could not change remote visibility. Check your screen sharing app before continuing.": "切换远程可见状态失败，请先检查屏幕共享软件。",
+  "Could not save this choice. It applies until you quit OpenSkydive.": "无法保存这个选择，它只在退出 OpenSkydive 之前有效。",
   "Key sent · {description}": "按键已发送 · {description}",
   "Keyboard only": "只用键盘",
   "Keys are saved in the local configuration": "密钥保存在本机配置中",

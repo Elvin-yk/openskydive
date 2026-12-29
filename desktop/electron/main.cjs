@@ -415,11 +415,24 @@ async function ensureDaemonRunning() {
   throw new Error(t("Couldn't start the local service. Check the Python environment, port and run mode."));
 }
 
+function remoteVisibilityFile() {
+  return path.join(app.getPath("userData"), "remote-visibility");
+}
+
+function remoteVisibilitySaved() {
+  try {
+    return fs.readFileSync(remoteVisibilityFile(), "utf8").trim() === "1";
+  } catch {
+    return false;
+  }
+}
+
 function configureCaptureVisibility() {
   // Only a daemon launched by this shell receives its PID for local filtering.
   // Preserve explicit launch choices, including sharing just the orb.
-  if (RUN_MODE === "real" && process.platform === "win32" && daemonProc?.pid &&
-      !CAPTURE_FLAGS.some(key => process.env[key] !== undefined)) {
+  if (RUN_MODE !== "real" || !daemonProc?.pid || CAPTURE_FLAGS.some(key => process.env[key] !== undefined)) return;
+  // Windows starts visible. macOS starts private until the user turns the switch on.
+  if (process.platform === "win32" || (process.platform === "darwin" && remoteVisibilitySaved())) {
     shareHud = shareOverlay = shareSettings = true;
   }
 }
@@ -1094,6 +1107,14 @@ function setRemoteVisibility(visible, setup = false) {
   }
   shareHud = shareOverlay = shareSettings = visible;
   shareSetup = setup;
+  if (process.platform === "darwin") {
+    // The setup guide is left out, so it needs a new choice after each start.
+    try {
+      fs.writeFileSync(remoteVisibilityFile(), visible ? "1\n" : "0\n");
+    } catch {
+      dialog.showErrorBox("OpenSkydive", t("Could not save this choice. It applies until you quit OpenSkydive."));
+    }
+  }
   refreshTrayMenu();
   for (const win of [hudWin, settingsWin]) {
     if (win && !win.isDestroyed()) {
