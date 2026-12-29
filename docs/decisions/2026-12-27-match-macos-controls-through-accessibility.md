@@ -1,7 +1,7 @@
 # Match macOS controls through Accessibility
 
 - **Date:** 2026-12-27
-- **Status:** Accepted. Tests cover a fake tree and an application-owned AppKit window. Other applications, a running task and read times on a Mac still need a check with the user's permission.
+- **Status:** Accepted. Tests cover a fake tree and an application-owned AppKit window. On one Mac, matching, hints and the recheck also worked on a TextEdit document. Two real clicks went through, and a click on a control that had moved was refused before the press. Other applications and a running task still need a check with the user's permission.
 
 ## Context and evidence
 
