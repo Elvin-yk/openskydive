@@ -193,7 +193,9 @@ def test_finished_drawing_stays_through_other_tasks_until_the_user_clears_it():
         engine = AgentEngine(settings, runtime, store, provider=model)
 
         def shown():
-            return [(item["x"], item.get("kept", False)) for item in runtime.overlay_snapshot()["items"]]
+            items = runtime.overlay_snapshot()["items"]
+            assert all(item["sketch"] for item in items)
+            return [(item["x"], item.get("kept", False)) for item in items]
 
         try:
             # Without a drawing on the screen a bare "clear" belongs to the application.
@@ -233,7 +235,7 @@ def test_marks_on_several_targets_still_expire():
             assert (await engine.run_task("请圈出Notes和Files图标"))["status"] == "done"
             snapshot = runtime.overlay_snapshot()
             assert len(snapshot["items"]) == 2 and snapshot["expires_at_epoch"]
-            assert not any(item.get("kept") for item in snapshot["items"])
+            assert not any(item.get("kept") or item.get("sketch") for item in snapshot["items"])
         finally:
             await engine.close()
             runtime.close()

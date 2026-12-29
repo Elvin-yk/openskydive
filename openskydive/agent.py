@@ -1641,6 +1641,8 @@ class AgentEngine:
             session.resume_surface = None
             session.drawing_surface = surface
             session.drawing_overlay = overlay
+        # Native speech has no transcript that tells a sketch from marks on controls.
+        overlay.sketching = not session.spoken and not session.scope.multi_location
         return overlay
 
     async def _finish_drawing(self, session: SessionInfo) -> None:

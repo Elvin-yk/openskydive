@@ -275,7 +275,8 @@ as private. Keep samples from one session in the same data split.
   scene state. The default overlay material is `glass_brush` (deterministic
   frosted-glass diffusion + translucent body + dry-brush bristles + specular
   filament + grain around the exact semantic core geometry, with glass sheen
-  panels); `OPENSKYDIVE_OVERLAY_STYLE=classic` / `style: "classic"` in
+  panels). An item with `sketch` belongs to a free sketch and shows only the
+  requested paint. `OPENSKYDIVE_OVERLAY_STYLE=classic` / `style: "classic"` in
   `renderSnapshot` restores the original flat rendering. Pointer actions emit
   `auto_overlay` visuals (`click`/`double_click`/`right_click`/`middle_click`/
   `drag`/`scroll`/`move`); `move` carries pre-dispatch `from_x/from_y` and

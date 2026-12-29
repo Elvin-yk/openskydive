@@ -246,5 +246,11 @@ def test_tk_overlay_draws_layered_glass_brush(monkeypatch):
         assert any(c.get("dash") for c in lines)
         ovals = [c for c in calls if c["op"] == "oval"]
         assert len(ovals) >= 3
+
+        calls.clear()
+        snap = ov.snapshot()
+        ov._draw_snapshot(canvas, {**snap, "items": [{**item, "sketch": True} for item in snap["items"]]})
+        # A sketch shows only the requested paint.
+        assert [(c["op"], c.get("fill") or c.get("outline")) for c in calls[1:]] == [("line", "#3b82f6"), ("oval", "#ef4444")]
     finally:
         ov.close()

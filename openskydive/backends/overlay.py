@@ -213,8 +213,9 @@ class ScreenOverlay:
 
     def _draw_snapshot(self, canvas, snap: dict[str, Any]) -> None:
         canvas.delete("all")
-        glass = getattr(self.engine, "render_style", "glass_brush") == "glass_brush"
+        frosted = getattr(self.engine, "render_style", "glass_brush") == "glass_brush"
         for item in snap.get("items") or []:
+            glass = frosted and not item.get("sketch")
             kind = item.get("kind")
             if kind == "annotation":
                 self._draw_annotation(canvas, item, glass=glass)

@@ -1245,6 +1245,9 @@ class OverlayEngine:
         self._lock = threading.RLock()
         self._closed = False
         self._canvases: dict[str, _Canvas] = {}
+        # New marks of a free sketch show only the requested paint. The dark edge and
+        # the frosted brush help a mark on a control stand out from the application.
+        self.sketching = False
         self._drawing_items: set[int] | None = None
         self._previous_drawing: set[int] = set()
         self._kept_drawings: set[int] = set()
@@ -1744,6 +1747,8 @@ class OverlayEngine:
         if self._drawing_items is not None and item.get("expires_at") is not None:
             self._drawing_items.add(id(item))
             item["expires_at"] = None
+            if self.sketching:
+                item["sketch"] = True
         canvas.items.append(item)
 
     def _clear_canvas(self, canvas: _Canvas) -> int:
@@ -3093,11 +3098,12 @@ class OverlayEngine:
         stroke = item.get("stroke")
         fill = item.get("fill")
         width = item.get("width")
-        glass = self.render_style == "glass_brush"
+        sketch = bool(item.get("sketch"))
+        glass = self.render_style == "glass_brush" and not sketch
         seed = _item_seed(item)
         # A translucent stroke is a single wash. A solid backing or frost
         # under it would obscure the desktop and change the requested alpha.
-        solid = _rgba(stroke or color or ACCENT)[3] == 255
+        solid = not sketch and _rgba(stroke or color or ACCENT)[3] == 255
 
         if shape == "circle":
             cx = float(item.get("x") or 0.0)
@@ -3300,7 +3306,8 @@ class OverlayEngine:
         col = _rgba(item.get("color") or ACCENT)
         w = float(item.get("width") or DEFAULT_PEN_WIDTH)
         if self.render_style == "glass_brush" and col[3] == 255:
-            _draw_glass_stroke(d, pts, col, max(1.0, w), seed=_item_seed(item))
+            if not item.get("sketch"):
+                _draw_glass_stroke(d, pts, col, max(1.0, w), seed=_item_seed(item))
             _draw_pen_core(d, pts, col, max(1.0, w))
         else:
             _draw_polyline(d, pts, col, max(1.0, w))

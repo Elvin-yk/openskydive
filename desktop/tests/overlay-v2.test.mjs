@@ -1089,6 +1089,26 @@ test("glass_brush is default, deterministic and adds frosted layers around core 
   assert.ok(baseFillIdx >= 0 && sheenIdx > baseFillIdx);
 });
 
+test("a sketch shows only the requested paint", () => {
+  const marks = [
+    { kind: "annotation", shape: "line", x: 10, y: 20, to_x: 90, to_y: 60 },
+    { kind: "annotation", shape: "arrow", x: 10, y: 20, to_x: 90, to_y: 60 },
+    { kind: "annotation", shape: "circle", x: 50, y: 50, radius: 30, fill: "#3b82f6" },
+    { kind: "annotation", shape: "arc", x: 50, y: 50, radius: 30, start_degrees: 0, end_degrees: 160 },
+    { kind: "annotation", shape: "ellipse", x: 10, y: 20, to_x: 90, to_y: 60 },
+    { kind: "annotation", shape: "rect", x: 10, y: 20, to_x: 90, to_y: 60, fill: "#3b82f6" },
+    { kind: "annotation", shape: "polyline", points: [[10, 20], [60, 30], [100, 80]] },
+    { kind: "ink", tool: "pen", points: [[10, 20], [60, 30], [100, 80]] },
+  ].map((mark, i) => ({ id: `m${i}`, color: "#3b82f6", width: 6, ...mark }));
+  const paints = (mark) => new Set(renderItems([mark]).ops
+    .filter((op) => op.method === "stroke" || op.method === "fill")
+    .map((op) => op.method === "stroke" ? op.strokeStyle : op.fillStyle));
+  for (const mark of marks) {
+    assert.deepEqual([...paints({ ...mark, sketch: true })], ["rgba(59, 130, 246, 1)"], mark.shape ?? mark.kind);
+    assert.ok(paints(mark).size > 2, "marks on controls keep their edge and frost");
+  }
+});
+
 test("auto_overlay move visual renders a frosted glass cursor trail", () => {
   const now = 1_700_000_000_000;
   const visual = legacyVisualFromAutoOverlay({

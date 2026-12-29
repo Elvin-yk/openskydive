@@ -1019,6 +1019,31 @@ def test_glass_brush_is_default_deterministic_and_keeps_core_pixels():
         OverlayEngine((W, H), render_style="neon")
 
 
+@pytest.mark.parametrize("mark", [
+    dict(type="annotate", shape="line", x=30, y=40, to_x=220, to_y=100),
+    dict(type="annotate", shape="arrow", x=30, y=40, to_x=220, to_y=100),
+    dict(type="annotate", shape="circle", x=100, y=100, radius=64),
+    dict(type="annotate", shape="arc", x=100, y=100, radius=64, start_degrees=0, end_degrees=160),
+    dict(type="annotate", shape="ellipse", x=20, y=30, to_x=210, to_y=100),
+    dict(type="annotate", shape="rect", x=20, y=30, to_x=210, to_y=100),
+    dict(type="annotate", shape="polyline", points=[[20, 30], [60, 80], [210, 60]]),
+    dict(type="ink", tool="pen", points=[[20, 30], [60, 80], [210, 60]]),
+], ids=lambda mark: mark.get("shape", "pen"))
+def test_a_sketch_shows_only_the_requested_paint(mark):
+    def colors(sketching):
+        e = _engine()
+        e.sketching = sketching
+        e.begin_drawing()
+        assert e.apply(Action(color="#c23131", width=6, **mark)).ok
+        assert e.snapshot()["items"][0].get("sketch", False) is sketching
+        shared = {rgb for _, rgb in e.drawing_frame(Image.new("RGB", (W, H), "white")).getcolors(W * H)}
+        return {rgba[:3] for _, rgba in e.render_pil().getcolors(W * H) if rgba[3]}, shared
+
+    paint = (194, 49, 49)
+    assert colors(True) == ({paint}, {paint, (255, 255, 255)})
+    assert all(len(found) > 2 for found in colors(False))
+
+
 def test_glass_brush_env_rollback(monkeypatch):
     monkeypatch.setenv("OPENSKYDIVE_OVERLAY_STYLE", "classic")
     assert _engine().render_style == "classic"
