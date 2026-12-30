@@ -164,7 +164,7 @@ cannot supply another input or replace independent evaluation.
 
 Direct providers validate complete visible replies before proposing desktop input using [desktop_stream.py](../openskydive/providers/desktop_stream.py) and strict UTF-8 SSE decoding in [sse.py](../openskydive/providers/sse.py). JSON bodies decode strictly as UTF-8 regardless of declared charsets. JSON parsing rejects duplicate keys and non-finite constants (`NaN` or `Infinity`). Replies stay within `MAX_ARGUMENT_CHARS`, carry one choice or candidate at integer index `0` (when `index` is present), omit `error`, and avoid mixing streaming `delta` payloads with non-streaming `message` payloads. For OpenAI-compatible pixel replies, DeepSeek and Anthropic, the visible action text must also form one complete JSON object, optionally inside a single code fence. The object may contain an MTP `actions` array. A malformed tail, a second object or a duplicate key invalidates the entire proposal.
 
-- **OpenAI-compatible and DeepSeek** accept only assistant `text` or `output_text` parts, reject refusals and legacy `function_call`, and allow tool calls only when enabled (with `desktop` call `index` defaulting to `0` if omitted). Ordinary JSON responses may omit `finish_reason` or `index`. SSE streams must end with a valid `finish_reason` (`stop`, or `tool_calls` when tools are enabled) or `[DONE]`. Truncated replies (`finish_reason` `length`) never execute and instead trigger bounded format recovery on the non-tool `compact`, `norm1000`, and `normalized` format-recovery handlers. The safety monitor response enforces the same single-choice non-tool text rules. Active output modes support tool calling separately from `openai_json_format` (`compact`, `json_object`, `json_schema`, and `pixel`), including for a Flash model after retiring the old overlay.
+- **OpenAI-compatible and DeepSeek** accept only assistant `text` or `output_text` parts, reject refusals and legacy `function_call`, and allow tool calls only when enabled (with call `index` defaulting to `0` if omitted). Ordinary JSON responses may omit `finish_reason` or `index`. SSE streams must end with a valid `finish_reason` (`stop`, or `tool_calls` when tools are enabled) or `[DONE]`. Truncated replies (`finish_reason` `length`) never execute. Compact, JSON Object, JSON Schema, split tools and drawing support bounded format recovery. The safety monitor response enforces the same single-choice non-tool text rules. See [Direct output formats](ROUTES.md#formats-controls-and-migration) for the configuration choices.
 - **Anthropic** accepts only assistant `message` payloads containing `text`, `thinking`, or `redacted_thinking` blocks. Ordinary JSON may omit `stop_reason` or return `end_turn`, without SSE block-index checks. SSE streams require `message_start`, exact sequential integer block indices, `message_delta` with `stop_reason` `end_turn`, and final `message_stop`.
 - **Gemini** accepts one model candidate (`index` omitted or `0`) with `text`, `thought`, or `thoughtSignature` parts only, omits `thought` parts from visible text, and rejects blocked `promptFeedback` or `safetyRatings`. Ordinary JSON objects may omit `finishReason` or return `STOP`. SSE streams and JSON arrays require `finishReason` `STOP`.
 
@@ -175,10 +175,34 @@ A direct Codex task owns an ephemeral thread in a reusable process. Changes to i
 ### Flash desktop turns on A Direct
 
 New DeepSeek desktop connections use Compact in screenshot pixels
-(`openai_tool_calling=false`, `openai_json_format=compact`). Direct selects
-thinking per request. Ordinary turns and format retries disable thinking.
-Selected recovery turns use low effort. Existing saved choices remain in
-effect, including native tools for users who prefer the drawing tool.
+(`openai_tool_calling=false`, `openai_json_format=compact`). Compact Auto
+normally disables thinking and can select low effort for a correction,
+condition or recovery. Existing saved choices remain in effect.
+
+For official Flash on Direct, Compact and native tool action requests
+project the current screenshot with text history. Only explicitly supplied
+temporal frames and inspect crops add images to that observation. Compact
+keeps its bounded local history for completion review. After adjacent
+receipts, two small local thumbnails and up to six capture times can
+identify a return to a similar view, a changed line or the recent median
+observation interval. These hints expire after one request. They authorize
+no input and cannot verify success. This uses the existing captures with
+no background recording. Control hints still require the user's settings.
+
+The [optional split format](decisions/2026-12-30-offer-split-tools-for-flash.md)
+offers a separate function for each ordinary input and for asking or
+finishing. The pixel decoder checks one complete call. Direct matches
+the step, proposed action and intervening receipt count before attaching
+the next observation. It keeps up to 60 closed calls with a text budget,
+including original assistant reasoning when present. A correction drops
+pending calls and prior reasoning and keeps a short list of input kinds
+and statuses. After a retry or a turn without matching reasoning, the
+next observation can start a new user message. The actor normally uses Low
+and selects Off for a format retry, after a wait or move, or after a Low
+request taking at least five seconds. There is no extra model call.
+Restricted turns retain the scoped desktop schema. Drawings keep the
+existing draw tool. A tool rejection never switches the split connection
+to a different output format.
 
 [D063](DECISIONS.md#d063--2026-12-17--add-an-opt-in-flash-desktop-turn) originally added a stateless Flash codec (retired, see [the retirement ADR](decisions/2026-12-26-retire-legacy-routes-and-modules.md)). Active direct turns continue to support tool calling separately from `openai_json_format` (`compact`, `json_object`, `json_schema`, and `pixel`) on the OpenAI-compatible adapter, including for Flash models. The remaining paragraphs in this section document the historical design. One request carries a single current image, the task, corrections and up to ten action kinds with bounded feedback. It uses JSON object output and buffers the complete response. Private reasoning, native IDs, past target numbers, application receipts and previous images never enter the next request. The optional safety monitor and confirmations still run separately.
 
@@ -196,7 +220,7 @@ The local Omni decoder releases a Compact line only at a line break or a model s
 
 Direct and Step allow one fresh observation per task after an invalid JSON action envelope. The adapter buffers the complete object and reports a bounded diagnostic before emitting any action. Step carries this diagnostic in the existing `invalid_action` error. The client checks the revision, remaining steps, token budget and absence of dispatch before requesting another observation. It drops stale frames and adds a format reminder. A second malformed reply stops the task. Invalid coordinates and provider failures do not qualify.
 
-On official Flash, fields belonging to another action qualify for this same retry. An explicit generation limit on Flash JSON also discards the entire proposal, even when the prefix parses. Automatic thinking switches off for that retry. Missing finish signals, refusals and content filters stay terminal.
+On official Flash, fields belonging to another action qualify for this same retry. An explicit generation limit on Flash JSON or split tools also discards the entire proposal, even when the prefix parses. Automatic thinking switches off for that retry. Missing finish signals, refusals and content filters stay terminal.
 
 ### Invalidation and identity
 

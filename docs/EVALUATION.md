@@ -1962,6 +1962,18 @@ used for the original run. Later product changes can affect a replay.
 
 ## Flash desktop comparison
 
+The [Direct integration](ARCHITECTURE.md#flash-desktop-turns-on-a-direct)
+uses the single current screen in Compact and native Flash tool requests.
+Split tools are opt-in. Desktop inputs, control hints, user corrections,
+wait duration and permissions follow the desktop client. There is no
+Tide clock, browser mask, six-second passive watch or simulated outcome
+signal in that path. The offline checks in
+[`test_flash_direct.py`](../tests/test_flash_direct.py) exercise a loopback
+service and a virtual desktop. They establish request structure and
+dispatch behavior at E0. The Life score above belongs to the frozen
+benchmark adapter. Desktop accuracy, latency and paid usage of this
+integration remain unmeasured.
+
 The dedicated Flash overlay and local Holo child are retired (see [the retirement ADR](decisions/2026-12-26-retire-legacy-routes-and-modules.md)). This historical comparison guide remains intact for evaluating active direct formats (`tools`, `compact`, `normalized`, `norm1000`, and `pixel`, including for Flash models) against external baselines.
 
 Local regression tests use a synthetic desktop and a loopback HTTP stream. They check coordinate conversion, hint isolation, one-action validation, failure handling and result evidence at E0. A 4K crop retaining a 24-pixel target measures image detail only. No measured advantage over [DeepSeek Harness](https://api-docs.deepseek.com/guides/computer_use/) follows from these checks.

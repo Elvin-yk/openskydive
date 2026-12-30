@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   API_SERVICES, checkApi, connectionDraft, modelCheckNotice, ownApi, pickModel, serviceForKey, serviceOf, settingsPatch,
+  supportsSplitTools,
 } from "../src/shared/connection.ts";
 
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -27,14 +28,56 @@ test("a service and a key are enough to save a direct connection", () => {
     assert.equal(patch.base_url, service.url);
     assert.equal(patch.model, service.models[0]);
     assert.equal(patch.gateway_url, "");
-    // DeepSeek offers native drawing calls. OpenRouter retains plain JSON.
+    // Flash defaults to Compact. OpenRouter retains plain JSON.
     if (["openai", "deepseek"].includes(service.provider))
-      assert.equal(patch.openai_tool_calling, service.id !== "openrouter");
-    if (service.id === "deepseek") assert.equal(patch.openai_json_format, "pixel");
+      assert.equal(patch.openai_tool_calling, !["deepseek", "openrouter"].includes(service.id));
+    if (service.id === "deepseek") assert.equal(patch.openai_json_format, "compact");
     assert.equal(serviceOf({ provider: service.provider, baseUrl: `${service.url}/` }), service);
   }
   assert.equal(serviceOf({ provider: "openai", baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1" }).id, "qwen");
   assert.equal(serviceOf({ provider: "openai", baseUrl: "https://example.com/v1" }), undefined);
+});
+
+test("split tools round-trip and use the selected Flash codec in the picture check", async () => {
+  const draft = draftFor("deepseek", { output: "split_tools" });
+  const patch = settingsPatch(draft, saved);
+  const restored = connectionDraft({ ...saved, ...patch, effective_model: patch.model, effective_base_url: patch.base_url });
+  assert.equal(restored.output, "split_tools");
+  assert.equal(supportsSplitTools(restored), true);
+  assert.equal(patch.openai_tool_calling, true);
+  assert.equal(patch.openai_json_format, "split_tools");
+  const { sent, post } = server({ "provider/test": list([draft.model]), "provider/try": { ok: true, latency_ms: 1 } });
+  const { notice } = await checkApi(draft, saved, post);
+  assert.equal(notice.ok, true);
+  assert.deepEqual([sent[1].openai_tool_calling, sent[1].openai_json_format], [true, "split_tools"]);
+  for (const output of ["tools", "compact"]) {
+    const rollback = settingsPatch({ ...draft, output }, saved);
+    assert.deepEqual([rollback.openai_tool_calling, rollback.openai_json_format],
+      output === "tools" ? [true, "pixel"] : [false, "compact"]);
+  }
+  for (const fields of [{ model: "other" }, { baseUrl: "https://example.org/v1" },
+    { baseUrl: "http://api.deepseek.com" }, { baseUrl: "https://api.deepseek.com/v1/other" }]) {
+    const other = { ...draft, ...fields };
+    assert.equal(supportsSplitTools(other), false);
+    assert.throws(() => settingsPatch(other, saved), /official DeepSeek Flash/);
+    const probe = server({ "provider/test": list([other.model]) });
+    assert.equal((await checkApi(other, saved, probe.post)).notice.ok, false);
+    assert.ok(probe.sent.every(item => item.path !== "provider/try"));
+  }
+});
+
+test("a saved Flash format remains inactive when switching protocols", async () => {
+  const split = settingsPatch(draftFor("deepseek", { output: "split_tools" }), saved);
+  for (const id of ["gemini", "anthropic"]) {
+    const other = settingsPatch(draftFor(id), { ...saved, ...split });
+    const reloaded = { ...saved, ...split, ...other, effective_model: other.model, effective_base_url: other.base_url };
+    const draft = connectionDraft(reloaded);
+    assert.notEqual(draft.output, "split_tools");
+    const { sent, post } = server({ "provider/test": list([draft.model]), "provider/try": { ok: true, latency_ms: 1 } });
+    assert.equal((await checkApi(draft, reloaded, post)).notice.ok, true);
+    assert.equal(sent[1].provider, id);
+    assert.equal("openai_json_format" in sent[1], false);
+  }
 });
 
 test("the daemon defaults match the first suggestion of each service", () => {

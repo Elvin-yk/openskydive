@@ -28,6 +28,7 @@ from .config import (
     normalize_gateway_url, save_settings,
 )
 from .gateway import GatewayServer, build_default_registry, mount_gateway
+from .providers.catalog import is_official_flash
 from .providers.transcription import AudioUploadError, read_audio_upload, read_transcription
 from .routing import VOICE_INPUTS, resolve_connection
 from .store import Store
@@ -509,8 +510,13 @@ def create_app(
                 patch[key] = ""
         candidate = replace(settings)
         candidate.update(patch)
-        if candidate.openai_json_format not in {"pixel", "json_schema", "json_object", "compact"}:
-            raise ValueError("Choose plain JSON, JSON Object, Compact, or JSON Schema.")
+        if candidate.openai_json_format not in {"pixel", "json_schema", "json_object", "compact", "split_tools"}:
+            raise ValueError("Choose a supported action output format.")
+        if (not candidate.gateway_url and candidate.provider in {"openai", "deepseek"}
+                and candidate.openai_json_format == "split_tools"
+                and not (candidate.openai_tool_calling
+                         and is_official_flash(candidate.effective_base_url, candidate.effective_model))):
+            raise ValueError("Split tools require the official DeepSeek Flash connection with tool calling.")
         if "gateway_frame_width" in patch:
             width = patch["gateway_frame_width"]
             if type(width) is not int or width not in {0, 1280, 1920}:

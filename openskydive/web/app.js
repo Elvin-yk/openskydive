@@ -773,6 +773,11 @@ function updateConnection(event) {
   const openai = model && ["openai", "deepseek"].includes(provider);
   const d = directChoices[provider] || {};
   const base = ($("set-base-url").value.trim() || d.base_url || "").replace(/\/+$/, "");
+  const split = $("set-output").querySelector('option[value="split_tools"]');
+  const flash = openai && ($("set-model").value.trim() || d.model) === "deepseek-flash"
+    && ["https://api.deepseek.com", "https://api.deepseek.com/v1"].includes(base);
+  split.disabled = !flash;
+  split.hidden = !flash && !split.selected;
   const audio = $("set-voice-input");
   for (const opt of audio.options) {
     opt.hidden = opt.disabled = (opt.value === "shared" && !openai)
@@ -908,7 +913,8 @@ function renderSettingsForm(fill = true) {
   $("set-auto-send").checked = s.voice_auto_send !== false;
   $("clear-gateway-token").checked = false;
   $("set-provider").value = s.provider === "gateway" ? "" : s.provider;
-  $("set-output").value = s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel";
+  $("set-output").value = s.openai_tool_calling !== false && s.openai_json_format !== "split_tools"
+    ? "tools" : s.openai_json_format || "pixel";
   selectProtocol();
   $("set-policy").value = formPolicy = s.policy || "balanced";
   const monitorEl = $("set-monitor");
@@ -1055,7 +1061,7 @@ async function saveSettings() {
     patch.provider = $("set-provider").value;
     if (["openai", "deepseek"].includes(patch.provider)) {
       const output = $("set-output").value;
-      patch.openai_tool_calling = output === "tools";
+      patch.openai_tool_calling = output === "tools" || output === "split_tools";
       patch.openai_json_format = output === "tools" ? "pixel" : output;
     }
     patch.model = $("set-model").value.trim();

@@ -232,7 +232,7 @@ class Settings:
     focus_guard_windows: str = ""  # optional comma-separated extra window title keywords to protect
     openai_tool_calling: bool = True  # native OpenAI function calling with screenshot pixels
     codex_fast: bool = False  # Explicit opt-in to priority service.
-    openai_json_format: str = "pixel"  # pixel (plain JSON), json_object, json_schema or compact
+    openai_json_format: str = "pixel"  # pixel, json_object, json_schema, compact or split_tools (with tools)
     voice_lang: str = ""
     voice_input: str = "auto"  # Resolved independently from the policy by resolve_connection.
     stt_base_url: str = ""  # Dedicated file transcription or OpenSkydive streaming ASR URL.

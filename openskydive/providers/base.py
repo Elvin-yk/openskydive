@@ -178,6 +178,8 @@ class PlanContext:
     draw_capacity: int | None = None
     # Validated changes to the finished drawing, in screen pixels. The client applies them.
     mark_changes: tuple[MarkChange, ...] = ()
+    # Local monotonic capture time. Only relative intervals can enter a Direct request.
+    observed_at: float | None = None
 
     def __post_init__(self) -> None:
         if self.prev_screen is not None and self.drawing:

@@ -43,8 +43,10 @@ from .desktop_stream import (
     unwrap_json_reply, validate_desktop_step, validate_pixel_reply,
 )
 from .direct_prompts import PROGRESS_HINTS, action_examples, action_repair, progress_check
+from .split_actions import SplitCall, SplitHistory
 from .sse import iter_sse_data, raise_for_status
 from .transcription import normalize_whisper_language, read_transcription
+from .visual_feedback import VisualFeedback
 
 logger = logging.getLogger("openskydive.providers")
 
@@ -818,6 +820,7 @@ class OpenAICompatProvider(Provider):
 
     name = "openai"
     _retry_truncated_tool = False
+    _desktop_feedback = True
 
     def __init__(
         self, *, model: str, base_url: str = "https://api.openai.com/v1", api_key: str = "",
@@ -838,12 +841,16 @@ class OpenAICompatProvider(Provider):
         self.max_prefix_turns = max(2, int(max_prefix_turns))
         self.tool_calling = bool(tool_calling) and not (self.compact or self.training_prompt)
         self._tools_supported = self.tool_calling
-        if json_format not in {"pixel", "json_schema", "json_object", "compact"}:
+        if json_format not in {"pixel", "json_schema", "json_object", "compact", "split_tools"}:
             raise ProviderError("Unknown JSON coordinate format.")
         self._direct_compact = json_format == "compact" and not (self.tool_calling or self.compact or self.training_prompt)
         self._schema_json = json_format == "json_schema" and not (self.tool_calling or self.compact or self.training_prompt)
         self._object_json = json_format == "json_object" and not (self.tool_calling or self.compact or self.training_prompt)
         self._official_flash = is_official_flash(self.base_url, self.model)
+        if json_format == "split_tools" and not (self._official_flash and self.tool_calling):
+            raise ProviderError("Split tools require the official DeepSeek Flash connection with tool calling.")
+        self._split = SplitHistory() if json_format == "split_tools" else None
+        self._feedback = VisualFeedback()
         self.temperature = None if temperature is None else float(temperature)
         if max_tokens is not None and max_tokens < 1:
             raise ValueError("max_tokens must be positive")
@@ -889,6 +896,9 @@ class OpenAICompatProvider(Provider):
 
     def _clear_conversation(self) -> None:
         """Discard message and image history without interrupting the HTTP session."""
+        self._feedback = VisualFeedback()
+        if self._split:
+            self._split.clear()
         self._conv_messages.clear()
         self._conv_context = None
         self._last_tool_call_id = None
@@ -937,6 +947,8 @@ class OpenAICompatProvider(Provider):
             return False
         if ctx.drawing:
             return self.tool_calling and not ctx.accept_norm1000 and ctx.metadata.get("drawing_targets") is False
+        if self._split and self._split.active(ctx):
+            return self._split.think
         if ctx.corrections and not (self._direct_compact and ctx.step > 1 and ctx.task == self._compact_task
                                     and tuple(ctx.corrections) == self._compact_last_corrections):
             return True
@@ -961,6 +973,10 @@ class OpenAICompatProvider(Provider):
 
     def on_task_complete(self, *, status: str = "done") -> None:
         """Prune stale frames only after a task ends so mid-task KV cache stays untouched."""
+        if self._split:
+            self._clear_conversation()
+            return
+        self._feedback = VisualFeedback()
         self._compact_last_corrections = ()
         if not self._compact_messages:
             return
@@ -1013,6 +1029,20 @@ class OpenAICompatProvider(Provider):
         draw.line((px, py - arm, px, py - gap), fill=color, width=line_w)
         draw.line((px, py + gap, px, py + arm), fill=color, width=line_w)
         return marked
+
+    def _flash_action(self, ctx: PlanContext) -> bool:
+        return (self._desktop_feedback and self._official_flash and not ctx.drawing and not ctx.accept_norm1000
+                and (self._direct_compact or self._tools_supported))
+
+    def _action_messages(self, ctx: PlanContext, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Project only the live observation, without rewriting stored turns or the verifier's evidence."""
+        if not self._flash_action(ctx) or (self._split and self._split.active(ctx)):
+            return messages
+        current = messages[-1]
+        if self._feedback.hint and not ctx.response_types:
+            hint = {"type": "text", "text": self._feedback.hint}
+            current = {**current, "content": [*current["content"], hint]}
+        return [*prune_old_images(messages[:-1], keep_recent_frames=0), current]
 
     def _images(self, ctx: PlanContext, *, tools: bool = False, include_prev: bool = True) -> list[dict[str, Any]]:
         width = MODEL_SCREEN_MAX_WIDTH if self.compact or self.training_prompt else DIRECT_FRAME_MAX_WIDTH
@@ -1094,7 +1124,7 @@ class OpenAICompatProvider(Provider):
             ctx.step <= 1 and unrestricted and self._compact_messages and self._compact_context == mode_key
         )
         continuing = same_task_next or cross_task_next
-        images = self._images(ctx, include_prev=not continuing)
+        images = self._images(ctx, include_prev=not continuing or self._flash_action(ctx))
         fw, fh = ctx.pixel_frame
         res_line = ctx.pixel_instruction
         active_win = str(meta.get("active_window") or "").strip()
@@ -1219,7 +1249,7 @@ class OpenAICompatProvider(Provider):
         thinking_enabled = self._should_escalate_thinking(ctx) if self._official_flash else False
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": [*base_msgs, outgoing_user_msg],
+            "messages": self._action_messages(ctx, [*base_msgs, outgoing_user_msg]),
             "stream": stream,
             "temperature": 0.1 if self.temperature is None else self.temperature,
             "max_tokens": self._action_budget(ctx, 1536 if thinking_enabled else 512),
@@ -1485,6 +1515,14 @@ class OpenAICompatProvider(Provider):
                 msg["content"] = kept
 
     def _build_tool_messages(self, ctx: PlanContext) -> list[dict[str, Any]]:
+        if self._split:
+            if self._split.active(ctx):
+                # A restricted or drawing turn must never inherit the per-action call vocabulary.
+                self._conv_context = None
+                self._last_tool_call_id = None
+                return self._split.messages(ctx, self._images(ctx, tools=True), self._feedback.hint,
+                                            _pixel_crop_note(ctx))
+            self._split.clear()
         context = (ctx.task, ctx.vision_only, ctx.drawing)
         if ctx.drawing or ctx.step <= 1 or context != self._conv_context or not self._conv_messages:
             self._conv_context = context
@@ -1555,7 +1593,7 @@ class OpenAICompatProvider(Provider):
             )
         if crop_note := _pixel_crop_note(ctx):
             text_lines.append(crop_note)
-        img_blocks = self._images(ctx, tools=True, include_prev=is_first)
+        img_blocks = self._images(ctx, tools=True, include_prev=is_first or self._flash_action(ctx))
         obs = (drawing_note(meta, tool_capacity=ctx.draw_limit) if ctx.drawing
                else control_context(meta, pixels=ctx.pixel_frame))
         user_msg = {
@@ -1574,21 +1612,23 @@ class OpenAICompatProvider(Provider):
     ) -> dict[str, Any]:
         max_tokens = self.max_tokens
         if drawing_limit is not None and frame_size is not None:
-            tool = draw_tool(frame_size, point_limit=drawing_limit, action_limit=action_limit, marks=marks)
+            tools = [draw_tool(frame_size, point_limit=drawing_limit, action_limit=action_limit, marks=marks)]
             # Reasoning and the full list of marks share one generation budget.
             if max_tokens is None:
                 max_tokens = THINKING_TOKEN_LIMIT
+        elif self._split and not response_types:
+            tools = self._split.tools
+            max_tokens = self.max_tokens or 2048
         else:
-            tool = _desktop_tool(vision_only=vision_only, response_types=response_types, frame_size=frame_size)
+            tools = [_desktop_tool(vision_only=vision_only, response_types=response_types, frame_size=frame_size)]
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "tools": [tool],
+            "tools": tools,
             "stream": stream,
         }
         if self._official_flash:
-            # Keep thinking off on normal turns for latency; when escalated,
-            # prior assistant reasoning_content is preserved in _conv_messages.
+            # Each codec selects effort before serializing its own history.
             if thinking_enabled:
                 payload["thinking"] = {"type": "enabled"}
                 payload["reasoning_effort"] = "low"
@@ -1603,6 +1643,8 @@ class OpenAICompatProvider(Provider):
         return payload
 
     def _new_desktop_call(self, ctx: PlanContext) -> DesktopCall:
+        if self._split and self._split.active(ctx):
+            return SplitCall(ctx.pixel_frame, self._split.tools, vision_only=ctx.vision_only)
         return DesktopCall(vision_only=ctx.vision_only, frame_size=ctx.pixel_frame,
                            expected_name="draw" if ctx.drawing else "desktop")
 
@@ -1640,7 +1682,7 @@ class OpenAICompatProvider(Provider):
                 raise ProviderError("Unexpected desktop response payload.")
             reason = choice.get("finish_reason")
             truncated = reason == "length" and (
-                ctx.drawing or (allow_tools and self._retry_truncated_tool)
+                ctx.drawing or (allow_tools and (self._retry_truncated_tool or self._split is not None))
                 or (not allow_tools and (self._direct_compact or self._object_json or self._schema_json))
             )
             if reason == "tool_calls" and not allow_tools:
@@ -1706,10 +1748,18 @@ class OpenAICompatProvider(Provider):
         """Validate a complete desktop call before recording it in conversation history."""
         try:
             parsed_args = tool.finish()
+        except ActionEnvelopeError:
+            raise
         except UnexpectedDesktopFields as exc:
             if not self._official_flash:
                 raise
             raise ActionEnvelopeError("extra_fields") from exc
+        except ProviderError as exc:
+            if not self._split or not isinstance(tool, SplitCall) or tool.validation_stage not in {
+                "fields", "wait_fields", "scroll_amount", "hold_duration",
+            }:
+                raise
+            raise ActionEnvelopeError("invalid_step") from exc
         return parsed_args, _tool_actions(parsed_args["steps"], ctx)
 
     @property
@@ -1719,6 +1769,10 @@ class OpenAICompatProvider(Provider):
 
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
         ctx.mark_changes = ()
+        if self._split and ctx.accept_norm1000:
+            raise ProviderError("Split tools require a Direct desktop connection.")
+        if self._flash_action(ctx):
+            self._feedback.observe(ctx)
         if ctx.drawing:
             # A drawing turn is self-contained, with fresh pixels and local receipts.
             self._clear_conversation()
@@ -1748,7 +1802,7 @@ class OpenAICompatProvider(Provider):
                 ctx.coordinate_source = "draw_pixel"
             tool_messages = self._build_tool_messages(ctx)
             payload = self._tool_payload(
-                tool_messages,
+                self._action_messages(ctx, tool_messages),
                 frame_size=ctx.pixel_frame,
                 vision_only=ctx.vision_only,
                 response_types=ctx.response_types,
@@ -1763,6 +1817,7 @@ class OpenAICompatProvider(Provider):
                 payload["reasoning_effort"] = "none"
             fallback_to_json = False
             retry_no_stream_opts = False
+            started = time.monotonic()
             try:
                 while True:
                     async with session.post(url, allow_redirects=False, headers=self._headers(), json=payload) as resp:
@@ -1778,6 +1833,9 @@ class OpenAICompatProvider(Provider):
                                 del payload["reasoning_effort"]
                                 continue
                             tools_refused = "tool" in low or "function" in low or "reasoning_effort" in low
+                            if tools_refused and self._split:
+                                raise ProviderError("This endpoint rejected the selected tool format.",
+                                                    hint="Select a supported output format in Settings.")
                             # OpenAI documents tools here only with reasoning off. Others say so in the error.
                             reasoning = "reasoning_effort" in low or urlsplit(url).hostname == "api.openai.com"
                             if (tools_refused and reasoning and "reasoning_effort" not in payload
@@ -1801,6 +1859,8 @@ class OpenAICompatProvider(Provider):
                                 raise ActionEnvelopeError("missing_action")
                             yield _decode_draw(tool.arguments(), ctx)
                             return
+                        if self._split and self._split.active(ctx) and tool is None:
+                            raise ActionEnvelopeError("missing_action")
                         if tool is not None:
                             parsed_args, converted = self._validated_desktop_call(tool, ctx)
                             call_id = tool.call_id or f"call_{ctx.step}"
@@ -1818,6 +1878,8 @@ class OpenAICompatProvider(Provider):
                             }
                             if self._last_reasoning_content:
                                 asst_msg["reasoning_content"] = self._last_reasoning_content
+                            if self._split and self._split.active(ctx):
+                                self._split.proposed(ctx, asst_msg, converted[0], time.monotonic() - started)
                             self._conv_messages = [*tool_messages, asst_msg]
                             self._last_tool_call_id = call_id
                             self._last_history_len = len(ctx.history)

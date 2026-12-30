@@ -65,6 +65,8 @@ class EpisodeFlash(OpenAICompatProvider):
     """Use Direct's configured codec and bound actual posting attempts, including retries."""
 
     requires_completion_evidence = True
+    # Each benchmark card owns its observation history and retry settings.
+    _desktop_feedback = False
     split_actions = False
     strategy = None
 

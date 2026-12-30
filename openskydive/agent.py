@@ -1854,6 +1854,7 @@ class AgentEngine:
                 and warm.size == size
             ):
                 frame = warm
+                observed_at = warm_at
         else:
             self._warm_frame = None
             self._warm_frame_at = 0.0
@@ -1861,6 +1862,7 @@ class AgentEngine:
             self._warm_frame_layout = None
         if frame is None:
             frame = await self._capture_observation()
+            observed_at = time.monotonic()
         if layout is not None and (size != frame.size or not self._same_display(layout)):
             raise self._observation_error()
         if self.runtime.mode == "real" and window_id is None and frame.size == self.runtime.size:
@@ -1947,6 +1949,7 @@ class AgentEngine:
             metadata=meta,
             action_speed=self._speed_name(),
             prev_screen=self._prev_frame if self.settings.temporal_context and not session.scope.drawing else None,
+            observed_at=observed_at,
         )
         if session.drawing_edit is not None:
             marks = overlay.drawing_marks(session.drawing_edit)

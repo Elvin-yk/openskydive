@@ -1576,6 +1576,14 @@ test("simplified 3-mode helpers derive state without persisting preset names", (
   assert.equal(patch.openai_json_format, "compact");
   const savedFlash = { ...fresh, ...patch, has_api_key: true };
   assert.equal(connectionDraft(savedFlash).output, "compact");
+  const splitPatch = settingsPatch({ ...backCloud, output: "split_tools" }, savedFlash);
+  const splitSaved = { ...savedFlash, ...splitPatch };
+  assert.equal(connectionDraft(splitSaved).output, "split_tools");
+  assert.equal(voiceRoute(splitSaved), voiceRoute(savedFlash));
+  assert.equal(splitPatch.stt_base_url, patch.stt_base_url);
+  assert.equal(splitPatch.base_url, patch.base_url);
+  assert.equal(connectionChanged(connectionDraft(splitSaved), splitSaved), false);
+  assert.equal(connectionChanged({ ...connectionDraft(splitSaved), output: "compact" }, splitSaved), true);
   assert.equal(initialWelcomeDraft({ ...savedFlash, openai_tool_calling: true }).output, "tools");
   assert.equal("ui_mode" in patch || "mode" in patch || "preset" in patch, false);
   const bPatch = settingsPatch(localB, fresh);

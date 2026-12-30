@@ -215,14 +215,15 @@ does not record a microphone or transmit a screenshot.
 
 | Direct OpenAI-compatible output | Model coordinates | Response contract |
 | --- | --- | --- |
-| Tool calling | Screenshot pixels | A drawing turn requires one `draw` call with an `actions` array. Only this format can [change marks of a finished drawing](protocols/README.md#changing-a-finished-drawing). Unsupported drawing calls fail explicitly. Ordinary turns retain `desktop` and same-endpoint JSON recovery. |
+| Tool calling | Screenshot pixels | A drawing turn requires one `draw` call with an `actions` array. This tool can [change marks of a finished drawing](protocols/README.md#changing-a-finished-drawing). Unsupported drawing calls fail explicitly. Ordinary turns retain `desktop` and same-endpoint JSON recovery. |
+| `openai_tool_calling=true` with `openai_json_format=split_tools` | Screenshot pixels | Optional [per-action tools](decisions/2026-12-30-offer-split-tools-for-flash.md) for official DeepSeek Flash on Direct. Low reasoning on active turns can increase cost and latency. Restricted turns retain `desktop`. Drawing and editing use `draw`. No JSON fallback. |
 | `openai_json_format=compact` | Screenshot pixels | DeepSeek desktop preset default with automatic thinking. One compact fast-action per turn, plus bounded homogeneous navigation or annotation groups. |
 | `openai_json_format=json_object` | Screenshot pixels | One complete action in a JSON object. Requires `json_object` support. |
 | `openai_json_format=json_schema` | Screenshot pixels | One complete action validated against the selected JSON Schema. Requires `json_schema` support. |
 | `openai_json_format=pixel` | Pixels of the supplied image | Existing pixel JSON clients keep their original units. |
 
 
-Tool calling takes precedence over the JSON format setting. The official Flash tool adapter ignores short accompanying prose only for an explicit tool-call finish with a single valid call. Ambiguous proposals are discarded before execution. Other endpoints retain strict mixed-response rejection. Use the declared units for every response. The direct adapter maps image pixels to the native screen size. The step gateway also encodes the result for the wire.
+Tool calling takes precedence over the JSON codecs. The `split_tools` value explicitly selects a tool vocabulary and requires tool calling. The official Flash tool adapter ignores short accompanying prose only for an explicit tool-call finish with a single valid call. Ambiguous proposals are discarded before execution. Other endpoints retain strict mixed-response rejection. Use the declared units for every response. The direct adapter maps image pixels to the native screen size. The step gateway also encodes the result for the wire.
 
 For JSON Object responses, a malformed response can cost one additional inference per task. See [long turns and literal directions](ARCHITECTURE.md#long-turns-and-literal-directions). The adapter never chooses an action from a rejected batch. The `model_format` event records the failure class without storing the raw reply. Model decoders tolerate minor formatting differences at the adapter boundary while wire validators remain strictly bounded to integer `norm1000` (`0..1000`).
 

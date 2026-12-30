@@ -231,7 +231,9 @@ export function connectionDraft(s: ClientSettings) {
     codexFast: s.provider === "codex" && s.codex_fast === true,
     baseUrl: s.effective_base_url || s.base_url || "",
     apiKey: "",
-    output: s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel",
+    output: s.openai_json_format === "split_tools"
+      ? (!s.gateway_url && ["openai", "deepseek"].includes(s.provider) ? "split_tools" : "tools")
+      : s.openai_tool_calling !== false ? "tools" : s.openai_json_format || "pixel",
     monitor: s.monitor !== "off",
     frameWidth: String(GATEWAY_FRAME_WIDTHS.includes((s.gateway_frame_width ?? 0) as 0 | 1280 | 1920)
       ? s.gateway_frame_width ?? 0 : 0),
@@ -276,7 +278,7 @@ export function catalogNotice(draft: ConnectionDraft, catalog: ProviderTestResul
   let issue = "";
   if (flags?.generation === false) issue = t("generateContent isn't listed, so it's unclear whether the model can produce actions.");
   else if (flags?.vision === false) issue = t("The selected model doesn't list image input. Choose a vision model.");
-  else if (api && draft.output === "tools" && flags?.tools === false) issue = t("The selected model doesn't list tool calls.");
+  else if (api && usesTools(draft.output) && flags?.tools === false) issue = t("The selected model doesn't list tool calls.");
   else if (api && ["json_object", "json_schema"].includes(draft.output) && flags?.response_format === false)
     issue = t("The selected model doesn't list structured output.");
   return {
@@ -307,6 +309,15 @@ export function modelCheckNotice(result: ModelCheckResult, d: ConnectionDraft) {
   return { ok: false, text: problems[result.reason ?? ""] || t("The check failed. Try again.") };
 }
 
+export function supportsSplitTools(d: Pick<ConnectionDraft, "provider" | "model" | "baseUrl">) {
+  return ["openai", "deepseek"].includes(d.provider) && d.model.trim() === "deepseek-flash"
+    && /^https:\/\/api\.deepseek\.com(?:\/v1)?\/*$/.test(d.baseUrl.trim());
+}
+
+function usesTools(output: string) {
+  return output === "tools" || output === "split_tools";
+}
+
 /**
  * Check a direct API on demand. The model list is free. Then one built-in picture goes to the
  * selected model, because only a real answer proves that the key, credit and model all work.
@@ -325,14 +336,18 @@ export async function checkApi(d: ConnectionDraft, saved: ClientSettings, post: 
     return service?.local ? stop(t("Ollama isn't running on this computer. Open it, then check again.")) : fail(list.reason ?? "network");
   }
   if (!next.model) return stop(t("Choose a model that accepts screenshots."));
+  const compatible = ["openai", "deepseek"].includes(next.provider);
+  if (compatible && next.output === "split_tools" && !supportsSplitTools(next))
+    return stop(t("Split tools require the official DeepSeek Flash connection."));
   // A service that says the model can't see needs no paid request to confirm it.
   if (catalog?.advertised?.[next.model]?.vision === false) return stop(catalogNotice(next, catalog).text);
   if (service?.local && catalog && !catalog.models.includes(next.model)) {
     return stop(t("{model} isn't installed. Run “ollama pull {model}”, then check again.", { model: next.model }));
   }
   const result = await post("provider/try", {
-    ...connection, model: next.model, openai_tool_calling: d.output === "tools",
-    openai_json_format: d.output === "tools" ? "pixel" : d.output,
+    ...connection, model: next.model, ...(compatible ? {
+      openai_tool_calling: usesTools(d.output), openai_json_format: d.output === "tools" ? "pixel" : d.output,
+    } : {}),
   }) as ModelCheckResult;
   return { catalog, model: next.model, notice: modelCheckNotice(result, next) };
 }
@@ -831,7 +846,9 @@ export function settingsPatch(d: ConnectionDraft, saved: ClientSettings, capabil
       patch.model = d.model.trim();
       if (d.apiKey.trim()) patch.api_key = d.apiKey.trim();
       if (["openai", "deepseek"].includes(d.provider)) {
-        patch.openai_tool_calling = d.output === "tools";
+        if (d.output === "split_tools" && !supportsSplitTools(d))
+          throw new Error(t("Split tools require the official DeepSeek Flash connection."));
+        patch.openai_tool_calling = usesTools(d.output);
         patch.openai_json_format = d.output === "tools" ? "pixel" : d.output;
       }
     }

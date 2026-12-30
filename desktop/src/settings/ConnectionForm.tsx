@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { daemonHeaders } from "../shared/client";
 import {
   activeGateway, API_SERVICES, architectureFor, cannotTranscribe, catalogNotice, changeProfile, checkApi, connectionDraft, draftVoice,
-  isLoopbackUrl, isVisualGatewayProfile, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY,
+  isLoopbackUrl, isVisualGatewayProfile, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, supportsSplitTools,
   localAKindOf, localAsrFields, ownApi, savedApiKey, savedSpeechKey, serviceForKey, serviceOf, supportsSharedStt, uiModeOf, usesLocalAsr,
   visualProfileLabel, voiceChoices, type ApiService, type ConnectionDraft, type LocalAKind, type UiMode,
 } from "../shared/connection";
@@ -182,18 +182,24 @@ const LOCAL_OPENAI_DEFAULT = "http://127.0.0.1:8000/v1";
 
 export function ApiAdvancedFields({ draft: d, update }: Editor) {
   if (!["openai", "deepseek"].includes(d.provider)) return null;
-  const standard = ["compact", "tools", "json_object", "json_schema", "pixel"].includes(d.output);
+  const split = supportsSplitTools(d);
+  const standard = ["compact", "tools", "split_tools", "json_object", "json_schema", "pixel"].includes(d.output);
   return (
     <label className="field">
       {t("Action output")}
       <select value={d.output} onChange={e => update({ output: e.target.value })}>
         <option value="compact">{t("Compact fast-action")}</option>
         <option value="tools">{t("Prefer tool calls")}</option>
+        {(split || d.output === "split_tools") &&
+          <option value="split_tools" disabled={!split}>{t("Split tools (Flash)")}</option>}
         <option value="json_object">{t("JSON Object")}</option>
         <option value="json_schema">{t("JSON Schema")}</option>
         <option value="pixel">{t("Plain JSON")}</option>
         {!standard && <option value={d.output}>{d.output}</option>}
       </select>
+      {d.output === "split_tools" && <small>{split
+        ? t("One tool per action. Low reasoning can take longer and cost more.")
+        : t("Split tools require the official DeepSeek Flash connection.")}</small>}
       <small>{t("All formats use actions.v3 and screenshot pixels, up to 1920 pixels wide. The image keeps its aspect ratio.")}</small>
     </label>
   );
@@ -300,7 +306,8 @@ export function ApiFields({ saved, draft: d, update, protocols, models, cloudOnl
             quiet={minimal && !!service} failed={failed} />
           {!cloudOnly && ["openai", "deepseek"].includes(d.provider) && (
             <details>
-              <summary>{t("Output and compatibility · {value}", { value: d.output === "tools" ? t("Tool calls") : d.output })}</summary>
+              <summary>{t("Output and compatibility · {value}", { value: d.output === "tools" ? t("Tool calls")
+                : d.output === "split_tools" ? t("Split tools (Flash)") : d.output })}</summary>
               <ApiAdvancedFields saved={saved} draft={d} update={update} />
             </details>
           )}

@@ -2,48 +2,8 @@
 
 from PIL import Image, ImageChops
 
-
-def _groups(indices, distance):
-    groups = []
-    for i in indices:
-        if groups and i - groups[-1][-1] <= distance:
-            groups[-1].append(i)
-        else:
-            groups.append([i])
-    return groups
-
-
-def changed_line(delta, size):
-    """Find one thin, newly changed strip even when it updates repeatedly.
-
-    Work on a binary difference thumbnail. A short status line can change
-    several times in succession and disappear from the motion filter. Omit
-    distant islands of motion such as an independently ticking clock.
-    """
-    width, height = delta.size
-    data = delta.tobytes()
-    counts = [width - data[i:i+width].count(0) for i in range(0, len(data), width)]
-    if sum(counts) > width * height // 15:
-        return None
-    rows = _groups((y for y, n in enumerate(counts) if n >= max(6, width // 25)), 2)
-    lines = [group for group in rows if 2 <= group[-1] - group[0] + 1 <= height // 14]
-    if len(lines) != 1:
-        return None
-    top, bottom = lines[0][0], lines[0][-1]+1
-    band = delta.crop((0, top, width, bottom))
-    columns = [x for x, changed in enumerate(band.getprojection()[0]) if changed]
-    primary = max(_groups(columns, width // 20), key=len)
-    left, right = primary[0], primary[-1]+1
-    length = right - left
-    if length < width // 7 or len(primary) * 2 < len(columns):
-        return None
-    pixels = length * (bottom - top)
-    ink = pixels - band.crop((left, 0, right, bottom-top)).histogram()[0]
-    if not width // 6 <= ink < pixels:
-        return None
-    pad = max(4, bottom - top)
-    region = (max(0, left-4*pad), max(0, top-pad), min(width, right+4*pad), min(height, bottom+pad))
-    return tuple(round(a*b/c) for a, b, c in zip(region, size*2, delta.size*2))
+from openskydive.providers.split_actions import tool_observations
+from openskydive.providers.visual_feedback import changed_line
 
 
 def notice_area(before, current, size):
@@ -157,44 +117,3 @@ def page_start(screen):
                 ink += 1
         return y + 1
     return 0
-
-
-def tool_observations(messages, *, prior=False, thinking=False, separate_after=()):
-    """Present one task with visual tool results, preserving the Direct history.
-
-    Direct keeps closed (observation, assistant, receipt) triples. For the
-    API only, bind receipts to adjacent observations unless separated. There
-    is one copy of the task and one result for every assistant call.
-    """
-    current = messages[-1]["content"]
-    # Focus adds an observation number before the stable task block.
-    label, task, *live = current
-    sequence = [messages[0]]
-    for i in range(1, len(messages), 3):
-        latest = i == len(messages) - 1
-        if latest:
-            frame = [label, *live]
-        else:
-            old = messages[i]["content"]
-            frame = [old[0]]
-            if prior and i == len(messages) - 4:
-                # Discard any detail or context images preceding the full view.
-                images = [p for p in old if p["type"] == "image_url"]
-                if images:
-                    frame.append(images[-1])
-        if i == 1:
-            sequence.append({"role": "user", "content": [task, *frame]})
-            continue
-        assistant, receipt = messages[i-2:i]
-        # Flash requires the original reasoning of each assistant since
-        # the last user message when thinking is enabled. Start a new user
-        # turn at that boundary only. Preserve earlier boundaries as the
-        # history grows so the goal always precedes the calls it governs.
-        needs_reasoning = thinking if latest else bool(messages[i+1].get("reasoning_content"))
-        if (any(receipt is boundary for boundary in separate_after)
-                or (needs_reasoning and not assistant.get("reasoning_content"))):
-            sequence.extend([assistant, receipt, {"role": "user", "content": frame}])
-        else:
-            result = {"type": "text", "text": receipt["content"]}
-            sequence.extend([assistant, {**receipt, "content": [result, *frame]}])
-    return sequence

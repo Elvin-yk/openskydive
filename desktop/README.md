@@ -87,7 +87,7 @@ You can change a finished drawing with short requests, by voice or in the input 
 | “erase the mouth”, “make it red”, “add a hat” | The model changes only that part |
 | “remove the sun”, “clear” | Removes one drawing or all of them |
 
-The same requests work in Chinese. They refer to the last drawing for one minute after each change. After that, name the drawing, as in “make the sun bigger”, because “undo” then means the application again. The model changes parts of a drawing only on a direct connection with tool calling, such as the DeepSeek preset. The other changes need no model.
+The same requests work in Chinese. They refer to the last drawing for one minute after each change. After that, name the drawing, as in “make the sun bigger”, because “undo” then means the application again. The model changes parts of a drawing only on a direct connection with tool calling. New DeepSeek connections start in Compact. To edit individual marks with Flash, choose **Prefer tool calls** or **Split tools (Flash)** under **Action output** and save. The other changes need no model.
 
 You can keep talking while a drawing is made. The app notes what you say and does it when the drawing is finished. Say “stop” to cancel the drawing. Moving the mouse does not interrupt it.
 
