@@ -2339,6 +2339,7 @@ class AgentEngine:
         reconnect_attempts = 0
         drawing_turn = session.scope.drawing
         marks: dict[str, dict] = {}
+        streamed_drawing: list[dict] = []
         ready: list[dict] = []
 
         async def next_event() -> dict | None:
@@ -2591,6 +2592,22 @@ class AgentEngine:
                     ready.append(ev)
                     marks.clear()
                     continue
+                if drawing_turn and streamed_drawing:
+                    n = len(streamed_drawing)
+                    limit = gateway.session_capabilities.get("max_actions", DEFAULT_MAX_ACTIONS)
+                    action_count = ev.get("action_count", n)
+                    if (ev_turn != turn_id or self._turn is None or type(limit) is not int
+                            or not 1 <= limit <= MAX_DRAWING_ACTIONS
+                            or n > drawing_action_limit(self._turn.context.metadata, limit)
+                            or type(action_count) is not int or action_count != n
+                            or not drawing_sequence([e["action"] for e in streamed_drawing], limit)):
+                        if self._turn is not None:
+                            self._turn.context.metadata["rejection"] = "batch"
+                        await self._emit("model_format", {"reason": "batch", "step": first_step + 1})
+                        return "invalid_envelope"
+                    if self._recorder is not None:
+                        self._turn.drawing_proposal = [e["action"] for e in streamed_drawing]
+                    streamed_drawing.clear()
                 return outcome
 
             if etype == "action":
@@ -2604,7 +2621,8 @@ class AgentEngine:
                 if action_id and action_id in executed_action_ids:
                     # Idempotency on reconnect/replay (openskydive.actions.v3.1 §2.3).
                     continue
-                if drawing_turn and not ready:
+                streaming_draw = drawing_turn and ev.get("streaming") is True
+                if drawing_turn and not ready and not streaming_draw:
                     if action_id in marks and marks[action_id].get("action") == ev.get("action"):
                         continue
                     index = ev.get("index", len(marks))
@@ -2616,6 +2634,19 @@ class AgentEngine:
                     action_v3_to_pixel(ev.get("action"), *self._turn.context.screen_size)
                     marks[action_id] = ev
                     continue
+                if streaming_draw:
+                    index = ev.get("index")
+                    if (self._turn is None or type(index) is not int or index != len(streamed_drawing)
+                            or len(streamed_drawing) >= MAX_DRAWING_ACTIONS):
+                        await gateway.cancel_turn(turn_id, reason="invalid_action")
+                        await self._emit("error", {
+                            "message": "Streamed drawing action is out of order or exceeds the limit.",
+                            "code": INVALID_ACTION,
+                        })
+                        return "invalid_envelope"
+                    # Preflight this mark's coordinates before displaying it live.
+                    action_v3_to_pixel(ev.get("action"), *self._turn.context.screen_size)
+                    streamed_drawing.append(ev)
                 ev_action = ev.get("action") if isinstance(ev.get("action"), dict) else {}
                 additive_mark_batch = (
                     not drawing_turn
@@ -2652,6 +2683,7 @@ class AgentEngine:
                     message=str(ev.get("message") or ""),
                     confidence=confidence,
                     response_action_count=response_count,
+                    streaming=streaming_draw,
                 )
                 with gateway.guard_proposal(withdraw):
                     res_outcome = await self._handle_plan(
@@ -3637,7 +3669,8 @@ class AgentEngine:
                 return "replan"
         group_size = plan.response_action_count or 1
         drawing_group = (self._turn is not None and self._turn.context.drawing
-                         and session.scope.drawing and group_size > 1)
+                         and session.scope.drawing
+                         and (group_size > 1 or (plan.streaming and plan.action.type in {"ink", "annotate"})))
         if (self.settings.vision_only or session.scope.drawing) and ctx is not None and session.step >= ctx.step:
             if not (drawing_group and (plan.action.type == "done" or additive_marks([plan.action.to_dict()]))):
                 return "replan"

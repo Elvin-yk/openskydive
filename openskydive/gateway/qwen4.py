@@ -32,6 +32,7 @@ import asyncio
 import base64
 import concurrent.futures
 import io
+import json
 import math
 import os
 import re
@@ -634,6 +635,7 @@ class Qwen4Adapter(InferenceAdapter):
         reasoning_effort: str = DEFAULT_REASONING_EFFORT,
         max_fps: int = 4,
         crosslink_audio: bool = False,
+        stream_drawing: bool = False,
     ) -> None:
         self.url = _validate_loopback_url(base_url, model)
         self.model = str(model).strip()
@@ -674,6 +676,7 @@ class Qwen4Adapter(InferenceAdapter):
         self.reasoning_effort = effort
         self.max_fps = max(1, min(30, int(max_fps or 4)))
         self.crosslink_audio = crosslink_audio is True
+        self.stream_drawing = stream_drawing is True
         self._crosslink = None
         if self.crosslink_audio:
             from .qwen4_crosslink import LocalCrosslink
@@ -1016,6 +1019,254 @@ class Qwen4Session(AdapterSession):
         self.owner._mark("ready", "Qwen4 generation succeeded.")
         return _Completion(text or "", max(0, input_tokens), max(0, output_tokens))
 
+    async def _infer_compact_stream(
+        self,
+        req: TurnRequest,
+        messages: list[dict[str, Any]],
+        *,
+        max_tokens: int,
+        profile: dict[str, Any],
+        frame: FramePacket,
+        note: str,
+        cache_prompt: bool | None,
+        local_compat: bool,
+    ) -> AsyncIterator[AdapterEvent]:
+        """Stream compact_v2 drawing output and yield each completed action line live."""
+        payload: dict[str, Any] = {
+            "model": self.owner.model,
+            "messages": messages,
+            "temperature": 0.0,
+            "max_tokens": int(max_tokens),
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        if cache_prompt is not None:
+            payload["cache_prompt"] = bool(cache_prompt)
+        if self.owner.chat_template_kwargs:
+            payload["chat_template_kwargs"] = {
+                "enable_thinking": self.owner.enable_thinking,
+                "reasoning_effort": self.owner.reasoning_effort,
+            }
+        nl = chr(10)
+        raw_text = ""
+        line_buf = ""
+        emitted_actions: list[dict[str, Any]] = []
+        emitted_thought = ""
+        thought_announced = False
+        terminal_line_seen = False
+        finish_reason: str | None = None
+        usage_obj: dict[str, Any] | None = None
+        max_actions = int(profile["max_actions"])
+
+        def parse_line(line_text: str) -> list[AdapterEvent]:
+            nonlocal emitted_thought, thought_announced, terminal_line_seen
+            events: list[AdapterEvent] = []
+            if terminal_line_seen:
+                return events
+            fixed = _repair_local_compact_text(line_text) if local_compat else line_text
+            stripped = fixed.strip()
+            if not stripped:
+                return events
+            low = stripped.lower()
+            if low.startswith(("think:", "thought:")):
+                if not thought_announced:
+                    text = stripped.split(":", 1)[1].strip()
+                    thought_announced = True
+                    emitted_thought = text
+                    events.append(AdapterEvent("thought", {"text": text}))
+                return events
+            if low.startswith(("#", "//", "```")):
+                return events
+            try:
+                parsed = parse_response_v2(fixed, profile, frame=(frame.width, frame.height))
+            except ProtocolError:
+                # Full-response parsing is authoritative; prose lines are
+                # ignored there and real malformed actions fail closed.
+                return events
+            except Exception:  # noqa: BLE001
+                return events
+            for canonical in parsed.actions:
+                if terminal_line_seen or len(emitted_actions) >= max_actions:
+                    break
+                atype = canonical.get("type")
+                if atype in TERMINAL_ACTION_TYPES:
+                    # Defer the terminal action until the whole response has
+                    # passed authoritative full-text validation.  Otherwise a
+                    # malformed later line could still mark the task complete.
+                    terminal_line_seen = True
+                    break
+                data: dict[str, Any] = {
+                    "action": canonical,
+                    "thought": emitted_thought if not emitted_actions else "",
+                    "message": "",
+                    "streaming": True,
+                }
+                if not emitted_actions and parsed.confidence is not None:
+                    data["confidence"] = parsed.confidence
+                emitted_actions.append(canonical)
+                events.append(AdapterEvent("action", data))
+            return events
+
+        try:
+            async with self.http.post(
+                self.owner.url + "/chat/completions", json=payload, allow_redirects=False
+            ) as response:
+                if response.status != 200:
+                    self.owner._mark("unavailable", f"Qwen4 server returned HTTP {response.status}.")
+                    yield AdapterEvent("error", self._protocol_error(response.status).to_error_dict())
+                    return
+                async for raw_line in response.content:
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        obj = json.loads(data_str)
+                    except ValueError:
+                        yield AdapterEvent("error", ProtocolError(
+                            INVALID_ACTION, "Qwen4 stream returned invalid JSON.", retryable=False
+                        ).to_error_dict())
+                        return
+                    if not isinstance(obj, dict):
+                        continue
+                    if "model" in obj and obj.get("model") != self.owner.model:
+                        self.owner._mark("unavailable", "Qwen4 server reported a different model.")
+                        yield AdapterEvent("error", _unavailable().to_error_dict())
+                        return
+                    if isinstance(obj.get("usage"), dict):
+                        usage_obj = obj["usage"]
+                    choices = obj.get("choices")
+                    if not isinstance(choices, list):
+                        continue
+                    for choice in choices:
+                        if not isinstance(choice, dict):
+                            continue
+                        if choice.get("finish_reason") is not None:
+                            finish_reason = choice.get("finish_reason")
+                        delta = choice.get("delta")
+                        if not isinstance(delta, dict):
+                            continue
+                        content = delta.get("content")
+                        if isinstance(content, str) and content:
+                            raw_text += content
+                            line_buf += content
+                            while nl in line_buf:
+                                complete, line_buf = line_buf.split(nl, 1)
+                                for event in parse_line(complete):
+                                    yield event
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError:
+            self.owner._mark("unavailable", "Qwen4 request timed out.")
+            yield AdapterEvent("error", ProtocolError(MODEL_UNAVAILABLE, "Qwen4 request timed out.", retryable=True).to_error_dict())
+            return
+        except (aiohttp.ClientError, ValueError, TypeError) as exc:
+            self.owner._mark("unavailable", "Qwen4 response was not valid JSON.")
+            yield AdapterEvent("error", ProtocolError(
+                MODEL_UNAVAILABLE, f"Qwen4 transport failed: {type(exc).__name__}", retryable=True
+            ).to_error_dict())
+            return
+        if req.turn_id in self._cancelled_turns or self._closed:
+            raise asyncio.CancelledError()
+        if line_buf.strip():
+            for event in parse_line(line_buf):
+                yield event
+            line_buf = ""
+        if finish_reason == "length":
+            yield AdapterEvent("error", ProtocolError(
+                INVALID_ACTION, "Model response reached its generation limit.", retryable=False
+            ).to_error_dict())
+            return
+        if finish_reason != "stop" or not raw_text.strip():
+            yield AdapterEvent("error", ProtocolError(
+                INVALID_ACTION, "Qwen4 returned an incomplete or empty proposal.", retryable=False
+            ).to_error_dict())
+            return
+        input_tokens = output_tokens = 0
+        if isinstance(usage_obj, dict):
+            details = usage_obj.get("prompt_tokens_details")
+            if isinstance(details, dict):
+                media = details.get("multimodal_tokens")
+                if isinstance(media, dict) and "image" in media and not media.get("image"):
+                    self.owner._mark("unavailable", "Qwen4 response did not report image tokens.")
+                    yield AdapterEvent("error", _unavailable().to_error_dict())
+                    return
+                if details.get("image_tokens") == 0:
+                    self.owner._mark("unavailable", "Qwen4 response did not report image tokens.")
+                    yield AdapterEvent("error", _unavailable().to_error_dict())
+                    return
+            try:
+                input_tokens = int(usage_obj.get("prompt_tokens") or usage_obj.get("input_tokens") or 0)
+                output_tokens = int(usage_obj.get("completion_tokens") or usage_obj.get("output_tokens") or 0)
+            except (TypeError, ValueError):
+                input_tokens = output_tokens = 0
+        model_text = _repair_local_compact_text(raw_text) if local_compat else raw_text
+        try:
+            parsed = parse_response_v2(model_text, profile, frame=(frame.width, frame.height))
+        except ProtocolError as exc:
+            yield AdapterEvent("error", ActionEnvelopeError.drawing_error(exc) if note else exc.to_error_dict())
+            return
+        except Exception as exc:  # noqa: BLE001
+            yield AdapterEvent("error", {
+                "code": INVALID_ACTION,
+                "message": f"Qwen4 output could not be parsed: {type(exc).__name__}",
+                "retryable": False,
+            })
+            return
+        if note and len(parsed.actions) > 1 and not drawing_sequence(parsed.actions, profile["max_actions"]):
+            yield AdapterEvent("error", ProtocolError(INVALID_ACTION, "Invalid overlay group").to_error_dict())
+            return
+        if parsed.thought and not thought_announced:
+            thought_announced = True
+            emitted_thought = parsed.thought
+            yield AdapterEvent("thought", {"text": parsed.thought})
+        if parsed.message:
+            yield AdapterEvent("message", {"text": parsed.message})
+        final_actions = parsed.actions
+        if final_actions[: len(emitted_actions)] != emitted_actions:
+            yield AdapterEvent("error", ProtocolError(
+                INVALID_ACTION, "Streamed drawing actions did not match the final response.", retryable=False
+            ).to_error_dict())
+            return
+        emitted_count = len(emitted_actions)
+        for canonical in final_actions[len(emitted_actions):]:
+            atype = canonical.get("type")
+            data: dict[str, Any] = {
+                "action": canonical,
+                "thought": parsed.thought if emitted_count == 0 else "",
+                "message": parsed.message if emitted_count == 0 else "",
+                "streaming": True,
+            }
+            if atype in TERMINAL_ACTION_TYPES and len(final_actions) == 1:
+                # A standalone completion (for example a second-turn done after
+                # a full streamed mark group) is not itself a streaming group.
+                data["streaming"] = False
+            if emitted_count == 0 and parsed.confidence is not None:
+                data["confidence"] = parsed.confidence
+            if atype in TERMINAL_ACTION_TYPES:
+                data["response_action_count"] = len(final_actions)
+            yield AdapterEvent("action", data)
+            emitted_count += 1
+        finish_reason_out = "actions"
+        for canonical in final_actions:
+            atype = canonical.get("type")
+            if atype in TERMINAL_ACTION_TYPES:
+                finish_reason_out = atype
+                break
+            if atype == "noop":
+                finish_reason_out = "noop"
+                break
+        total_tokens = input_tokens + output_tokens
+        if input_tokens or output_tokens or total_tokens:
+            yield AdapterEvent("usage", {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": total_tokens,
+            })
+        yield AdapterEvent("turn_completed", {"finish_reason": finish_reason_out, "action_count": emitted_count})
+
     async def infer(self, req: TurnRequest) -> AsyncIterator[AdapterEvent]:
         if self._closed or req.turn_id in self._cancelled_turns:
             raise asyncio.CancelledError()
@@ -1113,8 +1364,22 @@ class Qwen4Session(AdapterSession):
                 max_actions=int(profile["max_actions"]),
                 allowed_actions=profile["supported_action_types"],
             )
+        limit = drawing_budget(req.metadata, self.owner.max_tokens, compact=compact)
+        if (self.owner.stream_drawing and req.metadata.get("drawing") is True
+                and profile["format"] == "compact"):
+            async for event in self._infer_compact_stream(
+                req,
+                messages,
+                max_tokens=limit,
+                profile=profile,
+                frame=frame,
+                note=note,
+                cache_prompt=False if audio_snapshot is not None else None,
+                local_compat=bool(os.environ.get("OPENSKYDIVE_QWEN4_LOCAL_COMPAT")),
+            ):
+                yield event
+            return
         try:
-            limit = drawing_budget(req.metadata, self.owner.max_tokens, compact=compact)
             completion = await self._complete(messages, max_tokens=limit, cache_prompt=False if audio_snapshot is not None else None)
         except ActionEnvelopeError as exc:
             detail = str(exc) if note else "Qwen4 returned an incomplete or empty proposal."

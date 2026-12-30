@@ -1112,6 +1112,8 @@ class GatewayServer:
                             payload["confidence"] = ev.data["confidence"]
                         if ev.data.get("response_action_count") is not None:
                             payload["response_action_count"] = ev.data["response_action_count"]
+                        if ev.data.get("streaming") is True:
+                            payload["streaming"] = True
                         emitted_actions += 1
                         if sess.live and sess.live.media:
                             media = sess.live.media

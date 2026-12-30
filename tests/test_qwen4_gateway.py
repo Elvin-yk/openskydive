@@ -962,3 +962,205 @@ def test_qwen4_step_audio_goal_is_frozen_across_turns_and_clear_goal_resets():
                 await session.close()
 
     asyncio.run(scenario())
+
+def test_qwen4_stream_drawing_actions_are_yielded_before_stream_finishes():
+    """Drawing actions must be emitted line-by-line while the SSE stream is still open."""
+
+    async def scenario():
+        calls = []
+        first_consumed = asyncio.Event()
+        server_timed_out = {"v": False}
+        nl = chr(10)
+
+        async def models(request):
+            return web.json_response({"data": [{"id": MODEL}]})
+
+        async def sse_line(obj):
+            return ("data: " + json.dumps(obj) + nl + nl).encode("utf-8")
+
+        async def chat(request):
+            body = await request.json()
+            calls.append(body)
+            resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            first = nl.join([
+                "think: draw flower",
+                "pen color=#e91e63 width=4 500,470 520,450 540,470 520,490 500,470",
+                "",
+            ])
+            rest = nl.join([
+                "pen color=#4caf50 width=4 500,500 520,500 540,500",
+                "done Finished",
+                "",
+            ])
+            await resp.write(await sse_line({
+                "model": MODEL,
+                "choices": [{"delta": {"content": first}}],
+            }))
+            try:
+                await asyncio.wait_for(first_consumed.wait(), timeout=1.0)
+            except asyncio.TimeoutError:
+                server_timed_out["v"] = True
+            await resp.write(await sse_line({
+                "model": MODEL,
+                "choices": [{"delta": {"content": rest}, "finish_reason": "stop"}],
+            }))
+            await resp.write(await sse_line({
+                "model": MODEL,
+                "choices": [],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 40, "total_tokens": 1040},
+            }))
+            await resp.write(("data: [DONE]" + nl + nl).encode("utf-8"))
+            await resp.write_eof()
+            return resp
+
+        app = web.Application()
+        app.router.add_get("/v1/models", models)
+        app.router.add_post("/v1/chat/completions", chat)
+        async with TestServer(app) as server:
+            base_url = str(server.make_url("/v1"))
+            adapter = Qwen4Adapter(base_url, MODEL, stream_drawing=True)
+            cfg = SessionConfig("s", mode="step", task="在桌面上花一朵花")
+            session = await adapter.open(cfg)
+            try:
+                req = TurnRequest(
+                    session_id="s", turn_id="t1", obs_seq=1, step=1, frame=_frame(1),
+                    metadata={"drawing": True, "read_only": True},
+                )
+                events = []
+                async for event in session.infer(req):
+                    events.append(event)
+                    if event.kind == "action" and len([e for e in events if e.kind == "action"]) == 1:
+                        first_consumed.set()
+                assert not server_timed_out["v"], "first action waited for the full stream"
+                kinds = [event.kind for event in events]
+                assert kinds == ["thought", "action", "action", "action", "usage", "turn_completed"]
+                assert events[0].data["text"] == "draw flower"
+                actions = [event.data for event in events if event.kind == "action"]
+                assert [item["action"]["type"] for item in actions] == ["ink", "ink", "done"]
+                assert all(item.get("streaming") is True for item in actions)
+                assert "response_action_count" not in actions[0]
+                assert "response_action_count" not in actions[1]
+                assert actions[2]["response_action_count"] == 3
+                assert actions[0]["thought"] == "draw flower"
+                assert events[-1].data["action_count"] == 3
+                assert calls[0]["stream"] is True
+                assert calls[0]["stream_options"] == {"include_usage": True}
+                assert calls[0]["messages"][-1]["role"] == "user"
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
+
+
+def test_qwen4_stream_deferred_done_is_not_emitted_when_full_parse_fails():
+    """A malformed later line must not let a streamed done complete the task."""
+
+    async def scenario():
+        nl = chr(10)
+
+        async def models(request):
+            return web.json_response({"data": [{"id": MODEL}]})
+
+        async def sse_line(obj):
+            return ("data: " + json.dumps(obj) + nl + nl).encode("utf-8")
+
+        async def chat(request):
+            await request.json()
+            resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            first = nl.join([
+                "pen color=#e91e63 width=4 500,470 520,450 500,470",
+                "done Finished",
+                "",
+            ])
+            rest = nl.join(["circle 500 500", ""])
+            await resp.write(await sse_line({"model": MODEL, "choices": [{"delta": {"content": first}}]}))
+            await resp.write(await sse_line({
+                "model": MODEL,
+                "choices": [{"delta": {"content": rest}, "finish_reason": "stop"}],
+            }))
+            await resp.write(await sse_line({
+                "model": MODEL,
+                "choices": [],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 20, "total_tokens": 1020},
+            }))
+            await resp.write(("data: [DONE]" + nl + nl).encode("utf-8"))
+            await resp.write_eof()
+            return resp
+
+        app = web.Application()
+        app.router.add_get("/v1/models", models)
+        app.router.add_post("/v1/chat/completions", chat)
+        async with TestServer(app) as server:
+            adapter = Qwen4Adapter(str(server.make_url("/v1")), MODEL, stream_drawing=True)
+            cfg = SessionConfig("s", mode="step", task="在桌面上花一朵花")
+            session = await adapter.open(cfg)
+            try:
+                req = TurnRequest(
+                    session_id="s", turn_id="t1", obs_seq=1, step=1, frame=_frame(1),
+                    metadata={"drawing": True, "read_only": True},
+                )
+                events = [event async for event in session.infer(req)]
+                actions = [event.data["action"]["type"] for event in events if event.kind == "action"]
+                assert actions == ["ink"]
+                assert events[-1].kind == "error"
+                assert not any(event.kind == "turn_completed" for event in events)
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
+
+
+def test_qwen4_stream_standalone_done_is_not_a_streaming_group():
+    """A second-turn done with no marks must use the normal completion path."""
+
+    async def scenario():
+        nl = chr(10)
+
+        async def models(request):
+            return web.json_response({"data": [{"id": MODEL}]})
+
+        async def sse_line(obj):
+            return ("data: " + json.dumps(obj) + nl + nl).encode("utf-8")
+
+        async def chat(request):
+            await request.json()
+            resp = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await resp.prepare(request)
+            await resp.write(await sse_line({
+                "model": MODEL,
+                "choices": [{"delta": {"content": "done " + nl}, "finish_reason": "stop"}],
+            }))
+            await resp.write(await sse_line({
+                "model": MODEL,
+                "choices": [],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 5, "total_tokens": 1005},
+            }))
+            await resp.write(("data: [DONE]" + nl + nl).encode("utf-8"))
+            await resp.write_eof()
+            return resp
+
+        app = web.Application()
+        app.router.add_get("/v1/models", models)
+        app.router.add_post("/v1/chat/completions", chat)
+        async with TestServer(app) as server:
+            adapter = Qwen4Adapter(str(server.make_url("/v1")), MODEL, stream_drawing=True)
+            cfg = SessionConfig("s", mode="step", task="在桌面上花一朵花")
+            session = await adapter.open(cfg)
+            try:
+                req = TurnRequest(
+                    session_id="s", turn_id="t1", obs_seq=2, step=9, frame=_frame(1),
+                    metadata={"drawing": True, "read_only": True},
+                )
+                events = [event async for event in session.infer(req)]
+                actions = [event.data for event in events if event.kind == "action"]
+                assert len(actions) == 1
+                assert actions[0]["action"]["type"] == "done"
+                assert actions[0]["streaming"] is False
+                assert actions[0]["response_action_count"] == 1
+                assert events[-1].kind == "turn_completed"
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())

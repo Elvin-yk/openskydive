@@ -261,6 +261,7 @@ class ParsedPlan:
     message: str = ""
     confidence: float | None = None
     response_action_count: int | None = None
+    streaming: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         out = {"thought": self.thought, "message": self.message, "action": self.action.to_dict()}
