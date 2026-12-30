@@ -857,6 +857,11 @@ class Qwen4Session(AdapterSession):
         self._latest_frame: FramePacket | None = None
         self._closed = False
         self._audio_buf = bytearray()
+        # Step-mode speech is one recorded goal clip. Freeze the first usable
+        # clip so microphone traffic during the task cannot grow/replace it on
+        # every turn (which made CrossLink re-run AuT each step and drifted the
+        # task text). clear_goal() resets it for a new goal.
+        self._frozen_audio: bytes | None = None
         self._max_audio_bytes = 16000 * 2 * 30
         self._profile = self._negotiate(cfg)
 
@@ -897,7 +902,7 @@ class Qwen4Session(AdapterSession):
         self._latest_frame = frame
 
     async def push_audio(self, pcm16: bytes) -> None:
-        if not pcm16:
+        if not pcm16 or self._frozen_audio is not None:
             return
         self._audio_buf.extend(pcm16)
         if len(self._audio_buf) > self._max_audio_bytes:
@@ -907,6 +912,7 @@ class Qwen4Session(AdapterSession):
         self._corrections.clear()
         self._latest_frame = None
         self._audio_buf.clear()
+        self._frozen_audio = None
 
     async def cancel(self, turn_id: str) -> None:
         if turn_id:
@@ -916,6 +922,7 @@ class Qwen4Session(AdapterSession):
         self._closed = True
         self._latest_frame = None
         self._audio_buf.clear()
+        self._frozen_audio = None
         await self.http.close()
 
     def _protocol_error(self, status: int) -> ProtocolError:
@@ -1035,9 +1042,15 @@ class Qwen4Session(AdapterSession):
         audio_snapshot: bytes | None = None
         if self.cfg.media and self.cfg.media.complete:
             audio_snapshot = bytes(self.cfg.media.pcm)
+        elif self._frozen_audio is not None:
+            audio_snapshot = self._frozen_audio
         elif self._audio_buf:
             audio_snapshot = bytes(self._audio_buf)
-            if not self.cfg.requires_clip:
+            if self.cfg.requires_clip:
+                if len(audio_snapshot) >= 3200:
+                    self._frozen_audio = audio_snapshot
+                    self._audio_buf.clear()
+            else:
                 self._audio_buf.clear()
         if self.cfg.requires_clip and (not audio_snapshot or len(audio_snapshot) < 3200):
             yield AdapterEvent("error", {

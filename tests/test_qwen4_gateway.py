@@ -906,3 +906,59 @@ def test_qwen4_local_compat_repairs_quirk_response(monkeypatch):
             assert actions[1]["shape"] == "arrow"
 
     asyncio.run(scenario())
+
+
+def test_qwen4_step_audio_goal_is_frozen_across_turns_and_clear_goal_resets():
+    """Microphone PCM during a task must not grow/replace the recorded goal clip."""
+
+    class FakeCrosslink:
+        def __init__(self):
+            self.calls: list[bytes] = []
+
+        def prepare(self, pcm: bytes) -> int:
+            self.calls.append(pcm)
+            return 3
+
+        @staticmethod
+        def marker_tokens(n: int) -> str:
+            return "<|audio_pad|>" * n
+
+    async def scenario():
+        async with engine("click 1 2 A", "click 3 4 B", "click 5 6 C") as (make, calls, _):
+            adapter = make()
+            adapter.crosslink_audio = True
+            adapter._crosslink = FakeCrosslink()
+            cfg = SessionConfig("s", mode="step", task="Voice goal", requirements={"audio": True})
+            session = await adapter.open(cfg)
+            clip1 = b"\x01\x00" * 2000
+            clip2 = b"\x02\x00" * 6000
+            clip3 = b"\x03\x00" * 4000
+            try:
+                await session.push_audio(clip1)
+                req1 = TurnRequest(session_id="s", turn_id="t1", obs_seq=1, step=1, frame=_frame(1))
+                events1 = [event async for event in session.infer(req1)]
+                assert any(event.kind == "action" for event in events1)
+                assert adapter._crosslink.calls == [clip1]
+                assert calls[0]["messages"][0]["content"][1]["text"].count("<|audio_pad|>") == 3
+
+                # Extra microphone traffic during the task is ignored for the frozen goal.
+                await session.push_audio(clip2)
+                await session.push_audio(clip2)
+                req2 = TurnRequest(session_id="s", turn_id="t2", obs_seq=2, step=2, frame=_frame(2))
+                events2 = [event async for event in session.infer(req2)]
+                assert any(event.kind == "action" for event in events2)
+                assert adapter._crosslink.calls == [clip1, clip1]
+                assert clip2 not in adapter._crosslink.calls
+                assert calls[1]["messages"][0]["content"][1]["text"].count("<|audio_pad|>") == 3
+
+                # A cleared goal accepts a new recording.
+                await session.clear_goal()
+                await session.push_audio(clip3)
+                req3 = TurnRequest(session_id="s", turn_id="t3", obs_seq=3, step=1, frame=_frame(3))
+                events3 = [event async for event in session.infer(req3)]
+                assert any(event.kind == "action" for event in events3)
+                assert adapter._crosslink.calls == [clip1, clip1, clip3]
+            finally:
+                await session.close()
+
+    asyncio.run(scenario())
