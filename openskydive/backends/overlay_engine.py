@@ -58,6 +58,7 @@ import math
 import os
 import random
 import re
+import secrets
 import threading
 import time
 import weakref
@@ -1266,6 +1267,8 @@ class OverlayEngine:
         self._drawing_patch: _DrawingPatch | None = None
         # Each request to draw gets a number and a name, so the user can refer to it later.
         self._drawing_names: dict[int, str] = {}
+        # A pointer gesture refers to one displayed version, never to a model-supplied mark ID.
+        self._drawing_groups: dict[int, dict[int | None, str]] = {}
         self._drawing_number = 0
         self._drawing_focus = 0
         self._drawing_before: _Scene | None = None
@@ -1443,6 +1446,7 @@ class OverlayEngine:
                     self._remember_locked(before)
                 if held:
                     self._drawing_focus = self._drawing_number
+                    self._drawing_groups.pop(self._drawing_number, None)
                 return
             if not held:
                 return
@@ -1522,6 +1526,37 @@ class OverlayEngine:
         return [item for item in self._canvases[self._active_canvas].items
                 if id(item) in shown and item["drawing"] == number]
 
+    def _group_id_locked(self, item: dict[str, Any]) -> str:
+        # A standalone text mark has its own handle. Captions attached to a
+        # shape move with the shape. Voice and undo still see one drawing.
+        groups = self._drawing_groups.setdefault(item["drawing"], {})
+        key = id(item) if item["kind"] == "text" or item.get("shape") in ("text", "label") else None
+        if key not in groups:
+            groups[key] = secrets.token_hex(16)
+        return groups[key]
+
+    def edit_group(self, group_id: str, *, dx: int = 0, dy: int = 0, remove: bool = False) -> bool:
+        """Commit a pointer gesture only if the same finished drawing is still on this canvas."""
+        with self._lock:
+            if self._closed or self.drawing_active or not group_id or abs(dx) > self.width or abs(dy) > self.height:
+                return False
+            number = next((n for n, groups in self._drawing_groups.items() if group_id in groups.values()), None)
+            if number is None:
+                return False
+            marks = tuple(i for i, item in enumerate(self._numbered_locked(number), 1)
+                          if self._group_id_locked(item) == group_id)
+            previous_focus = self._drawing_focus
+            change = MarkChange(marks=marks, dx=dx, dy=dy, remove=remove)
+            if not marks or not self.change_drawing(number, (change,)):
+                return False
+            # A follow-up can resume the drawing moved by the pointer, even if another was drawn last.
+            kept = self._kept_items_locked()
+            if remove:
+                self._drawing_focus = previous_focus if any(item["drawing"] == previous_focus for item in kept) else (
+                    kept[-1]["drawing"] if kept else 0)
+            self._previous_drawing = {id(item) for item in kept if item["drawing"] == self._drawing_focus}
+            return True
+
     def change_drawing(self, number: int, changes: Sequence[MarkChange]) -> bool:
         """Apply the changes to one drawing as a single step. Return whether anything changed.
 
@@ -1559,6 +1594,7 @@ class OverlayEngine:
                 return False
             self._drawing_patch = None
             self._drawing_focus = number
+            self._drawing_groups.pop(number, None)
             return held or self._remember_locked(before)
 
     def _reshape_locked(self, items: list[dict[str, Any]], change: MarkChange) -> bool:
@@ -1771,7 +1807,8 @@ class OverlayEngine:
                 "render_style": self.render_style,
                 "canvases": self._canvas_list_locked(),
                 "items": [{**{key: copy.deepcopy(value) for key, value in item.items() if key != "drawing"},
-                           **({"kept": True} if id(item) in self._kept_drawings else {})}
+                           **({"kept": True, "group_id": self._group_id_locked(item)}
+                              if id(item) in self._kept_drawings else {})}
                           for item in canvas.items],
             }
 
@@ -1948,6 +1985,8 @@ class OverlayEngine:
     # -- item placement / removal / selection refs ---------------------------
     def _handle_removed(self, canvas: _Canvas, item: dict[str, Any]) -> None:
         self._previous_drawing.discard(id(item))
+        if id(item) in self._kept_drawings:
+            self._drawing_groups.pop(item["drawing"], None)
         self._kept_drawings.discard(id(item))
         if self._drawing_items is not None and id(item) in self._drawing_items:
             self._drawing_patch = None
@@ -3174,6 +3213,8 @@ class OverlayEngine:
                 raise OverlayError(
                     f"Overlay drawing '{target_id}' is not a closed path, selection, or polygon"
                 )
+            if id(target) in self._kept_drawings and target.get("fill") != color:
+                self._drawing_groups.pop(target["drawing"], None)
             target["fill"] = color
             return OverlayResult(
                 True,

@@ -73,6 +73,10 @@ export interface SkydiveShellBridge {
   openInspector: () => void;
   quit: () => void;
   pushOverlay: (payload: OverlayEventMessage) => void;
+  setOverlayInteractive?: (interactive: boolean) => void;
+  setOverlayAnswers?: (visible: boolean) => void;
+  editDrawing?: (edit: DrawingEdit) => void;
+  onDrawingEdit?: (cb: (edit: DrawingEdit) => void) => () => void;
   onFocusInput: (cb: () => void) => () => void;
   onToggleInput: (cb: () => void) => () => void;
   onToggleVoice: (cb: () => void) => () => void;
@@ -420,6 +424,7 @@ export interface OverlayItem {
   id?: string;
   /** Part of a finished drawing, which stays until the user clears it. */
   kept?: boolean;
+  group_id?: string;
   kind?: string;
   shape?: string;
   canvas_id?: string;
@@ -462,8 +467,16 @@ export interface OverlaySnapshot {
   [key: string]: unknown;
 }
 
+export type DrawingEdit = { group_id: string } & ({ dx: number; dy: number } | { remove: true });
+
 export interface OverlayEventMessage {
-  kind: "auto_overlay" | "annotation" | "overlay_snapshot" | "overlay_action" | "clear" | "state";
+  kind: "auto_overlay" | "annotation" | "overlay_snapshot" | "overlay_action" | "clear" | "state"
+    | "answer" | "answer_clear" | "pointer";
+  id?: string;
+  text?: string;
+  all?: boolean;
+  x?: number;
+  y?: number;
   state?: EngineState;
   runtime?: "real" | "virtual" | "browser";
   screen?: [number, number];
@@ -502,5 +515,7 @@ export interface TimelineItem {
   chunkCount?: number;
   /** A finished drawing, which the user can change by voice. */
   drawn?: boolean;
+  /** The real desktop already displays this reply in the overlay. */
+  answer?: boolean;
   ts: number;
 }

@@ -152,19 +152,24 @@ def places(overlay):
     return [(item["x"], item["y"]) for item in overlay.snapshot()["items"]]
 
 
+def marks(snapshot):
+    """Undo restores the same marks but invalidates gestures that began before the undo."""
+    return [{k: v for k, v in item.items() if k != "group_id"} for item in snapshot["items"]]
+
+
 def disk(x, y, radius=40, **kw):
     return dict(shape="circle", x=x, y=y, radius=radius, fill="#ff0000", **kw)
 
 
 def test_every_change_is_one_step_and_can_be_redone():
     overlay = painted(("sun", [disk(300, 300), disk(400, 300)]))
-    before = overlay.snapshot()["items"]
+    before = marks(overlay.snapshot())
     number = overlay.drawings()[-1][0]
     assert overlay.change_drawing(number, (MarkChange(scale=1.5, dx=50),))
-    changed = overlay.snapshot()["items"]
+    changed = marks(overlay.snapshot())
     assert changed != before
-    assert overlay.undo_drawing() and overlay.snapshot()["items"] == before
-    assert overlay.redo_drawing() and overlay.snapshot()["items"] == changed
+    assert overlay.undo_drawing() and marks(overlay.snapshot()) == before
+    assert overlay.redo_drawing() and marks(overlay.snapshot()) == changed
     assert not overlay.redo_drawing()
     # A new change ends the way forward.
     overlay.undo_drawing()
@@ -208,6 +213,81 @@ def test_only_the_named_drawing_changes_and_clear_can_be_undone():
 
 def test_snapshots_do_not_carry_local_numbers():
     assert "drawing" not in painted(("sun", [disk(200, 200)])).snapshot()["items"][0]
+
+
+def test_pointer_group_tracks_a_finished_drawing_and_rejects_stale_gestures():
+    overlay = painted(("sun", [disk(200, 200), disk(300, 200)]), ("cloud", [disk(700, 600)]))
+    overlay.apply(Action("annotate", **disk(100, 100)))
+    first, second, cloud, hint = overlay.snapshot()["items"]
+    group = first["group_id"]
+    assert group == second["group_id"] != cloud["group_id"] and "group_id" not in hint
+    assert not overlay.edit_group(first["id"], remove=True)
+    assert overlay.edit_group(group, dx=-180, dy=350)
+    assert places(overlay) == [(40, 550), (140, 550), (700, 600), (100, 100)]
+    assert overlay.drawings()[-1][1] == "sun"
+    assert not overlay.edit_group(group, remove=True)
+    assert overlay.undo_drawing() and places(overlay)[:2] == [(200, 200), (300, 200)]
+    assert not overlay.edit_group(group, dx=5)
+    current = overlay.snapshot()["items"][0]["group_id"]
+    assert overlay.change_drawing(1, (MarkChange(scale=1.5),))
+    assert not overlay.edit_group(current, remove=True)
+    current = overlay.snapshot()["items"][0]["group_id"]
+    overlay.apply(Action("fill", drawing_id=first["id"], color="blue"))
+    assert not overlay.edit_group(current, dx=20)
+
+
+def test_standalone_text_moves_and_closes_separately_from_the_art_and_other_text():
+    overlay = OverlayEngine((1000, 800))
+    overlay.begin_drawing(name="sun")
+    for action in (
+        Action("annotate", **disk(200, 200, text="attached caption")),
+        Action("annotate", shape="text", x=280, y=160, text="first"),
+        Action("annotate", **disk(200, 300)),
+        Action("annotate", shape="label", x=280, y=260, text="second"),
+        Action("ink", tool="text1", x=280, y=360, text="third"),
+    ):
+        assert overlay.apply(action).ok
+    overlay.finish_drawing(None)
+    paint(overlay, "cloud", [disk(700, 600)])
+
+    def groups():
+        return [item["group_id"] for item in overlay.snapshot()["items"]]
+
+    art, first, attached, second, third, cloud = groups()
+    assert art == attached and len({art, first, second, third, cloud}) == 5
+    assert overlay.edit_group(first, dx=10, dy=5)
+    assert places(overlay) == [(200, 200), (290, 165), (200, 300), (280, 260), (280, 360), (700, 600)]
+    assert not overlay.edit_group(first, remove=True)
+    assert not overlay.edit_group(art, dx=50)
+    assert overlay.edit_group(groups()[0], dx=25)
+    moved = [(225, 200), (290, 165), (225, 300), (280, 260), (280, 360), (700, 600)]
+    assert places(overlay) == moved
+    assert overlay.edit_group(groups()[3], remove=True)
+    assert places(overlay) == moved[:3] + moved[4:]
+    assert overlay.drawings()[-1][1] == "sun"
+    assert overlay.undo_drawing() and places(overlay) == moved
+    assert overlay.edit_group(groups()[0], remove=True)
+    assert places(overlay) == [moved[1], *moved[3:]]
+    assert overlay.edit_group(groups()[2], remove=True)
+    assert places(overlay) == [moved[1], moved[3], moved[5]]
+
+
+def test_a_follow_up_resumes_the_drawing_moved_with_the_mouse():
+    overlay = painted(("sun", [disk(200, 200)]), ("cloud", [disk(700, 600)]))
+    sun, cloud = overlay.snapshot()["items"]
+    assert overlay.edit_group(sun["group_id"], dx=50)
+    before = overlay.snapshot()["items"][0]["group_id"]
+    overlay.begin_drawing(resume=True, join=True)
+    assert overlay.drawing_ids() == (sun["id"],)
+    assert not overlay.edit_group(cloud["group_id"], remove=True)
+    overlay.apply(Action("annotate", **disk(250, 250)))
+    assert "group_id" not in overlay.snapshot()["items"][-1]
+    overlay.finish_drawing(None)
+    assert not overlay.edit_group(before, remove=True)
+    current = overlay.snapshot()["items"][-1]["group_id"]
+    assert overlay.edit_group(current, remove=True)
+    assert overlay.snapshot()["items"] == [cloud]
+    assert overlay.undo_drawing() and places(overlay) == [(250, 200), (700, 600), (250, 250)]
 
 
 # -- the direct model format ----------------------------------------------------
@@ -302,7 +382,7 @@ async def desktop(*replies, tools=True, runtime=None, **settings):
             return await asyncio.wait_for(engine.run_task(text, source=source), HANG_S)
 
         def shown():
-            return runtime.overlay_snapshot()["items"]
+            return marks(runtime.overlay_snapshot())
 
         try:
             yield SimpleNamespace(engine=engine, runtime=runtime, requests=requests, waiting=waiting, say=say, shown=shown)
@@ -342,6 +422,25 @@ def test_spoken_changes_need_no_model_and_stay_with_the_drawing():
             await test.say("撤销")
             assert test.shown() == first
             assert len(test.requests) == 1
+    run(scenario)
+
+
+def test_a_pointer_edit_refreshes_voice_undo_but_cannot_interrupt_an_active_task():
+    async def scenario():
+        async with desktop([*FACE, DONE], None) as test:
+            await test.say("画一个太阳")
+            first = test.shown()
+            test.engine._drawing_focus_until = 0
+            group = test.runtime.overlay_snapshot()["items"][0]["group_id"]
+            assert test.engine.edit_drawing(group, remove=True) > 50_000 and not test.shown()
+            await test.say("撤销")
+            assert test.shown() == first and len(test.requests) == 1
+            group = test.runtime.overlay_snapshot()["items"][0]["group_id"]
+            task = asyncio.create_task(test.say("擦掉嘴巴"))
+            await asyncio.wait_for(test.waiting.wait(), HANG_S)
+            assert not test.engine.edit_drawing(group, remove=True) and test.shown() == first
+            await test.engine.stop()
+            assert (await task)["status"] == "stopped"
     run(scenario)
 
 

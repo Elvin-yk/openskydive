@@ -48,6 +48,8 @@ test("every message is translated with the same values", () => {
       "There is nothing to restore.",
       "Cleared the drawings. Say “undo” to bring them back.",
       "Cleared the desktop annotations.",
+      "Dismissed the answer.",
+      "Dismissed all answers.",
       "OK. The drawing stays.",
       "There is no drawing on the screen.",
       "The drawing already fills the screen.",

@@ -1185,6 +1185,11 @@ export function HudApp() {
         },
         onTimeline: (item) => {
           setHistory((prev) => [...prev.slice(-24), item]);
+          if (item.answer && cfg.runMode === "real" && window.skydiveShell) {
+            setLatestNotice(null);
+            setToastText("");
+            return;
+          }
           const origin = statusRef.current;
           if (item.retrySession && (item.retrySession !== origin?.session_id || origin.revision !== 0)) return;
           if (
@@ -1314,6 +1319,11 @@ export function HudApp() {
         showBriefToast(t("Not connected to the local service. Try again shortly."), 3000);
       }
     });
+    const offDrawingEdit = window.skydiveShell?.onDrawingEdit?.((edit) => {
+      if (!clientRef.current?.editDrawing(edit)) {
+        showBriefToast(t("The drawing is no longer available. Try again."), 3000);
+      }
+    });
     const offSharing = window.skydiveShell?.onSharingChanged?.(setShareHud);
     const offPin = window.skydiveShell?.onPinChanged((isPinned) => setPinned(isPinned));
 
@@ -1327,6 +1337,7 @@ export function HudApp() {
       offPolicy?.();
       offStop?.();
       offClearDrawings?.();
+      offDrawingEdit?.();
       offPin?.();
       offSharing?.();
       if (toastTimerRef.current !== null) {

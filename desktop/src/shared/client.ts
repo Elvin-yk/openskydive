@@ -5,6 +5,7 @@ import type {
   ConfirmAlternative,
   ConfirmRequest,
   DaemonStatus,
+  DrawingEdit,
   FrameMessage,
   GatewayCapabilities,
   GatewayModelIdentity,
@@ -414,7 +415,16 @@ export class DaemonClient {
     return this.send({ type: "clear_annotations" });
   }
 
+  editDrawing(edit: DrawingEdit): boolean {
+    if (!this.kept?.items.some(item => item.group_id === edit.group_id)) return false;
+    return this.send({ type: "edit_drawing", group_id: edit.group_id,
+      ...("remove" in edit ? { remove: true } : { dx: edit.dx, dy: edit.dy }) });
+  }
+
   private showScene(data: Record<string, unknown>): void {
+    if (typeof data.drawing_focus_ms === "number") {
+      this.handlers.onStatusPatch({ drawing_focus_until: focusUntil(data) });
+    }
     const snapshot = data.snapshot as OverlaySnapshot | undefined;
     const items = snapshot?.items?.filter((item) => item.kept) ?? [];
     this.kept = snapshot && items.length ? { ...snapshot, items } : null;
@@ -724,6 +734,10 @@ export class DaemonClient {
           screen: data.status.screen,
         });
         if (data.overlay?.items?.length) this.showScene({ snapshot: data.overlay });
+        else if (this.kept) {
+          this.kept = null;
+          this.clearMarks();
+        }
         if (this.ws && !this.ready) {
           this.ready = true;
           this.handlers.onConnectionChange(true);
@@ -1050,7 +1064,15 @@ export class DaemonClient {
     }
 
     if (etype === "done") {
-      const result = t(String(data.text || "The task has ended."));
+      const id = `done-${now}-${Math.random()}`;
+      const answer = data.answer === true && typeof data.text === "string" && data.text.trim()
+        ? data.text : undefined;
+      const result = answer ?? t(String(data.text || "The task has ended."));
+      if (data.reason === "answer_clear") {
+        this.handlers.onOverlay({ kind: "answer_clear", all: data.all === true });
+      } else if (answer) {
+        this.handlers.onOverlay({ kind: "answer", id, text: answer });
+      }
       const text = data.reason === "entry_checked" && data.text_verification === "matched"
         ? t("The typed text was verified. Check that it's in the right document or form.")
         : data.reason === "control_already_set" && data.control_verification === "matched" ? t("The target was already in that state, so nothing was clicked.")
@@ -1063,13 +1085,14 @@ export class DaemonClient {
         : data.reason === "click_dispatched" && data.effect === "unchanged" ? t("Clicked once, but no screen change was detected. Please check.")
         : data.reason === "click_dispatched" ? t("Sent one click. The actual result still needs checking.")
         // The client carried these out itself, so there is nothing to check.
-        : data.reason === "drawing_changed" || data.reason === "annotation_clear" ? result
+        : data.reason === "drawing_changed" || data.reason === "annotation_clear" || data.reason === "answer_clear" ? result
         : data.verification === "unknown" && data.reason !== "preview_only" ? t("Result needs checking · {result}", { result }) : result;
       this.handlers.onTimeline({
-        id: `done-${now}-${Math.random()}`,
+        id,
         kind: "done",
         text,
         ...(data.sketch === true && { drawn: true }),
+        ...(answer && { answer: true }),
         ts: now,
       });
       this.handlers.onSpokenMessage?.(text);

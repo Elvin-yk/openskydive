@@ -1,4 +1,6 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { t } from "../shared/i18n";
+import { arrangeAnswers, attachControls, type Drawing } from "./interaction";
 import type { OverlayEventMessage } from "../shared/types";
 import {
   activeSnapshotItems,
@@ -12,13 +14,36 @@ import {
   type LegacyVisual,
 } from "../shared/overlayScene";
 
+interface Answer {
+  id: string;
+  text: string;
+}
+
 export function OverlayApp() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const answersRef = useRef<HTMLDivElement>(null);
+  const controlsRef = useRef<ReturnType<typeof attachControls> | null>(null);
+  const [hovered, setHovered] = useState<Drawing>();
+  const [answers, setAnswers] = useState<Answer[]>([]);
+  const [raised, setRaised] = useState<string>();
+  const [idle, setIdle] = useState(false);
   const legacyRef = useRef<LegacyVisual[]>([]);
   const fallbackRef = useRef<LegacyVisual[]>([]);
   const snapshotSeenRef = useRef(false);
   const screenRef = useRef<[number, number]>([window.innerWidth, window.innerHeight]);
   const seqRef = useRef(0);
+
+  useLayoutEffect(() => {
+    window.skydiveShell?.setOverlayAnswers?.(answers.length > 0);
+  }, [answers]);
+
+  useLayoutEffect(() => {
+    if (!idle || !answers.length) return;
+    const fit = () => arrangeAnswers(answersRef.current!, controlsRef.current?.drawings ?? []);
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [idle, answers]);
 
   useEffect(() => {
     let raf = 0;
@@ -36,6 +61,9 @@ export function OverlayApp() {
     const scheduleRender = () => {
       if (!raf) raf = requestAnimationFrame(render);
     };
+
+    const controls = attachControls(canvasRef.current!, scheduleRender, setHovered);
+    controlsRef.current = controls;
 
     const render = () => {
       raf = 0;
@@ -60,7 +88,7 @@ export function OverlayApp() {
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
           const legacy = [...legacyRef.current, ...fallbackRef.current];
           const style = snapshot?.render_style === "classic" ? "classic" : undefined;
-          renderSnapshot(ctx, snapshot, w, h, now, { clear: true, legacy, style });
+          renderSnapshot(ctx, snapshot, w, h, now, { clear: true, legacy, style, drag: controls.preview });
         }
       }
       // A prefix needs another frame. A complete static scene only needs its expiry timer.
@@ -89,11 +117,29 @@ export function OverlayApp() {
         }
       }
       if (msg.kind === "state") {
+        controls.idle(msg.state === "idle");
+        setIdle(msg.state === "idle");
+        return;
+      }
+      if (msg.kind === "pointer" && typeof msg.x === "number" && typeof msg.y === "number") {
+        controls.pointer(msg.x, msg.y);
+        return;
+      }
+      if (msg.kind === "answer" && msg.id && msg.text) {
+        const answer = { id: msg.id, text: msg.text };
+        setAnswers(prev => [...prev, answer]);
+        setRaised(msg.id);
+        return;
+      }
+      if (msg.kind === "answer_clear") {
+        controls.reset();
+        setAnswers(prev => msg.all ? [] : prev.slice(0, -1));
         return;
       }
       if (msg.kind === "clear") {
         // A finished drawing comes with the message and stays.
         paint.update(normalizeSnapshot(msg.snapshot), undefined, now);
+        controls.scene(paint.snapshot);
         legacyRef.current = [];
         fallbackRef.current = [];
         scheduleRender();
@@ -106,6 +152,7 @@ export function OverlayApp() {
         screenRef.current = normalized.screen;
         fallbackRef.current = [];
         paint.update(normalized, msg.step, now);
+        controls.scene(normalized);
         scheduleRender();
         return;
       }
@@ -156,6 +203,8 @@ export function OverlayApp() {
     window.addEventListener("resize", scheduleRender);
     scheduleRender();
     return () => {
+      controls.destroy();
+      controlsRef.current = null;
       if (raf) cancelAnimationFrame(raf);
       clearExpiry();
       window.removeEventListener("resize", scheduleRender);
@@ -163,5 +212,33 @@ export function OverlayApp() {
     };
   }, []);
 
-  return <canvas ref={canvasRef} className="overlay-canvas" />;
+  return <>
+    <canvas ref={canvasRef} className="overlay-canvas" />
+    {idle && hovered && <>
+      <div className="drawing-outline" style={{
+        left: hovered.left - 6, top: hovered.top - 6,
+        width: hovered.right - hovered.left + 12, height: hovered.bottom - hovered.top + 12,
+      }} />
+      <button className="overlay-close drawing-close" aria-label={t("Close drawing")} title={t("Close drawing")}
+        style={{ left: Math.min(innerWidth - 32, Math.max(4, hovered.right - 10)),
+                 top: Math.min(innerHeight - 32, Math.max(4, hovered.top - 20)) }}
+        onClick={() => {
+          controlsRef.current?.reset();
+          window.skydiveShell?.editDrawing?.({ group_id: hovered.group, remove: true });
+        }}>×</button>
+    </>}
+    <div ref={answersRef} style={{ visibility: idle ? "visible" : "hidden" }}>
+      {answers.map(answer => (
+        <div className="overlay-answer" key={answer.id} style={{ zIndex: raised === answer.id ? 1 : 0 }}
+          onPointerDown={() => setRaised(answer.id)}>
+          <div className="answer-text" dir="auto"><span>{answer.text}</span></div>
+          <button className="overlay-close answer-close" aria-label={t("Close answer")}
+            onClick={() => {
+              controlsRef.current?.reset();
+              setAnswers(prev => prev.filter(other => other.id !== answer.id));
+            }}>×</button>
+        </div>
+      ))}
+    </div>
+  </>;
 }

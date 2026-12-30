@@ -104,6 +104,9 @@ let overlayHideTimer = null;
 // null until the renderer has an authoritative scene, Infinity while held.
 let overlaySceneUntil = null;
 let overlayHintUntil = 0;
+let overlayHasAnswers = false;
+let overlayIdle = false;
+let overlayInteractive = false;
 let tray = null;
 let daemonProc = null;
 let daemonToken = "";
@@ -507,6 +510,28 @@ function createOverlayWindow(baseUrl) {
   overlayWin.removeMenu();
   hardenWebContents(overlayWin, baseUrl);
   overlayWin.setIgnoreMouseEvents(true, { forward: true });
+  overlayWin.webContents.on("render-process-gone", () => {
+    overlayHasAnswers = false;
+    hideOverlayWindow();
+  });
+  overlayWin.on("unresponsive", () => setOverlayInteractive(false));
+  // Electron forwards mouse moves through ignored windows on Windows and macOS only.
+  if (process.platform === "linux") {
+    let previous = null;
+    const poll = setInterval(() => {
+      if (!overlayIdle || !overlayWin.isVisible() || overlayInteractive ||
+          (!overlayHasAnswers && overlaySceneUntil !== Infinity)) {
+        previous = null;
+        return;
+      }
+      const point = screen.getCursorScreenPoint();
+      if (point.x === previous?.x && point.y === previous?.y) return;
+      previous = point;
+      const bounds = overlayWin.getBounds();
+      overlayWin.webContents.send("overlay:event", { kind: "pointer", x: point.x - bounds.x, y: point.y - bounds.y });
+    }, 32);
+    overlayWin.on("closed", () => clearInterval(poll));
+  }
   // Annotations are mapped to the full display, including the taskbar, the Dock and the menu bar.
   overlayWin.setAlwaysOnTop(true, REMOTE_SWITCH ? "screen-saver" : "floating");
   if (REMOTE_SWITCH) setOverlayBounds(overlayWin, display.bounds);
@@ -526,11 +551,20 @@ function createOverlayWindow(baseUrl) {
     overlayWin = null;
     overlaySceneUntil = null;
     overlayHintUntil = 0;
+    overlayIdle = overlayInteractive = overlayHasAnswers = false;
     clearOverlayHideTimer();
   });
 }
 
 // ------------------------------------------------------------------ Overlay visibility helpers
+function setOverlayInteractive(value) {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  const interactive = value === true && overlayIdle && overlayWin.isVisible();
+  if (interactive === overlayInteractive) return;
+  overlayInteractive = interactive;
+  overlayWin.setIgnoreMouseEvents(!interactive, { forward: true });
+}
+
 function showOverlayWindow() {
   if (!overlayWin || overlayWin.isDestroyed()) return;
   if (!overlayWin.isVisible()) {
@@ -542,6 +576,7 @@ function showOverlayWindow() {
 }
 
 function hideOverlayWindow() {
+  setOverlayInteractive(false);
   if (overlayWin && !overlayWin.isDestroyed() && overlayWin.isVisible()) {
     overlayWin.hide();
   }
@@ -556,7 +591,8 @@ function clearOverlayHideTimer() {
 
 function syncOverlayVisibility(now, fallbackUntil = 0) {
   clearOverlayHideTimer();
-  const until = Math.max(overlaySceneUntil ?? 0, overlayHintUntil, fallbackUntil);
+  const until = overlayHasAnswers && overlayIdle
+    ? Infinity : Math.max(overlaySceneUntil ?? 0, overlayHintUntil, fallbackUntil);
   if (until <= now) {
     hideOverlayWindow();
     return;
@@ -1586,6 +1622,21 @@ function setupIpc() {
     app.quit();
   });
 
+  ipcMain.on("overlay:interactive", (event, enabled) => {
+    if (overlayWin && event.sender === overlayWin.webContents) setOverlayInteractive(enabled);
+  });
+  ipcMain.on("overlay:answers", (event, visible) => {
+    if (!overlayWin || event.sender !== overlayWin.webContents) return;
+    overlayHasAnswers = visible === true;
+    syncOverlayVisibility(Date.now());
+  });
+  ipcMain.on("overlay:edit", (event, edit) => {
+    if (!overlayWin || event.sender !== overlayWin.webContents || !overlayIdle ||
+        !hudWin || hudWin.isDestroyed() || typeof edit?.group_id !== "string") return;
+    if (edit.remove !== true && (!Number.isSafeInteger(edit.dx) || !Number.isSafeInteger(edit.dy))) return;
+    hudWin.webContents.send("hud:edit-drawing", { group_id: edit.group_id,
+      ...(edit.remove === true ? { remove: true } : { dx: edit.dx, dy: edit.dy }) });
+  });
   ipcMain.on("overlay:push", (_event, payload) => {
     if (!overlayWin || overlayWin.isDestroyed()) return;
     const kind = payload && payload.kind;
@@ -1595,7 +1646,13 @@ function setupIpc() {
     if (kind === "overlay_action" && overlaySceneUntil !== null) return;
     overlayWin.webContents.send("overlay:event", payload);
     const now = Date.now();
-    if (kind === "auto_overlay" || kind === "annotation") {
+    if (kind === "answer") {
+      overlayHasAnswers = true;
+    } else if (kind === "state") {
+      overlayIdle = payload.state === "idle";
+      if (!overlayIdle) setOverlayInteractive(false);
+      if (!overlayHasAnswers) return;
+    } else if (kind === "auto_overlay" || kind === "annotation") {
       const ttl = Number(payload.item?.ttl_ms || payload.annotation?.ttl_ms);
       const fallback = kind === "annotation" ? 4000 : 1400;
       const duration = Number.isFinite(ttl) ? Math.max(900, ttl) : fallback;

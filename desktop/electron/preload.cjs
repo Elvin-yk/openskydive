@@ -47,6 +47,14 @@ contextBridge.exposeInMainWorld("skydiveShell", {
   openInspector: () => ipcRenderer.send("hud:open-inspector"),
   quit: () => ipcRenderer.send("hud:quit"),
   pushOverlay: (payload) => ipcRenderer.send("overlay:push", payload),
+  setOverlayInteractive: (interactive) => ipcRenderer.send("overlay:interactive", interactive),
+  setOverlayAnswers: (visible) => ipcRenderer.send("overlay:answers", visible),
+  editDrawing: (edit) => ipcRenderer.send("overlay:edit", edit),
+  onDrawingEdit: (cb) => {
+    const fn = (_e, edit) => cb(edit);
+    ipcRenderer.on("hud:edit-drawing", fn);
+    return () => ipcRenderer.removeListener("hud:edit-drawing", fn);
+  },
   onFocusInput: (cb) => {
     const fn = () => cb();
     ipcRenderer.on("hud:focus-input", fn);

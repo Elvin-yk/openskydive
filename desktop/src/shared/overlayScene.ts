@@ -20,6 +20,8 @@ export interface OverlayCanvasInfo {
 
 export interface OverlayItem {
   id?: string;
+  kept?: boolean;
+  group_id?: string;
   kind?: string;
   shape?: string;
   canvas_id?: string;
@@ -135,6 +137,7 @@ export interface RenderOptions {
   clear?: boolean;
   legacy?: LegacyVisual[];
   style?: OverlayRenderStyle;
+  drag?: { group: string; x: number; y: number };
 }
 
 export interface OverlayScene {
@@ -2341,7 +2344,15 @@ export function renderSnapshot(
   const mapper = createOverlayMapper(scene.snapshot?.screen, canvasWidth, canvasHeight);
   if (scene.snapshot) {
     for (const item of scene.items) {
-      renderOverlayItem(ctx, item, mapper, style);
+      const drag = options.drag;
+      if (drag && item.kept && item.group_id === drag.group) {
+        ctx.save();
+        ctx.translate(drag.x, drag.y);
+        renderOverlayItem(ctx, item, mapper, style);
+        ctx.restore();
+      } else {
+        renderOverlayItem(ctx, item, mapper, style);
+      }
     }
   }
   if (scene.legacy.length) {

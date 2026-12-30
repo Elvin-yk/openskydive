@@ -1264,6 +1264,26 @@ def create_app(
         if mtype == "clear_annotations":
             await engine.clear_annotations()
             return
+        if mtype == "edit_drawing":
+            await engine.settle()
+            group = msg.get("group_id")
+            focus = 0
+            if isinstance(group, str) and group:
+                if msg.keys() == {"type", "group_id", "remove"} and msg["remove"] is True:
+                    focus = engine.edit_drawing(group, remove=True)
+                elif (msg.keys() == {"type", "group_id", "dx", "dy"}
+                      and type(msg["dx"]) is int and type(msg["dy"]) is int and (msg["dx"] or msg["dy"])):
+                    focus = engine.edit_drawing(group, dx=msg["dx"], dy=msg["dy"])
+            # A local pointer edit is independent of the last task and its event log.
+            snapshot = runtime.overlay_snapshot() or {"screen": list(runtime.size), "items": []}
+            event = {"type": "overlay_snapshot", "ts": time.time(), "data": {"snapshot": snapshot}}
+            if focus:
+                event["data"]["drawing_focus_ms"] = focus
+                await broadcast_engine_event(event)
+            else:
+                # Reconcile a stale or cancelled drag without disturbing other clients.
+                client.enqueue({"type": "event", "event": event})
+            return
         if mtype == "frames":
             client.frames = _parse_bool(msg.get("enabled", True), True)
             return

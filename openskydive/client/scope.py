@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Literal
 
 from ..actions import Action
 from ..drawing import drawing_instructions
@@ -65,6 +66,32 @@ def clear_annotations_requested(text: str) -> bool:
         r"|(?:please )?(?:clear|erase) (?:all |the |my )?(?:annotations|overlay marks|drawings)",
         _withdrawal_words(text), re.I,
     ))
+
+
+_CLOSE = r"[关關](?:[闭閉]|掉)"
+_DISMISS = rf"(?:{_CLOSE}|清除|清掉|清空|[隐隱]藏|移除)"
+_ANSWER = (
+    r"(?:(?:屏幕|螢幕|桌面)上的?)?(?:(?:所有|全部|[这這那]些|[刚剛]才|上一[条條]|[这這那][个個段条條])的?)?"
+    r"(?:(?:回答|回[复覆]|答[复覆]|答案|翻[译譯](?:[结結]果)?|[译譯]文)(?:卡片)?|文字卡片)"
+)
+# Clearing plain text can refer to a selection in the foreground application.
+_TEXT = r"(?:(?:屏幕|螢幕|桌面)上的?|[这這那]段|[刚剛]才的|所有|全部|[这這那]些)?文字"
+_DISMISS_ANSWER = re.compile(
+    rf"(?:[请請]|[帮幫]我|麻[烦煩]|你|先)*(?:{_DISMISS}(?:一下)?{_ANSWER}|把{_ANSWER}(?:都|全部)?{_DISMISS}"
+    rf"|{_CLOSE}{_TEXT}|把{_TEXT}{_CLOSE})(?:吧|了)?"
+    r"|(?:please )?(?:close|dismiss|hide|clear|remove) "
+    r"(?:(?:the |this |that |your )?(?:last |latest )?(?:(?:answer|reply|translation)(?: card)?|text card)"
+    r"|all (?:the |your )?(?:answers|replies|translations|answer cards|text cards))(?: please)?",
+    re.I,
+)
+
+
+def answer_dismissal(text: str) -> Literal["last", "all"] | None:
+    """Only a standalone request naming an answer can dismiss a desktop card."""
+    words = _withdrawal_words(text)
+    if not _DISMISS_ANSWER.fullmatch(words):
+        return None
+    return "all" if re.search(r"\ball\b|清空|所有|全部|都|[这這那]些", words, re.I) else "last"
 
 
 _DRAWN = r"(?:(?:[画畫]|[图圖][画畫]|涂鸦|塗鴉|标注|標註|[画畫]迹|[笔筆]迹)(?:的(?:东西|東西|[内內]容))?)"

@@ -270,6 +270,31 @@ test("DaemonClient forwards overlay snapshots/actions and skips snapshot-managed
   assert.equal(timeline.length, 0);
 });
 
+test("finished replies keep their original text and only explicit dismissal clears a card", () => {
+  const timeline = [], spoken = [], overlay = [], patches = [];
+  const client = new DaemonClient("", "", {
+    onTimeline: item => timeline.push(item), onOverlay: msg => overlay.push(msg),
+    onSpokenMessage: text => spoken.push(text), onStatusPatch: patch => patches.push(patch),
+  });
+  const emit = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
+  const text = "译文\n" + "a".repeat(1000);
+  emit("message", { text });
+  emit("ask", { text });
+  emit("done", { text });
+  assert.ok(timeline.every(item => !item.answer));
+  emit("done", { text, answer: true, verification: "unknown" });
+  assert.equal(timeline.at(-1).answer, true);
+  assert.deepEqual(overlay.pop(), { kind: "answer", text, id: timeline.at(-1).id });
+  assert.equal(spoken.at(-1), "Result needs checking · " + text);
+  assert.deepEqual(overlay, []);
+  emit("done", { text: "Dismissed all answers.", reason: "answer_clear", all: true, verification: "unknown" });
+  assert.deepEqual(overlay.pop(), { kind: "answer_clear", all: true });
+  assert.equal(timeline.at(-1).text, "Dismissed all answers.");
+  const before = Date.now();
+  emit("overlay_snapshot", { snapshot: { screen: [800, 600], items: [] }, drawing_focus_ms: 60_000 });
+  assert.ok(patches.at(-1).drawing_focus_until >= before + 60_000);
+});
+
 // ---------------------------------------------------------------------------
 // Normalization / expiry
 // ---------------------------------------------------------------------------

@@ -72,7 +72,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     ({ buildTrayMenu, createSystemTray, hudWin, overlayWin, openWelcomeWindow, get welcomeWin() { return welcomeWin; }, showAndFocusInput, triggerVoiceInput, resolvePythonExecutable, VITE_DEV_URL,
        get settingsWin() { return settingsWin; } });
   `, {
-    process: { platform, pid: 77, resourcesPath: "App Files", env }, Buffer, __dirname: join(desktopDir, "electron"), setTimeout, clearTimeout,
+    process: { platform, pid: 77, resourcesPath: "App Files", env }, Buffer, __dirname: join(desktopDir, "electron"), Date, setTimeout, clearTimeout,
     require: (name) => {
       if (name === "electron") return electron;
       if (name === "node:child_process") return {
@@ -589,6 +589,64 @@ test("startup retains the explicit launch flags and hides the settings draft on 
     assert.equal(windows.hudWin.visible, true);
     assert.equal(windows.hudWin.focused, false);
   }
+});
+
+test("only the idle overlay can capture the mouse or forward a drawing edit to the HUD", () => {
+  const { event, client, ipcMain, windows: { overlayWin, hudWin } } = desktop("1", "1");
+  const panel = { sender: overlayWin.webContents }, other = { sender: hudWin.webContents };
+  const ignored = [], sent = [];
+  overlayWin.setIgnoreMouseEvents = (value, options) => ignored.push([value, options.forward]);
+  client.send = payload => { sent.push(payload); return true; };
+  hudWin.webContents.send = (name, edit) => {
+    assert.equal(name, "hud:edit-drawing");
+    assert.ok(client.editDrawing(edit));
+  };
+  const group_id = "local group";
+  const move = { group_id, dx: 30, dy: -10 };
+  const remove = { group_id, remove: true };
+  event("state", { state: "idle" });
+  event("overlay_snapshot", { snapshot: { screen: [1920, 1080], items: [{ kept: true, group_id }] } });
+  ipcMain.emit("overlay:interactive", other, true);
+  ipcMain.emit("overlay:edit", other, move);
+  ipcMain.emit("overlay:edit", panel, { group_id, dx: 1.5, dy: 0 });
+  assert.deepEqual(ignored, []);
+  assert.deepEqual(sent, []);
+  ipcMain.emit("overlay:interactive", panel, true);
+  ipcMain.emit("overlay:edit", panel, { ...move, type: "task", text: "ignored" });
+  event("state", { state: "running" });
+  ipcMain.emit("overlay:interactive", panel, true);
+  ipcMain.emit("overlay:edit", panel, remove);
+  assert.deepEqual(ignored, [[false, true], [true, true]]);
+  assert.deepEqual(sent, [{ type: "edit_drawing", ...move }]);
+  event("state", { state: "idle" });
+  ipcMain.emit("overlay:edit", panel, remove);
+  assert.deepEqual(sent[1], { type: "edit_drawing", ...remove });
+  event("overlay_snapshot", { snapshot: { screen: [1920, 1080], items: [] } });
+  assert.equal(client.editDrawing(remove), false);
+  assert.equal(overlayWin.visible, false);
+});
+
+test("answer cards survive a drawing clear and hide during tasks independently of hints", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const { event, ipcMain, windows: { overlayWin } } = desktop("1", "1");
+  const panel = { sender: overlayWin.webContents };
+  event("state", { state: "running" });
+  event("done", { answer: true, text: "Hello", verification: "unknown" });
+  assert.ok(!overlayWin.visible);
+  event("state", { state: "idle", status: "done" });
+  assert.ok(overlayWin.visible);
+  ipcMain.emit("overlay:answers", panel, true);
+  event("annotation_clear", {});
+  t.mock.timers.tick(120_000);
+  assert.ok(overlayWin.visible);
+  event("state", { state: "running", session_id: "next", task: "mark" });
+  assert.ok(!overlayWin.visible);
+  event("annotation", { annotation: { ttl_ms: 1000 }, expires_at: Date.now() / 1000 + 1 });
+  event("state", { state: "idle", status: "done" });
+  t.mock.timers.tick(2000);
+  assert.ok(overlayWin.visible);
+  ipcMain.emit("overlay:answers", panel, false);
+  assert.ok(!overlayWin.visible);
 });
 
 test("Guide keeps the taskbar marker through done and idle until its timer expires", (t) => {

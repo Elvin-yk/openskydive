@@ -144,6 +144,199 @@ def test_compiled_overlay_reveals_a_burst_and_drops_unpainted_marks_on_clear():
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_compiled_overlay_gets_the_full_reply_and_spoken_dismissal(transport):
+    async def scenario():
+        async with hud(transport) as test:
+            page = test.page
+            answer = "Translation\n" + "原文对应的译文。" * 50
+            test.model.gesture = {"type": "done", "text": answer}
+            await page.evaluate("""() => {
+                rig.cards = [];
+                skydiveShell.pushOverlay = msg => {
+                    if (msg.kind === 'answer' || msg.kind === 'answer_clear') rig.cards.push(msg);
+                };
+            }""")
+            await test.draft.fill("Translate the first paragraph")
+            await test.draft.press("Enter")
+            await page.wait_for_function("rig.cards.length === 1 && !document.querySelector('.pill-input').disabled")
+            [reply] = await page.evaluate("rig.cards")
+            assert reply["kind"] == "answer" and reply["text"] == answer
+            assert set(reply) == {"id", "kind", "text"}
+            await start_speech(test)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
+            await test.speech.finish("关闭回答")
+            await page.wait_for_function("rig.cards.length === 2")
+            assert await page.evaluate("rig.cards[1]") == {"kind": "answer_clear", "all": False}
+            assert len(test.model.tasks) == 1
+
+    asyncio.run(scenario())
+
+
+async def _interactive_overlay(page):
+    """Exercise the built renderer with a local stand-in for Electron's mouse and IPC bridge."""
+    await page.wait_for_function("typeof rig.overlay === 'function'")
+    await page.evaluate("""() => {
+        rig.edits = [];
+        Object.assign(window.skydiveShell, {
+            setOverlayInteractive: value => { rig.interactive = value; },
+            editDrawing: edit => rig.edits.push(edit),
+            setOverlayAnswers: value => { rig.hasAnswers = value; },
+        });
+        const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        rig.state = state => { rig.overlay({kind: 'state', state}); return paint(); };
+        rig.answer = (id, text) => rig.overlay({kind: 'answer', id, text});
+        rig.scene = () => {
+            const circle = (x, group_id) => ({
+                kind: 'annotation', shape: 'circle', x, y: 240, radius: 40, fill: '#ff0000',
+                kept: !!group_id, group_id, expires_at_epoch: group_id ? null : Date.now() / 1000 + 60,
+            });
+            rig.overlay({kind: 'overlay_snapshot', snapshot: {screen: [1920, 1200], items: [
+                {kind: 'ink', tool: 'pen', color: '#112233', width: 12, points: [[160, 240], [240, 240]],
+                 kept: true, group_id: 'first', expires_at_epoch: null},
+                circle(320, 'first'), circle(680, 'second'), circle(920),
+            ]}});
+            return paint();
+        };
+        rig.state('idle');
+        return rig.scene();
+    }""")
+
+
+def test_compiled_overlay_only_edits_finished_drawings_while_idle():
+    from aiohttp import web
+
+    async def scenario():
+        async with isolated_renderer(web.Application(), "overlay", 960, 600, device_scale_factor=2) as (page, _):
+            await _interactive_overlay(page)
+            await page.mouse.move(100, 120)
+            await page.wait_for_function("rig.interactive")
+            await page.mouse.move(130, 120)  # The gap between two strokes of the same sketch.
+            await page.wait_for_function("!rig.interactive")
+            await page.locator(".drawing-close").wait_for(state="visible")
+            await page.mouse.move(100, 120)
+            await page.mouse.down()
+            await page.mouse.move(175, 142, steps=5)
+            await page.wait_for_function("""() => {
+                const ctx = document.querySelector('canvas').getContext('2d');
+                const alpha = (x, y) => ctx.getImageData(x * 2, y * 2, 1, 1).data[3];
+                return !alpha(100, 120) && alpha(175, 142) && alpha(235, 142) && alpha(340, 120);
+            }""")
+            assert await page.evaluate("rig.edits") == []
+            await page.mouse.up()
+            # A single edit in snapshot pixels moves both marks even on a high-DPI display.
+            assert await page.evaluate("rig.edits") == [{"group_id": "first", "dx": 150, "dy": 44}]
+            await page.evaluate("rig.scene()")
+            await page.mouse.move(340, 120)
+            await page.wait_for_function("rig.interactive")
+            await page.mouse.down()
+            await page.mouse.move(350, 150)
+            await page.evaluate("rig.state('running')")
+            await page.wait_for_function("!rig.interactive")
+            await page.mouse.up()
+            await page.mouse.click(100, 120)
+            assert not await page.evaluate("rig.interactive")
+            await page.evaluate("rig.state('idle')")
+            await page.mouse.move(340, 120)
+            await page.locator(".drawing-close").click()
+            assert await page.evaluate("rig.edits.slice(1)") == [{"group_id": "second", "remove": True}]
+            for x in (460, 600):  # A transient marker and the empty desktop.
+                await page.mouse.move(x, 120)
+                await page.wait_for_function("!rig.interactive")
+
+    asyncio.run(scenario())
+
+
+def test_compiled_overlay_places_bare_replies_away_from_existing_art():
+    from aiohttp import web
+
+    async def scenario():
+        async with isolated_renderer(web.Application(), "overlay", 960, 600) as (page, _):
+            await _interactive_overlay(page)
+            await page.evaluate("""() => {
+                rig.overlay({kind: 'overlay_snapshot', snapshot: {screen: [960, 600], items: [
+                    {kind: 'annotation', shape: 'rect', x: 610, y: 20, to_x: 949, to_y: 170, fill: '#ffcc00',
+                     kept: true, group_id: 'art', expires_at_epoch: null},
+                ]}});
+                rig.answer('a', 'Hello');
+            }""")
+            reply = page.locator(".overlay-answer")
+            await reply.wait_for(state="visible")
+            assert (await reply.inner_text()).strip() == "Hello"
+            assert await reply.evaluate("""el => [el, el.querySelector('.answer-text'), el.querySelector('span')]
+                .every(node => {
+                    const style = getComputedStyle(node);
+                    return style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.boxShadow === 'none' &&
+                        style.borderWidth === '0px';
+                })""")
+            box = await reply.bounding_box()
+            assert box["y"] > 170 or box["x"] + box["width"] < 610
+            await page.mouse.move(750, 95)
+            await page.wait_for_function("rig.interactive")
+            await page.mouse.down()
+            await page.mouse.move(710, 110, steps=4)
+            await page.mouse.up()
+            assert await reply.bounding_box() == box
+            await page.locator(".answer-text span").hover()
+            close = page.locator(".answer-close")
+            await close.wait_for(state="visible")
+            button = await close.bounding_box()
+            await page.mouse.move(button["x"] + 14, button["y"] + 14, steps=12)
+            await close.click()
+            await page.wait_for_function("!rig.hasAnswers")
+            assert await page.evaluate("rig.edits") == [{"group_id": "art", "dx": -40, "dy": 15}]
+
+    asyncio.run(scenario())
+
+
+def test_compiled_overlay_keeps_plain_text_answers_separate_from_drawings():
+    from aiohttp import web
+
+    async def scenario():
+        async with isolated_renderer(web.Application(), "overlay", 960, 600) as (page, _):
+            await _interactive_overlay(page)
+            text = "译文 <b>literal</b>\n" + "A long response.\n" * 80
+            await page.evaluate("text => rig.answer('a', text)", text)
+            await page.wait_for_function("rig.hasAnswers")
+            body = page.locator(".answer-text")
+            assert await body.text_content() == text
+            await body.hover()
+            await page.wait_for_function("rig.interactive")
+            await page.mouse.wheel(0, 150)
+            await page.wait_for_function("document.querySelector('.answer-text').scrollTop > 0")
+            card = page.locator(".overlay-answer")
+            before = await card.bounding_box()
+            area = await body.bounding_box()
+            dx = 60 if before["x"] < 100 else -60
+            await page.mouse.down()
+            await page.mouse.move(area["x"] + area["width"] / 2 + dx, area["y"] + area["height"] / 2, steps=4)
+            await page.mouse.up()
+            moved = await card.bounding_box()
+            assert moved["x"] - before["x"] == pytest.approx(dx, abs=1)
+            await page.evaluate("rig.state('running')")
+            await card.wait_for(state="hidden")
+            await page.evaluate("rig.state('idle')")
+            await card.wait_for(state="visible")
+            assert (await card.bounding_box())["x"] == moved["x"]
+            await page.evaluate("rig.answer('b', 'Second answer')")
+            await page.wait_for_function("document.querySelectorAll('.overlay-answer').length === 2")
+            await page.evaluate("rig.overlay({kind: 'answer_clear', all: false})")
+            await page.wait_for_function("document.querySelectorAll('.overlay-answer').length === 1")
+            assert await body.text_content() == text
+            await page.mouse.move(moved["x"] + 12, moved["y"] + 12)
+            await page.locator(".answer-close").click()
+            await page.wait_for_function("!rig.hasAnswers")
+            await page.evaluate("rig.answer('c', 'Third answer'); rig.answer('d', 'Fourth answer')")
+            await page.wait_for_function("document.querySelectorAll('.overlay-answer').length === 2")
+            await page.evaluate("rig.overlay({kind: 'answer_clear', all: true})")
+            await page.wait_for_function("!rig.hasAnswers && !document.querySelector('.overlay-answer')")
+            await page.mouse.move(100, 120)
+            await page.locator(".drawing-close").wait_for(state="visible")
+            assert await page.evaluate("rig.edits") == []
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("mode", ["whisper", "stream"])
 @pytest.mark.parametrize("reconnect", [False, True])
 def test_open_socket_without_its_snapshot_cannot_start_input(monkeypatch, reconnect, mode):

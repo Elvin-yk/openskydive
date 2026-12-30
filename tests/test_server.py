@@ -4,12 +4,62 @@ import json
 from aiohttp import WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
 
+from openskydive.actions import Action
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
 from openskydive.server import create_app
 from openskydive.store import Store
 
 from time_limits import HANG_S
+
+
+def test_pointer_edits_sync_clients_and_reject_stale_or_malformed_input():
+    async def main():
+        runtime = VirtualRuntime()
+        overlay = runtime.drawing_overlay()
+        overlay.begin_drawing(name="Draw a flag")
+        overlay.apply(Action("ink", tool="pen", points=[[200, 200], [200, 300]], color="red"))
+        overlay.apply(Action("annotate", shape="rect", x=200, y=200, to_x=260, to_y=230, fill="red"))
+        overlay.finish_drawing(None)
+        app = create_app(Settings(provider="mock"), runtime=runtime, store=Store(":memory:"), persist_settings=False)
+        async with TestClient(TestServer(app)) as client:
+            ws = await client.ws_connect("/ws?frames=0")
+            other = await client.ws_connect("/ws?frames=0")
+            start = (await ws.receive_json(timeout=HANG_S))["data"]["overlay"]["items"]
+            assert (await other.receive_json(timeout=HANG_S))["data"]["overlay"]["items"] == start
+            group = start[0]["group_id"]
+
+            async def sync(socket):
+                event = (await socket.receive_json(timeout=HANG_S))["event"]
+                assert event["type"] == "overlay_snapshot"
+                return event["data"]
+
+            async def edit(**fields):
+                await ws.send_json({"type": "edit_drawing", "group_id": group, **fields})
+                return await sync(ws)
+
+            for bad in ({"remove": 1}, {"remove": True, "dx": 1, "dy": 1}, {"dx": True, "dy": 0},
+                        {"dx": 1.5, "dy": 0}, {"dx": 10, "dy": 0, "scale": 2}, {"dx": 10},
+                        {"dx": 0, "dy": 0}, {"dx": 10**100, "dy": 1}, {"remove": True, "group_id": None}):
+                rejected = await edit(**bad)
+                assert rejected["snapshot"]["items"] == start and "drawing_focus_ms" not in rejected
+            moved = await edit(dx=100, dy=-50)
+            assert moved == await sync(other) and moved["drawing_focus_ms"] > 50_000
+            ink, flag = moved["snapshot"]["items"]
+            assert ink["points"] == [[300, 150], [300, 250]] and (flag["to_x"], flag["to_y"]) == (360, 180)
+            assert (await edit(dx=100, dy=-50))["snapshot"]["items"] == [ink, flag]
+            assert (await edit(remove=True))["snapshot"]["items"] == [ink, flag]
+            await other.close()
+            other = await client.ws_connect("/ws?frames=0")
+            assert (await other.receive_json(timeout=HANG_S))["data"]["overlay"]["items"] == [ink, flag]
+            closed = await edit(group_id=ink["group_id"], remove=True)
+            assert closed == await sync(other) and not closed["snapshot"]["items"]
+            assert closed["drawing_focus_ms"] > 50_000
+            assert not (await (await client.get("/api/sessions")).json())["sessions"]
+            await ws.close()
+            await other.close()
+
+    asyncio.run(main())
 
 
 def test_http_and_websocket_flow(tmp_path):

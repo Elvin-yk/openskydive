@@ -36,8 +36,8 @@ from .client.documents import capture_block_reason, client_settings_visible
 from .client.continuous import ContinuousTurns
 from .client.drawing_edits import DrawingEdit, DrawingRequest, adds_to_drawing, drawing_request
 from .client.scope import (
-    STEP_ABSTENTION, TaskScope, clear_annotations_requested, clear_drawing_requested, drawing_followup, drawing_withdrawal,
-    standalone_withdrawal,
+    STEP_ABSTENTION, TaskScope, answer_dismissal, clear_annotations_requested, clear_drawing_requested,
+    drawing_followup, drawing_withdrawal, standalone_withdrawal,
 )
 from .client.turns import GatewayTurns, Turn, changed_tiles
 from .config import Settings
@@ -83,6 +83,14 @@ Broadcaster = Callable[[dict[str, Any]], Awaitable[None]]
 
 ACTION_SPEED_PRESETS = {"deliberate": 600, "balanced": 1800, "fast": 5000}
 _SAFE_BURST_ARROW_KEYS = frozenset({"up", "down", "left", "right"})
+
+# The protocol uses done.text for both answers and completion acknowledgements.
+# Match only whole acknowledgements so even short results such as "4" survive.
+_ACKNOWLEDGEMENTS = frozenset({
+    "", "done", "all done", "ok", "okay", "finished", "complete", "completed", "task complete",
+    "task completed", "completed successfully", "success", "好了", "好的", "完成", "完成了", "已完成",
+    "已完成任务", "已完成任務", "任务完成", "任務完成", "任务已完成", "任務已完成", "操作完成", "搞定", "搞定了",
+})
 
 
 def _is_safe_nav_burst_action(action: Action) -> bool:
@@ -411,11 +419,12 @@ class AgentEngine:
             raise ValueError("Task text is empty.")
         session = SessionInfo(id=uuid.uuid4().hex[:12], task=task, started_at=time.time(),
                               source=source, spoken=spoken)
-        session.scope = TaskScope(read_only=self.settings.policy == "guide" or self._clears_drawing(task)).restrict(task)
+        clears_overlay = bool(answer_dismissal(task)) or self._clears_drawing(task)
+        session.scope = TaskScope(read_only=self.settings.policy == "guide" or clears_overlay).restrict(task)
         previous = self.session
         surface = (previous.drawing_surface if previous and previous.status == "done" and previous.scope.drawing
                    else None)
-        request = None if spoken or self._clears_drawing(task) else self._drawing_request(task, source)
+        request = None if spoken or clears_overlay else self._drawing_request(task, source)
         if request and request.edits:
             session.scope = TaskScope(read_only=True)
             session.drawing_request = request
@@ -426,7 +435,7 @@ class AgentEngine:
         elif request:
             session.scope = TaskScope(read_only=True, drawing=True)
             session.drawing_request = request
-        elif not self._clears_drawing(task):
+        elif not clears_overlay:
             # The user moved on, so "undo" belongs to the application again. A new drawing starts its own time.
             self._drawing_focus_until = 0.0
         self.session = session
@@ -768,6 +777,16 @@ class AgentEngine:
                                              allow_macros=False, spoken=source == "voice")):
             return None
         return request
+
+    def edit_drawing(self, group_id: str, *, dx: int = 0, dy: int = 0, remove: bool = False) -> int:
+        """Apply a local gesture between tasks and return the new focus duration, or zero on rejection."""
+        if self.active or self.state != "idle" or not self._drawing_kept():
+            return 0
+        overlay = self.runtime.drawing_overlay()
+        if overlay is None or not overlay.edit_group(group_id, dx=dx, dy=dy, remove=remove):
+            return 0
+        self._drawing_focus_until = time.monotonic() + DRAWING_FOCUS_S
+        return self._drawing_focus_ms()
 
     async def _change_drawing(self, session: SessionInfo, edits: tuple[DrawingEdit, ...]) -> str:
         """Carry out the user's own words on the overlay. No model, capture or input is involved."""
@@ -1400,6 +1419,15 @@ class AgentEngine:
                 return
             route = resolve_connection(self.settings, gateway=self.using_gateway)
             final_transcript = session.source == "voice" and not session.spoken and route.mode == "step"
+            if not session.spoken and not session.revision and (dismiss := answer_dismissal(session.task)):
+                # Only fresh user tasks can dismiss cards. Replies to questions and model text are data.
+                outcome = await self._finish_task(session, {
+                    "step": 0, "session_id": session.id, "reason": "answer_clear", "all": dismiss == "all",
+                    "text": "Dismissed all answers." if dismiss == "all" else "Dismissed the answer.",
+                })
+                if outcome != "replan":
+                    session.status = outcome
+                    return
             if not session.spoken and not session.revision and self._clears_drawing(session.task):
                 drawn = self._drawing_kept()
                 await self.clear_annotations()
@@ -3694,6 +3722,9 @@ class AgentEngine:
                 result.update(reason="drawing_changed", text="Changed the drawing. Say “undo” to go back.")
             elif session.scope.sketch:
                 result["sketch"] = True
+            elif (turn is not None and session.planner != "l0" and not session.scope.drawing
+                  and summary.strip().rstrip(".!。！").strip().casefold() not in _ACKNOWLEDGEMENTS):
+                result["answer"] = True
             return await self._finish_task(session, result)
 
         if action.type == "ask":
