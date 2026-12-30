@@ -17,7 +17,7 @@ const bounds = { x: 0, y: 0, width: 1920, height: 1080 };
 const noop = () => {};
 
 // Exercise the actual IPC handlers without starting Electron or capturing pixels.
-function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [], focus, spawned = false, platform = "win32" } = {}) {
+function desktop(hud, settings, { env: overrides, localFile, packaged = false, files = [], focus, spawned = false, platform = "win32", saved = {} } = {}) {
   const ipcMain = new EventEmitter();
   ipcMain.handle = (name, handler) => { ipcMain[name] = handler; };
   class Window extends EventEmitter {
@@ -54,7 +54,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     Tray: class { setToolTip = (tip) => { tray.tip = tip; }; on = noop; setContextMenu = () => { tray.menu = menus.at(-1); }; },
     dialog: { showErrorBox: (_title, message) => errors.push(message) },
     Menu: { buildFromTemplate: (template) => { menus.push(template); return { popup: noop }; } },
-    app: { isPackaged: packaged, requestSingleInstanceLock: () => false, quit: noop },
+    app: { isPackaged: packaged, requestSingleInstanceLock: () => false, quit: noop, getPath: (name) => name },
     BrowserWindow: Window, ipcMain, nativeImage: { createFromBuffer: noop },
     screen: {
       getPrimaryDisplay: () => ({ bounds, workArea: { ...bounds, height: 1032 } }),
@@ -86,7 +86,16 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
       if (name === "node:fs") return {
         ...require(name),
         existsSync: (file) => files.includes(file),
+        writeFileSync(file, text) {
+          assert.equal(file, join("userData", "remote-visibility"));
+          if (saved.readOnly) throw new Error("Read-only folder");
+          saved.text = text;
+        },
         readFileSync(file) {
+          if (file === join("userData", "remote-visibility")) {
+            if (saved.text === undefined) throw Object.assign(new Error("Nothing saved"), { code: "ENOENT" });
+            return saved.text;
+          }
           assert.match(file, /[\\/]\.env\.local$/);
           if (localFile === undefined) throw Object.assign(new Error("No local profile"), { code: "ENOENT" });
           return localFile;
@@ -161,6 +170,65 @@ test("macOS covers the whole display, keeps the user's app active and shows a cu
   assert.ok(await ipcMain["hud:yield-focus"]({ sender: hudWin.webContents }));
   assert.ok(hudWin.visible && !hudWin.focused && !windows.welcomeWin.visible);
   assert.equal(desktop(null, null).windows.hudWin.options.type, undefined);
+});
+
+test("macOS remembers the remote visibility switch, but not the setup guide", () => {
+  const saved = {};
+  const share = "Show the orb, annotations and Settings on remote desktop";
+  const start = (options = {}) => {
+    const { windows, tray, errors } = desktop(undefined, undefined, { platform: "darwin", spawned: true, saved, ...options });
+    windows.createSystemTray();
+    const { hudWin, overlayWin } = windows;
+    const item = (label) => tray.menu.find((entry) => entry.label === label);
+    return { windows, errors, item, shared: () => {
+      const states = [!hudWin.protected, !overlayWin.protected, item(share).checked];
+      assert.equal(new Set(states).size, 1, "The orb, the annotations and the menu disagree");
+      return states[0];
+    } };
+  };
+
+  const first = start();
+  assert.equal(first.shared(), false);
+  assert.equal(saved.text, undefined, "Starting saves nothing");
+  first.item(share).click();
+  first.item("Also show the setup guide").click();
+  assert.ok(first.shared() && first.item("Also show the setup guide").checked);
+
+  const second = start();
+  assert.equal(second.shared(), true);
+  assert.equal(second.item("Also show the setup guide").checked, false);
+  second.windows.openWelcomeWindow();
+  assert.ok(second.windows.welcomeWin.protected);
+
+  // A daemon that this shell did not start cannot leave its windows out of the model's images.
+  assert.equal(start({ spawned: false }).shared(), false);
+  for (const name of ["HUD", "OVERLAY", "SETTINGS"]) {
+    assert.equal(start({ env: { [`OPENSKYDIVE_${name}_ALLOW_CAPTURE`]: "0" } }).shared(), false, name);
+  }
+
+  second.item(share).click();
+  assert.equal(second.shared(), false);
+  assert.equal(start().shared(), false);
+  for (const text of ["", "true", "1 1"]) {
+    saved.text = text;
+    assert.equal(start().shared(), false, text);
+  }
+
+  // Windows keeps its own default and saves nothing.
+  saved.text = undefined;
+  const windows = desktop(undefined, undefined, { spawned: true, saved });
+  assert.equal(sharingMenu(windows).main.checked, true);
+  sharingMenu(windows).main.click();
+  assert.equal(sharingMenu(windows).main.checked, false);
+  assert.equal(saved.text, undefined);
+});
+
+test("a visibility choice that cannot be saved still applies and says so", () => {
+  const { windows, tray, errors } = desktop(undefined, undefined, { platform: "darwin", spawned: true, saved: { readOnly: true } });
+  windows.createSystemTray();
+  tray.menu.find((entry) => entry.label === "Show the orb, annotations and Settings on remote desktop").click();
+  assert.ok(!windows.hudWin.protected && !windows.overlayWin.protected);
+  assert.deepEqual(errors, ["Could not save this choice. It applies until you quit OpenSkydive."]);
 });
 
 test("the client reports its keyboard focus and a hand-off to the service", () => {

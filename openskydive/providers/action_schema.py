@@ -116,14 +116,38 @@ def unexpected_draw_fields(step: dict[str, Any]) -> set[str]:
     return step.keys() - allowed
 
 
-def draw_tool(frame_size: tuple[int, int], *, point_limit: int, action_limit: int) -> dict[str, Any]:
-    """A direct model codec. Radius fields exist only inside this function call."""
+CHANGE_FIELDS = frozenset({"marks", "color", "fill", "width", "scale", "dx", "dy"})
+
+
+def draw_tool(
+    frame_size: tuple[int, int], *, point_limit: int, action_limit: int, marks: int = 0,
+) -> dict[str, Any]:
+    """A direct model codec. Radius fields exist only inside this function call.
+
+    With ``marks``, the call changes a finished drawing that has that many of them.
+    """
     fields = action_properties(frame_size=frame_size, drawing_limit=point_limit)
     props = {key: spec for key, spec in fields.items() if key in _DRAW_FIELDS}
     for key, extent in zip(("rx", "ry"), frame_size):
         props[key] = {"type": "integer", "minimum": 1, "maximum": (extent - 1) // 2}
     item = {"type": "object", "properties": props, "required": ["type"], "additionalProperties": False}
     actions = {"type": "array", "items": item, "minItems": 1, "maxItems": action_limit}
+    if marks:
+        numbers = {"type": "array", "minItems": 1, "maxItems": marks,
+                   "items": {"type": "integer", "minimum": 1, "maximum": marks}}
+        w, h = frame_size
+        change = {"type": "object", "required": ["marks"], "additionalProperties": False, "properties": {
+            "marks": numbers, "color": props["color"], "fill": props["fill"], "width": props["width"],
+            "scale": {"type": "number", "minimum": 0.1, "maximum": 10},
+            "dx": {"type": "integer", "minimum": -w, "maximum": w}, "dy": {"type": "integer", "minimum": -h, "maximum": h},
+        }}
+        return {"type": "function", "function": {
+            "name": "draw", "description": "Change the finished drawing. Give at least one of remove, change and actions.",
+            "parameters": {"type": "object", "additionalProperties": False, "properties": {
+                "remove": numbers, "change": {"type": "array", "items": change, "minItems": 1, "maxItems": marks},
+                "actions": actions,
+            }},
+        }}
     return {"type": "function", "function": {
         "name": "draw", "description": "Paint vector marks on the current overlay in list order.",
         "parameters": {"type": "object", "required": ["actions"], "additionalProperties": False,

@@ -86,7 +86,16 @@
     "別點了",
     "請取消當前任務",
     "趕緊別動",
-    "趕緊不要點"
+    "趕緊不要點",
+    "嗯，停一下",
+    "呃不用了",
+    "那个，先别动",
+    "嗯，我来操作",
+    "嗯那个，别画了",
+    "Um, stop",
+    "Uh, never mind.",
+    "Well, hold on",
+    "Okay so, stop drawing"
   ],
   "controls": [
     "Wait for the report to appear",
@@ -145,6 +154,10 @@
     "点击先別動",
     "点击不要點",
     "Select 不对.txt without opening it.",
-    "只选中我来操作.txt，不要打开"
+    "只选中我来操作.txt，不要打开",
+    "嗯，点击取消",
+    "那个，打开停车场",
+    "Um, click Cancel",
+    "Well, pause the video"
   ]
 }

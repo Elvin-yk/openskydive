@@ -22,6 +22,8 @@ from openskydive.gateway import streaming_asr
 from openskydive.local_worker import worker_environment
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 LOCAL = "/api/audio/stream/local"
 TEST = "/api/audio/stream/test"
 STREAM = "/gateway/v1/audio/stream"
@@ -36,7 +38,7 @@ async def wait_for(predicate):
     async def until():
         while not predicate():
             await asyncio.sleep(0.005)
-    await asyncio.wait_for(until(), 3)
+    await asyncio.wait_for(until(), HANG_S)
 
 
 class SpeechChild:
@@ -124,13 +126,13 @@ def test_save_reload_and_proxy_on_first_input(workers, tmp_path, profile):
             probes = [asyncio.create_task(http.post(TEST, json=route())) for _ in range(3)]
             async with http.ws_connect("/ws/audio?revision=1&language=zh") as audio:
                 child.report()
-                assert (await audio.receive_json(timeout=3))["type"] == "ready"
+                assert (await audio.receive_json(timeout=HANG_S))["type"] == "ready"
                 for response in await asyncio.gather(*probes):
                     assert await response.json() == {"ok": True, "backend": "test-local"}
                 assert len(workers) == 1 and not child.received
                 assert child.languages[-1] == "zh"
                 await audio.send_bytes(b"\x01\x00" * 100)
-                assert (await audio.receive_json(timeout=3))["type"] == "final"
+                assert (await audio.receive_json(timeout=HANG_S))["type"] == "final"
                 assert child.received == [b"\x01\x00" * 100]
             public = await (await http.get("/api/settings")).text()
             assert child.options["token"] not in public and "vision-token" not in public and "policy-key" not in public
@@ -194,7 +196,7 @@ def test_missing_models_require_explicit_current_request_and_failure_is_recovera
                 await wait_for(lambda: len(workers) == 3 and workers[-1].options)
                 assert not workers[-1].options["download"]
                 workers[-1].report()
-                assert (await audio.receive_json(timeout=3))["type"] == "ready"
+                assert (await audio.receive_json(timeout=HANG_S))["type"] == "ready"
         assert all(worker.closed for worker in workers)
     asyncio.run(run())
 
@@ -282,12 +284,12 @@ def test_stop_while_spawning_cannot_orphan_the_child(workers, monkeypatch):
         monkeypatch.setattr(asr, "_spawn", delayed)
         service = asr.LocalASR()
         await service.configure(True)
-        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.wait_for(started.wait(), HANG_S)
         waiting = asyncio.create_task(service.connect())
         stop = asyncio.create_task(service.configure(False))
         await wait_for(lambda: service.state == "stopping")
         release.set()
-        await asyncio.wait_for(stop, 2)
+        await asyncio.wait_for(stop, HANG_S)
         with pytest.raises(asr.LocalASRError):
             await waiting
         assert workers[0].closed and not workers[0].options and service.state == "disabled"

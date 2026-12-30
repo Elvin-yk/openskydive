@@ -77,6 +77,11 @@ contextBridge.exposeInMainWorld("skydiveShell", {
     ipcRenderer.on("hud:emergency-stop", fn);
     return () => ipcRenderer.removeListener("hud:emergency-stop", fn);
   },
+  onClearDrawings: (cb) => {
+    const fn = () => cb();
+    ipcRenderer.on("hud:clear-drawings", fn);
+    return () => ipcRenderer.removeListener("hud:clear-drawings", fn);
+  },
   onSharingChanged: (cb) => {
     const fn = (_e, visible) => cb(Boolean(visible));
     ipcRenderer.on("skydive:sharing", fn);

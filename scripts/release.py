@@ -31,6 +31,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop"
 PYTHON = "3.13.17"
 PYTHON_SHA256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"
+# The last release without the Open Source Maintenance Fee agreement.
+WIX = "5.0.2"
 NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION = re.compile(rf"({NUMBER}\.{NUMBER}\.{NUMBER})(?:-(alpha|beta|rc)\.({NUMBER}))?")
 WEB = ("app.js", "favicon.svg", "index.html", "styles.css")
@@ -133,6 +135,9 @@ def install_python(work: Path, resources: Path, wheel: Path, version: str) -> No
         "--target", work / "packages", f"openskydive=={version}")
     shutil.copytree(work / "packages", runtime / "Lib/site-packages",
                     ignore=shutil.ignore_patterns("Scripts", "bin", "__pycache__"))
+    # Ship every cache. The app then writes none into its folder, and an uninstall can remove it.
+    run(sys.executable, "-m", "compileall", "-q", "--invalidation-mode", "unchecked-hash",
+        runtime / "Lib/site-packages")
 
 
 def install_client(app: Path) -> None:
@@ -191,10 +196,45 @@ def install_desktop(work: Path, destination: Path) -> None:
     (destination / "resources/default_app.asar").unlink()
     install_client(destination / "resources/app")
     install_licenses(destination)
-    (destination / "Start Demo.cmd").write_text(
-        '@echo off\nsetlocal\nset "OPENSKYDIVE_MODE=demo"\nstart "" "%~dp0OpenSkydive.exe"\n',
-        encoding="ascii", newline="\r\n",
-    )
+
+
+def build_installer(work: Path, bundle: Path, desktop: str) -> Path:
+    """Package the finished bundle as an MSI for the current user."""
+    tools = work / "wix"
+    run("dotnet", "tool", "install", "wix", "--version", WIX, "--tool-path", tools)
+    icon = work / "OpenSkydive.ico"
+    run(bundle / "resources/python/python.exe", "-c",
+        "import sys; from PIL import Image; Image.open(sys.argv[1]).save(sys.argv[2])",
+        ROOT / "assets/icon.png", icon)
+    package = work / "installer" / f"OpenSkydive-{desktop}-windows-x64.msi"
+    # WiX 5 targets .NET 6. Let it use a newer installed runtime.
+    run(tools / "wix.exe", "build", ROOT / "scripts/windows-installer.wxs", "-arch", "x64",
+        "-d", f"Version={desktop.split('-')[0]}", "-d", f"Bundle={bundle}", "-d", f"Icon={icon}",
+        "-o", package, env={**os.environ, "DOTNET_ROLL_FORWARD": "Major"})
+    return package
+
+
+def msiexec(action: str, package: Path, log: Path, properties: str = "") -> None:
+    """Run Windows Installer without a window and show the end of its log on failure."""
+    # msiexec rejects a property that is quoted as a whole, which is how subprocess quotes a list.
+    command = f'msiexec {action} "{package}" /qn /norestart /l*v "{log}" {properties}'
+    code = subprocess.run(command.strip(), timeout=600).returncode
+    if code:
+        if log.is_file():
+            print(log.read_text(encoding="utf-16", errors="replace")[-6000:])
+        raise RuntimeError(f"msiexec {action} failed with exit code {code}")
+
+
+def unpack_installer(package: Path, folder: Path) -> Path:
+    """Extract the application. An administrative installation registers nothing on this computer."""
+    folder.mkdir(parents=True)
+    msiexec("/a", package, folder.with_suffix(".log"), f'TARGETDIR="{folder}"')
+    [client] = folder.rglob("OpenSkydive.exe")
+    return client.parent
+
+
+def file_digests(folder: Path) -> dict[str, str]:
+    return {path.relative_to(folder).as_posix(): sha256(path) for path in folder.rglob("*") if path.is_file()}
 
 
 def smoke_environment(work: Path) -> dict[str, str]:
@@ -279,12 +319,10 @@ def smoke_daemon(work: Path, python: Path, version: str, *, renderer: Path | Non
                     process.wait(timeout=5)
 
 
-def smoke_desktop(work: Path, archive: Path, version: str) -> None:
-    with zipfile.ZipFile(archive) as package:
-        package.extractall(work)
+def smoke_desktop(work: Path, version: str) -> None:
     app = work / "resources/app"
     if read_json(app / "package.json").get("main") != "electron/main.cjs":
-        raise ValueError("Unexpected portable application entry point")
+        raise ValueError("Unexpected application entry point")
     check_pages(app)
     for script in ELECTRON_SCRIPTS:
         run(work / "OpenSkydive.exe", "--check", app / "electron" / script,
@@ -307,19 +345,22 @@ def build(tag: str, output: Path) -> None:
         dist = work / "dist"
         wheel = dist / f"openskydive-{version}-py3-none-any.whl"
         source = dist / f"openskydive-{version}.tar.gz"
-        portable = dist / f"OpenSkydive-{desktop}-windows-x64.zip"
         run(sys.executable, "-m", "build", "--outdir", dist)
         run(sys.executable, "-m", "twine", "check", "--strict", wheel, source)
         verify_sources(wheel, source)
         for archive in (wheel, source):
             smoke_distribution(work / archive.suffix[1:], archive, version)
-        bundle = work / "portable"
+        bundle = work / "bundle"
         install_desktop(work, bundle)
         install_python(work, bundle / "resources", wheel, version)
-        shutil.make_archive(str(portable.with_suffix("")), "zip", bundle)
-        smoke_desktop(work / "extracted app", portable, version)
+        package = build_installer(work, bundle, desktop)
+        client = unpack_installer(package, work / "msi")
+        if file_digests(client) != file_digests(bundle):
+            raise ValueError("The installer does not contain exactly the application files")
+        smoke_desktop(client, version)
 
-        write_checksums(dist, [wheel, source, portable])
+        installer = Path(shutil.copy2(package, dist))
+        write_checksums(dist, [wheel, source, installer])
         shutil.copytree(dist, output, dirs_exist_ok=True)
 
 

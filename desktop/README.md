@@ -23,7 +23,7 @@ A new profile opens a short guide in the ordinary desktop mode. On macOS it show
 
 **Watch a demo** restarts the client with `--demo`, which selects the scripted virtual desktop. Choose **Leave the demo and use the real desktop** in the tray menu to return.
 
-While a task runs with the HUD collapsed, a strip next to the orb shows the step and a Stop button.
+While a task runs with the HUD collapsed, a strip next to the orb shows the step and a Stop button. The view inside the orb moves only while the app listens, transcribes or runs a task.
 
 ## Connect an API
 
@@ -75,11 +75,27 @@ A standalone launch such as “open the browser” can use L0 when enabled. A re
 
 Open the HUD history to check the selected planner and its first proposed action for each task or correction. A local shortcut shows L0. The next entries identify a rejected target, a request for approval or an attempted action. A proposal alone cannot establish that an application received input.
 
+Ask for a picture, such as “draw a sun”, to sketch on the screen. A finished drawing stays above other windows and lets clicks through. To remove it, say or type “clear”, or choose **Clear drawings from the screen** in the tray or orb menu. Quitting the app also removes it. Marks that point at controls still disappear after a few seconds.
+
+You can change a finished drawing with short requests, by voice or in the input box:
+
+| Say | Result |
+| --- | --- |
+| “bigger”, “a bit smaller”, “twice as big” | Resizes the drawing |
+| “move it right”, “higher”, “move it to the top left” | Moves it |
+| “undo”, “redo”, “undo the last stroke” | Takes back or repeats a change |
+| “erase the mouth”, “make it red”, “add a hat” | The model changes only that part |
+| “remove the sun”, “clear” | Removes one drawing or all of them |
+
+The same requests work in Chinese. They refer to the last drawing for one minute after each change. After that, name the drawing, as in “make the sun bigger”, because “undo” then means the application again. The model changes parts of a drawing only on a direct connection with tool calling, such as the DeepSeek preset. The other changes need no model.
+
+You can keep talking while a drawing is made. The app notes what you say and does it when the drawing is finished. Say “stop” to cancel the drawing. Moving the mouse does not interrupt it.
+
 Control hints on Windows and macOS have a separate switch. Save the action connection first and check Data destinations before enabling sharing. Up to 48 filtered foreground names, roles and centers can accompany an action request. Changing the recipient or enabling Vision only clears consent. See the [Windows trial and recovery options](../QUICKSTART.md#windows-control-assistance).
 
 With a Windows real desktop and a daemon started by this shell, **remote viewers and recordings can see the orb, task text, approvals, annotations and visible Settings fields by default**. Right-click the tray icon and uncheck **Show the orb, annotations and Settings on remote desktop** to enable window-wide capture protection. The switch updates open windows and Settings opened later. The setup guide stays protected unless you also check **Also show the setup guide**. Restarting restores startup preferences. Protection depends on the capture tool.
 
-On macOS these windows are protected by default. Click the menu bar icon to find the same switch. Recent macOS versions can show them to screen sharing even while they are protected. The local daemon leaves the client's windows out of the model's screenshots there.
+On macOS these windows are protected by default. Click the menu bar icon to find the same switch. The app remembers your choice after a restart, except for the setup guide. It stays protected at startup when you set a launch flag below or connect to a daemon that this shell did not start. Recent macOS versions can show them to screen sharing even while they are protected. The local daemon leaves the client's windows out of the model's screenshots there.
 
 The local Windows daemon [excludes its own windows](../docs/decisions/2026-12-28-exclude-windows-from-desktop-capture.md) when preparing images for both model drivers, local previews and recordings. **The model can see the desktop behind the orb and Settings.** Keep sensitive content off screen. On build 26100 and later the daemon checks for native Windows Graphics Capture exclusion. Older systems and systems without the interface use Magnification. If the daemon cannot verify an image, it withholds that frame. Unlock the desktop and try again. Keep physical targets clear of the orb and dialogs. A separately started service has no shell identity and retains private startup defaults. Explicitly sharing with such a service may expose client controls to the model.
 

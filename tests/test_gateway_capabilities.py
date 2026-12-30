@@ -31,6 +31,8 @@ from openskydive.protocol.actions_v3 import CANONICAL_ACTION_TYPES
 from openskydive.protocol.gateway_v1 import build_hello, build_session_create, build_welcome
 from openskydive.providers.mock import MockProvider
 
+from time_limits import HANG_S
+
 
 def test_gateway_builders_advertise_only_requested_canonical_actions():
     assert build_welcome("c")["capabilities"]["actions"] == list(CANONICAL_ACTION_TYPES)
@@ -119,7 +121,7 @@ def test_gateway_rejects_incompatible_hello_before_session(field, value):
                     else:
                         hello["capabilities"][field] = value
                     await ws.send_json(hello)
-                    message = await ws.receive_json(timeout=5)
+                    message = await ws.receive_json(timeout=HANG_S)
                     assert message["type"] == "error"
                     assert message["error"]["code"] == "unsupported_capability"
 
@@ -196,14 +198,14 @@ def test_drawing_limits_intersect_model_and_peer_limits(client_limit, profile_li
                 if client_limit is None:
                     del hello["capabilities"]["max_actions"]
                 await ws.send_json(hello)
-                welcome = await ws.receive_json(timeout=5)
+                welcome = await ws.receive_json(timeout=HANG_S)
                 if expected is None:
                     assert welcome["type"] == "error" and "max_actions" in welcome["error"]["message"]
                     return
                 assert welcome["type"] == "welcome"
                 await ws.send_json(build_session_create(request_id="r", task="Draw a diagram", profile="step",
                                                         metadata={"model_profile": profile}))
-                created = await ws.receive_json(timeout=5)
+                created = await ws.receive_json(timeout=HANG_S)
                 assert created["type"] == "session.created", created
                 assert created["capabilities"]["max_actions"] == expected
 
@@ -241,7 +243,7 @@ def test_gateway_negotiation_intersects_adapter_and_client_actions():
                         "v": 1,
                         "capabilities": {"actions": ["teleport"]},
                     }))
-                    message = await ws.receive_json(timeout=5)
+                    message = await ws.receive_json(timeout=HANG_S)
                     assert message["type"] == "error"
                     assert message["error"]["code"] == "unsupported_capability"
 
@@ -299,7 +301,7 @@ def test_gateway_rejects_action_outside_negotiated_actions():
                 await client.request_turn(obs_seq=obs_seq, step=1)
                 events = []
                 while True:
-                    event = await client.next_event(timeout=5)
+                    event = await client.next_event(timeout=HANG_S)
                     assert event is not None
                     events.append(event)
                     if event["type"] in {"turn.failed", "turn.completed"}:

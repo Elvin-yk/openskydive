@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from time_limits import HANG_S
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TRAINING_DIR = REPO_ROOT / "training"
 for _path in (REPO_ROOT, TRAINING_DIR):
@@ -320,7 +322,7 @@ def test_live_monitor_thread_writes_status_alerts_and_control(tmp_path):
         res = monitor.publish(dict(row, iteration=2))
         assert any(a["code"] == "low_reward_variance" for a in res["alerts"])
         assert monitor.control()["temperature_boost"] > 0
-        deadline = time.time() + 2.0
+        deadline = time.time() + HANG_S
         while time.time() < deadline and not alerts.exists():
             time.sleep(0.02)
         assert json.loads(control.read_text(encoding="utf-8"))["temperature_boost"] > 0

@@ -18,6 +18,8 @@ from openskydive.providers.base import ActionEnvelopeError, PlanContext, Provide
 from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_draw
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 def marks(count):
     return [dict(type="annotate", shape="line", x=60 + 50 * i, y=100, to_x=60 + 50 * i, to_y=350,
@@ -169,7 +171,7 @@ def test_draw_stream_accepts_only_the_requested_function_and_bounds_http_retries
             finally:
                 await provider.aclose()
 
-    asyncio.run(asyncio.wait_for(run(), timeout=5))
+    asyncio.run(asyncio.wait_for(run(), timeout=HANG_S))
 
 
 def read_rows(path):

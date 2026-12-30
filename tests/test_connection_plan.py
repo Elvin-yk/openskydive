@@ -15,6 +15,8 @@ from openskydive.config import Settings, load_settings, save_settings
 from openskydive.routing import resolve_connection
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 CASES = json.loads(Path(__file__).with_name("connection_cases.json").read_text("utf-8"))
 
@@ -208,7 +210,7 @@ def test_policy_change_keeps_speech_and_drafts_but_waits_for_the_task(monkeypatc
         client, engine = _app(settings)
         async with client:
             speech = asyncio.create_task(client.post("/api/audio/transcribe?revision=0", data=b"sample"))
-            await asyncio.wait_for(received.wait(), 2)
+            await asyncio.wait_for(received.wait(), HANG_S)
             data = await (await client.put("/api/settings", json={"policy": "guide"})).json()
             assert (data["policy"], data["connection_revision"]) == ("guide", 0)
             release.set()
@@ -247,7 +249,7 @@ def test_in_flight_transcription_expires_after_a_change_or_stop(monkeypatch, int
         client, engine = _app(settings)
         async with client:
             task = asyncio.create_task(client.post("/api/audio/transcribe?revision=0", data=b"sample"))
-            await asyncio.wait_for(received.wait(), 2)
+            await asyncio.wait_for(received.wait(), HANG_S)
             if interrupt == "settings":
                 r = await client.put("/api/settings", json={"voice_input": "off"})
             else:
@@ -255,7 +257,7 @@ def test_in_flight_transcription_expires_after_a_change_or_stop(monkeypatch, int
                 assert not (await r.json())["stopped"]  # No active task yet.
             assert r.status == 200
             release.set()
-            stale = await asyncio.wait_for(task, 2)
+            stale = await asyncio.wait_for(task, HANG_S)
             assert stale.status == 409 and "old instruction" not in await stale.text()
             assert calls == ["http://localhost:8178/v1"]
             assert not engine.active

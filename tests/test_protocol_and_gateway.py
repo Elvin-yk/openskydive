@@ -49,6 +49,8 @@ from openskydive.protocol import (
 from openskydive.providers.mock import MockProvider
 from openskydive.store import Store
 
+from time_limits import HANG_S, HOLD_S
+
 
 # ------------------------------------------------------------------ actions.v3
 def test_norm1000_coordinate_math_and_strict_validation():
@@ -357,7 +359,7 @@ def test_gateway_stale_observation_and_resume_replay():
 
             # Requesting a non-existent obs_seq triggers stale_observation.
             await client.request_turn(obs_seq=999, step=1)
-            err_ev = await client.next_event(timeout=5.0)
+            err_ev = await client.next_event(timeout=HANG_S)
             assert err_ev is not None and err_ev["type"] == "error"
             assert err_ev["error"]["code"] == STALE_OBSERVATION
 
@@ -372,7 +374,7 @@ def test_gateway_stale_observation_and_resume_replay():
 
             collected = []
             while True:
-                ev = await client.next_event(timeout=5.0)
+                ev = await client.next_event(timeout=HANG_S)
                 assert ev is not None
                 collected.append(ev)
                 if ev["type"] in {"turn.completed", "turn.failed"}:
@@ -389,7 +391,7 @@ def test_gateway_stale_observation_and_resume_replay():
 
             replayed = []
             for _ in range(resumed["replayed_events"]):
-                ev = await client.next_event(timeout=5.0)
+                ev = await client.next_event(timeout=HANG_S)
                 assert ev is not None
                 replayed.append(ev)
             assert len(replayed) == last_seq - 1
@@ -527,7 +529,7 @@ def test_daemon_with_embedded_gateway_and_loopback_origin(tmp_path: Path):
                 assert gw_body["protocol"] == "openskydive.gateway.v1"
 
                 async with http.ws_connect("/ws", headers={"Origin": "http://127.0.0.1:5173"}) as ws:
-                    snap = await ws.receive_json(timeout=5)
+                    snap = await ws.receive_json(timeout=HANG_S)
                     assert snap["type"] == "snapshot"
                     assert snap["data"]["status"]["gateway_mode"] is True
                     await ws.send_json({"type": "frames", "enabled": False})
@@ -595,10 +597,10 @@ def test_gateway_stops_promptly_with_a_client_connected(path: str):
         async with TestClient(server) as http:
             ws = await http.ws_connect(path)
             if path.endswith("stream"):
-                assert (await ws.receive_json(timeout=5))["type"] == "ready"
+                assert (await ws.receive_json(timeout=HANG_S))["type"] == "ready"
             else:
                 await ws.send_json({"type": "hello"})
-                assert (await ws.receive_json(timeout=5))["type"]
+                assert (await ws.receive_json(timeout=HANG_S))["type"]
             closed = asyncio.create_task(ws.receive(timeout=10))
             await asyncio.wait_for(server.close(), timeout=8)
             await closed
@@ -712,7 +714,7 @@ def test_deepseek_simulated_realtime_frames_and_interrupt_without_audio(tmp_path
                 engine = AgentEngine(client_settings, runtime, store, broadcaster=on_ev)
                 try:
                     engine.start_task("Open Notes")
-                    await asyncio.wait_for(slow_started.wait(), timeout=5.0)
+                    await asyncio.wait_for(slow_started.wait(), timeout=HANG_S)
                     # The session cannot consume audio. Ignore stray PCM on this keyboard turn.
                     await asyncio.sleep(0.45)
                     assert engine._gateway.session_capabilities["audio"] is False
@@ -721,7 +723,7 @@ def test_deepseek_simulated_realtime_frames_and_interrupt_without_audio(tmp_path
                     ok = await engine.send_message("interrupt now and click Notes")
                     assert ok is True
                     assert engine._runner is not None
-                    await asyncio.wait_for(engine._runner, timeout=8.0)
+                    await asyncio.wait_for(engine._runner, timeout=HANG_S)
                     assert engine.session is not None
                     assert engine.session.status == "done"
                 finally:
@@ -855,7 +857,7 @@ def test_review_fixes_no_mock_fallback_and_post_action_no_fallback():
             await c.request_turn(obs_seq=seq, step=1)
             seen = []
             while True:
-                ev = await c.next_event(timeout=5.0)
+                ev = await c.next_event(timeout=HANG_S)
                 assert ev is not None
                 seen.append(ev["type"])
                 if ev["type"] in {"turn.failed", "turn.completed"}:
@@ -914,7 +916,7 @@ def test_review_fixes_session_isolation_expired_cleanup_and_audio_validation():
             c2 = GatewayClient(url, token="tok-b")
             await c2.connect()
             await c2._send_json({"type": "session.close", "session_id": sid})
-            hijack_err = await c2.next_event(timeout=3.0)
+            hijack_err = await c2.next_event(timeout=HANG_S)
             assert hijack_err is not None and hijack_err["type"] == "error"
             assert hijack_err["error"]["code"] == "session_expired"
             await c2.close()
@@ -925,7 +927,7 @@ def test_review_fixes_session_isolation_expired_cleanup_and_audio_validation():
 
             # Invalid audio.start sample rate rejected.
             await c1._send_json({"type": "audio.start", "session_id": sid, "codec": "pcm_s16le", "sample_rate": 48000, "channels": 1})
-            aud_err = await c1.next_event(timeout=3.0)
+            aud_err = await c1.next_event(timeout=HANG_S)
             assert aud_err is not None and aud_err["type"] == "error"
             assert aud_err["error"]["code"] == "unsupported_capability"
 
@@ -1159,7 +1161,7 @@ def test_local_omni_stateful_streaming_and_mid_gen_cancel():
         def fake_gen_cancel(**kwargs):
             ev = kwargs["cancel_event"]
             started.set()
-            if ev.wait(timeout=2.0):
+            if ev.wait(timeout=HOLD_S):
                 saw_cancel.set()
                 raise TurnCancelledError()
             return ('{"action":{"type":"done","text":"late"}}', 300, 10, 50.0)
@@ -1172,7 +1174,7 @@ def test_local_omni_stateful_streaming_and_mid_gen_cancel():
             return [e async for e in sess2.infer(req2)]
 
         task = asyncio.create_task(consume())
-        assert await asyncio.to_thread(started.wait, 2.0)
+        assert await asyncio.to_thread(started.wait, HANG_S)
         await sess2.cancel("t_can")
         with pytest.raises(asyncio.CancelledError):
             await task

@@ -28,6 +28,8 @@ from openskydive.gateway.adapters import SessionConfig, TurnRequest
 from openskydive.protocol import encode_frame_message, validate_frame_message
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 def _make_frame(session_id: str, seq: int, color: tuple[int, int, int] = (20, 30, 40)):
     img = Image.new("RGB", (1280, 800), color=color)
@@ -322,7 +324,7 @@ def test_sglang_mid_turn_cancel_aborts_stream_and_preserves_radix_prefix():
                 return [e async for e in sess.infer(TurnRequest(session_id="s_can", turn_id=tid, obs_seq=step, step=step, frame=f1))]
 
             t = asyncio.create_task(run_turn("t_abort", 1))
-            await asyncio.wait_for(started.wait(), timeout=2.0)
+            await asyncio.wait_for(started.wait(), timeout=HANG_S)
             await sess.cancel("t_abort")
             with pytest.raises(asyncio.CancelledError):
                 await t

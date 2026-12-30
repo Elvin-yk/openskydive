@@ -16,6 +16,8 @@ from openskydive.grounding import GroundingRefiner
 from openskydive.protocol import GATEWAY_SUBPROTOCOL, ProtocolError, encode_frame_message, validate_frame_message
 from openskydive.providers.realtime import GeminiLiveSession, OpenAIRealtimeSession
 
+from time_limits import HANG_S
+
 
 def _client(kind, url):
     if kind == "gateway":
@@ -54,7 +56,7 @@ def test_handshake_does_not_follow_a_redirect_even_on_the_same_origin(kind, monk
                     stack.push_async_callback(client.close)
                     call = client.connect()
                 with pytest.raises((GatewayConnectionError, ValueError, ConnectionError, RuntimeError)) as caught:
-                    await asyncio.wait_for(call, 3)
+                    await asyncio.wait_for(call, HANG_S)
                 error = str(caught.value)
             assert seen and len(seen) == (2 if kind == "probe" else 1)
             assert "/other" not in seen
@@ -103,7 +105,7 @@ def test_cancelled_handshake_releases_the_client_without_waiting_for_an_answer(k
             client = _client(kind, str(server.make_url("/")))
             task = asyncio.create_task(client.connect())
             try:
-                await asyncio.wait_for(started.wait(), 3)
+                await asyncio.wait_for(started.wait(), HANG_S)
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await asyncio.wait_for(task, 2)

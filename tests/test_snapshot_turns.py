@@ -23,6 +23,7 @@ from openskydive.providers.openai_compat import OpenAICompatProvider
 from openskydive.ui_elements import Control, ControlSnapshot, EditorFocus
 
 from controller_fixture import CLICK, DONE, Script, assisted, desktop
+from time_limits import HANG_S
 
 
 
@@ -59,7 +60,7 @@ def test_live_foreground_change_reobserves_without_error():
             live.executed = set()
             sid = engine.start_task("Click Notes")
             engine._gateway_turns = live
-            await asyncio.wait_for(engine._runner, 5)
+            await asyncio.wait_for(engine._runner, HANG_S)
             assert engine.session.status == "done"
             events = engine.store.get_events(sid)
             assert [e["data"]["reason"] for e in events if e["type"] == "reobserve"] == [
@@ -86,7 +87,7 @@ def test_local_shortcut_guard_expires_even_without_an_observation(transport):
                 return ActionResult()
 
             rt.execute.side_effect = press
-            result = await asyncio.wait_for(engine.run_task("press up"), 5)
+            result = await asyncio.wait_for(engine.run_task("press up"), HANG_S)
             assert result["status"] == "done" and not plan.requests and checks == [True]
             assert not rt.execute.await_args.kwargs["dispatch_guard"]()
     asyncio.run(scenario())
@@ -118,7 +119,7 @@ def test_worker_dispatch_guard_expires_in_the_middle_of_an_action(transport, int
                 return ActionResult(False, "No further input.", cancelled=True)
 
             rt.execute.side_effect = moved
-            await asyncio.wait_for(engine.run_task("Click Notes"), 5)
+            await asyncio.wait_for(engine.run_task("Click Notes"), HANG_S)
             assert checks == [True, False]
             assert rt.execute.await_count == 1
             assert not rt.execute.await_args.kwargs["dispatch_guard"]()
@@ -157,7 +158,7 @@ def test_input_focus_uses_the_owner_and_keeps_explicit_protections(transport, ti
             assisted(engine, rt)
             rt.foreground_window_title = lambda: title
             rt.capture_foreground = lambda: (title, owner)
-            result = await asyncio.wait_for(engine.run_task("Search for the OpenSkydive Confidential manual"), 6)
+            result = await asyncio.wait_for(engine.run_task("Search for the OpenSkydive Confidential manual"), HANG_S)
             events = [e["data"] for e in result["events"] if e["type"] == "action"]
             if blocked:
                 rt.execute.assert_not_awaited()
@@ -177,7 +178,7 @@ def test_hud_occlusion_never_becomes_input_or_native_activation(transport, stage
             controls = assisted(engine, rt, native=True)
             checks = {"observed": 1, "bound": 2, "moved": 3}
             rt.input_obscured = Mock(side_effect=[False] * (checks[stage] - 1) + [True])
-            result = await asyncio.wait_for(engine.run_task("Click Notes"), 6)
+            result = await asyncio.wait_for(engine.run_task("Click Notes"), HANG_S)
             assert any(e["data"].get("code") == "client_obscured" for e in result["events"])
             rt.execute.assert_not_awaited()
             controls.activate.assert_not_awaited()
@@ -200,7 +201,7 @@ def test_shared_control_observation_is_pinned_and_independent(transport, sharing
             controls.observe.side_effect = [snap, replace(snap, items=())]
             controls.model_hints = AsyncMock(side_effect=[[["Button", "Visible", 200, 320]], []])
             assert "control_hints" not in engine._planner_metadata(initial=True)
-            result = await asyncio.wait_for(engine.run_task("Describe this screen"), 6)
+            result = await asyncio.wait_for(engine.run_task("Describe this screen"), HANG_S)
             assert result["status"] == "done", result["events"][-3:]
             first, second = plan.requests
             assert ("control_hints" in first.metadata) == (sharing and not vision)
@@ -232,7 +233,7 @@ def test_correction_during_capture_discards_frame_and_persists_until_next_task(t
                 return Image.new("RGB", rt.size, (0, 0, 0) if frames == 1 else (255, 255, 255))
 
             rt.capture = capture
-            result = await asyncio.wait_for(engine.run_task("Check the first result"), 5)
+            result = await asyncio.wait_for(engine.run_task("Check the first result"), HANG_S)
             assert result["status"] == "done" and frames == 3
             assert [c.corrections for c in plan.requests] == [["Use the second result"]] * 2
             assert all(c.screen.getpixel((1, 1))[0] > 250 for c in plan.requests)
@@ -262,7 +263,7 @@ def test_gateway_correction_while_sending_frame_never_requests_that_frame():
                 client.send_frame = interpose
 
             engine.broadcaster = hook
-            result = await asyncio.wait_for(engine.run_task("Check a window"), 5)
+            result = await asyncio.wait_for(engine.run_task("Check a window"), HANG_S)
             assert result["status"] == "done"
             assert [c.corrections for c in plan.requests] == [["cancel that"]]
             assert [e["data"]["obs_seq"] for e in result["events"] if e["type"] == "observation"] == [2]
@@ -302,7 +303,7 @@ def test_pointer_approval_does_not_swallow_a_takeover(transport, case):
                     await engine.stop()
 
             engine.broadcaster = approve
-            result = await asyncio.wait_for(engine.run_task("Click the control"), 5)
+            result = await asyncio.wait_for(engine.run_task("Click the control"), HANG_S)
             assert bool(pauses) == (case in {"later_move", "no_evidence"})
             assert rt.execute.await_count == int(case in {"approve", "ordinary_click", "replaced"})
             if case == "approve":
@@ -316,7 +317,7 @@ def test_guide_move_has_only_an_annotation(transport):
     async def scenario():
         plan = Script([{"type": "move", "x": 90, "y": 100}, DONE])
         async with desktop(transport, plan, policy="guide") as (engine, rt):
-            result = await asyncio.wait_for(engine.run_task("Point out the icon"), 5)
+            result = await asyncio.wait_for(engine.run_task("Point out the icon"), HANG_S)
             assert result["status"] == "done"
             assert [c.args[0].type for c in rt.execute.await_args_list] == ["annotate"]
             assert any(e["type"] == "annotation" for e in result["events"])
@@ -335,7 +336,7 @@ def test_read_only_request_narrows_even_permissive_mode_before_planning(transpor
         async with desktop(transport, plan, policy="permissive") as (engine, rt):
             engine.settings.local_fast_commands = True
             engine._local_router.match = Mock(side_effect=AssertionError("live command routing"))
-            result = await asyncio.wait_for(engine.run_task(command), 5)
+            result = await asyncio.wait_for(engine.run_task(command), HANG_S)
             assert result["status"] == "done" and result["verification"] == "unknown"
             assert "Read-only task" in plan.requests[0].instructions
             assert plan.requests[0].metadata.get("requires_annotation") is True
@@ -368,7 +369,7 @@ def test_delayed_reply_cannot_resolve_a_different_confirmation(mode, reply):
             engine._emit = publish
             try:
                 pending = asyncio.create_task(engine.send_message(reply))
-                await asyncio.wait_for(started.wait(), 1)
+                await asyncio.wait_for(started.wait(), HANG_S)
                 engine._confirm_future.set_result(False)
                 engine._confirm_id = "second"
                 engine._pending_confirm_payload = {"request_id": "second", "category": "strict"}
@@ -400,13 +401,13 @@ def test_a_speech_onset_rejects_late_proposals_without_waiting_for_a_final(trans
         async with desktop(transport, Delayed(), vision_only=True) as (engine, rt):
             task = asyncio.create_task(engine.run_task("Click Notes"))
             try:
-                await asyncio.wait_for(started.wait(), 4)
+                await asyncio.wait_for(started.wait(), HANG_S)
                 cancel = asyncio.create_task(engine.stop("speech_onset", keep_listening=True))
-                await asyncio.wait_for(engine._cancel.wait(), 1)
+                await asyncio.wait_for(engine._cancel.wait(), HANG_S)
                 release.set()
-                await asyncio.wait_for(late.wait(), 3)
-                assert await asyncio.wait_for(cancel, 4)
-                result = await asyncio.wait_for(task, 4)
+                await asyncio.wait_for(late.wait(), HANG_S)
+                assert await asyncio.wait_for(cancel, HANG_S)
+                result = await asyncio.wait_for(task, HANG_S)
                 assert result["status"] == "stopped" and result["stop_reason"] == "speech_onset"
                 assert not await engine.send_message("yes")
                 rt.execute.assert_not_awaited()

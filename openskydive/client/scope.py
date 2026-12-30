@@ -12,6 +12,20 @@ from ..safety import downgrade_for_guide
 # The stock A abstention carries no question a user can answer in scope.
 STEP_ABSTENTION = "Please clarify the next step or identify a visible target."
 
+# Speech often opens with a hesitation. It must not change what the request permits.
+# Words that can also start a sentence count only before a pause.
+_HESITATION = re.compile(
+    r"\s*(?:(?:[嗯呃啊哦唔诶欸]+|(?:um+|uh+|erm*|hmm+)\b|(?:well|okay|ok|so|hey)(?=[\s,，])|(?:那个|就是|好的?)(?=[,，、…]))"
+    r"[\s,，、.。…]*)+",
+    re.I,
+)
+
+
+def _without_hesitation(text: str) -> str:
+    opening = _HESITATION.match(text)
+    return text[opening.end():] if opening else text
+
+
 _END_DRAWING = re.compile(
     r"(?:请|你|先)*(?:(?:退出|离开|结束|关闭|切出)(?:画画|绘画|绘图|画图|涂鸦|标注|桌面标注)模式|"
     r"(?:停止|结束|取消|别再|别|不再|不要再|不要|不用|不)(?:画画?|绘画|绘图|画图|涂鸦))(?:吧|了)?"
@@ -35,6 +49,7 @@ _WITHDRAWAL = re.compile(
 
 
 def _withdrawal_words(text: str) -> str:
+    text = _without_hesitation(text or "")
     if not text or len(text) > 100:
         return ""
     words = re.sub(r"[\s，,。.！!？?、；;…\ufe50\ufe51\ufe52\ufe54\ufe56\ufe57]+", " ", text.replace("’", "'")).strip()
@@ -50,6 +65,31 @@ def clear_annotations_requested(text: str) -> bool:
         r"|(?:please )?(?:clear|erase) (?:all |the |my )?(?:annotations|overlay marks|drawings)",
         _withdrawal_words(text), re.I,
     ))
+
+
+_DRAWN = r"(?:(?:[画畫]|[图圖][画畫]|涂鸦|塗鴉|标注|標註|[画畫]迹|[笔筆]迹)(?:的(?:东西|東西|[内內]容))?)"
+_ON_SCREEN = (r"(?:(?:屏幕|螢幕|桌面)(?:上|里|裡)?面?|[当當]前|所有|全部|[这這那](?:些|[个個]|幅|[张張])?|"
+              r"[刚剛](?:才|[刚剛])|之前|[画畫]好|的)*")
+_CLEAR = r"(?:清除|清空|清掉|清屏|擦掉|擦除|擦干[净淨])"
+_REMOVE = r"(?:去掉|拿掉|[删刪]掉|[删刪]除)"
+_EVERY = r"(?:都|全部?|[给給]我)*"
+# "Remove" must name the drawing, since on its own it can mean a file or a selection.
+_CLEAR_DRAWING = re.compile(
+    rf"(?:[请請]|麻[烦煩]|[帮幫]我|你|先|[现現]在)*(?:{_CLEAR}(?:一下)?(?:它[们們]?|{_ON_SCREEN}{_DRAWN}?)"
+    rf"|{_REMOVE}{_ON_SCREEN}{_DRAWN}"
+    rf"|把(?:它[们們]?|{_ON_SCREEN}{_DRAWN}?){_EVERY}{_CLEAR}|把{_ON_SCREEN}{_DRAWN}{_EVERY}{_REMOVE})(?:吧|了)?"
+    r"|(?:(?:please|now|just) )*(?:(?:clear|erase|wipe)(?: (?:it|that|this|them|everything|all))?"
+    r"|(?:clear|erase|wipe|remove|delete) (?:(?:all|of|the|my|your|this|that|these|those) )*"
+    r"(?:screen|overlay|drawings?|sketch(?:es)?|doodles?|marks|annotations?)"
+    r"(?: (?:off|from|on) (?:the |my )?(?:screen|desktop))?)(?: please| now)?",
+    re.I,
+)
+
+
+def clear_drawing_requested(text: str) -> bool:
+    """Accept a short request to clear. Use it only while a drawing is on the screen,
+    because a bare "clear" otherwise belongs to the application in front."""
+    return bool(_CLEAR_DRAWING.fullmatch(_withdrawal_words(text)))
 
 
 def drawing_withdrawal(text: str) -> bool:
@@ -77,6 +117,7 @@ _MARK = (
 )
 _WHERE_ZH = r"(?:在哪(?:里|儿|个位置)?|在什么位置)(?:呢|呀|啊)?[？?。！!\s]*$"
 _WHERE_EN = r"where (?:is|are)|where's"
+_POINT_EN = r"point (?:out|to|(?:an? )?arrows? (?:at|to))"
 _LOCATION_QUESTION = re.compile(rf"{_WHERE_ZH}|\b(?:{_WHERE_EN})\b", re.I)
 _TEXT_ONLY = re.compile(r"只(?:用|要|需)?(?:文字|口头|描述|告诉我)|\b(?:text only|verbally|in words)\b", re.I)
 _ZH_PROHIBITION = (
@@ -88,10 +129,10 @@ _READ_ONLY = re.compile(
     rf"|{_ZH_PROHIBITION}(?:[点點][击擊]|[点點]按|操作|[动動]鼠[标標]|[输輸]入|[键鍵]入|修改|[执執]行)"
     r"|^(?:please\s+)?(?:do not|don['’]t|never)\s+(?:actually\s+)?(?:press|hit|tap|enter|input)\b"
     r"|^(?:(?:请|麻烦|帮我|只需|只要|只|你能|能不能|给我|在屏幕上)\s*)*"
-    rf"(?:(?:把|将).{{1,100}}?)?(?:{_MARK}|标注|标出|圈出|圈一下|指出|指给我看|指一下|告诉我.{{0,100}}在哪|高亮|只读)"
+    rf"(?:(?:把|将).{{1,100}}?)?(?:{_MARK}|标注|标出|圈出|圈一下|圈起来|圈住|指出|指给我看|指一下|告诉我.{{0,100}}在哪|高亮|只读)"
     rf"|{_WHERE_ZH}"
     r"|^(?:(?:please|just|only|can you|could you)\s+)*"
-    rf"(?:{_MARK}|annotate|highlight|point (?:out|to)|circle|show me where|{_WHERE_EN}|read[ -]only)\b"
+    rf"(?:{_MARK}|annotate|highlight|{_POINT_EN}|circle|show me where|{_WHERE_EN}|read[ -]only)\b"
     r"|\b(?:do not|don['’]t|never|without)\s+(?:actually\s+)?(?:click|type|move|interact|operate|edit)\w*\b",
     re.IGNORECASE,
 )
@@ -104,7 +145,7 @@ _REPAIR = re.compile(
 )
 
 _LOCATE = re.compile(
-    rf"{_MARK}|指出|指给我看|指一下|圈出|圈一下|标出|标注|高亮|\b(point out|point to|annotate|highlight|circle|show me where)\b",
+    rf"{_MARK}|指出|指给我看|指一下|圈出|圈一下|圈起来|圈住|标出|标注|高亮|\b({_POINT_EN}|annotate|highlight|circle|show me where)\b",
     re.I,
 )
 _MULTIPLE = re.compile(r"和|[两二三四五六七八九十2-9]个|多个|所有|各个|分别|然后|再|并且|都|、|\b(and|then|both|each|all|every|icons|buttons|items)\b", re.I)
@@ -147,8 +188,14 @@ _RESUME_DRAWING = re.compile(
 
 
 def drawing_followup(text: str) -> bool:
-    request = _LITERAL.sub("\ufffc", text.strip())
+    request = _without_hesitation(_LITERAL.sub("\ufffc", text.strip()))
     return bool(_RESUME_DRAWING.search(request) and not _DRAW_IN_APP.search(request))
+
+
+def names_the_desktop(text: str) -> bool:
+    """Whether the request opens with an operation on the desktop or names an application to draw in."""
+    request = _without_hesitation(_LITERAL.sub("\ufffc", text.strip()))
+    return bool(_DESKTOP_REQUEST.search(request) or _DRAW_IN_APP.search(request))
 
 
 # Distinguish a mark on a control from a free sketch.
@@ -186,7 +233,7 @@ def _instruction(text: str) -> tuple[str, int]:
     masked = _LITERAL.sub(lambda m: "\ufffc" * len(m[0]), text)
     start = 0
     for cue in _REPAIR.finditer(masked):
-        replacement = masked[cue.end():cue.end() + 256]
+        replacement = _without_hesitation(masked[cue.end():cue.end() + 256])
         if _READ_ONLY.match(replacement) or _drawing_request(replacement):
             start = cue.end()
     return masked, start
@@ -200,11 +247,16 @@ class TaskScope:
     drawing: bool = False
     multi_location: bool = False
 
+    @property
+    def sketch(self) -> bool:
+        """A free drawing, as opposed to marks on the controls of an application."""
+        return self.drawing and not self.multi_location
+
     def restrict(self, user_text: str) -> TaskScope:
         instruction, start = _instruction(user_text)
         if self.read_only and _CANCEL_MARK.search(instruction):
             return TaskScope(read_only=True, single_location=False)
-        request = instruction[start:].strip()
+        request = _without_hesitation(instruction[start:]).strip()
         if self.drawing:
             head, *rest = re.split(r"[,，。.!！；;]+", request, maxsplit=1)
             if rest and drawing_withdrawal(head):

@@ -10,6 +10,8 @@ from openskydive.backends.base import ActionResult, Runtime
 from openskydive.config import Settings
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 class FakeServer:
     def __init__(self, *, split=False):
@@ -121,7 +123,7 @@ def test_codex_reuses_process_and_isolates_identical_tasks(monkeypatch):
     async def scenario():
         async with _engine(monkeypatch) as (engine, server, desktop):
             for _ in range(2):
-                result = await asyncio.wait_for(engine.run_task("Focus the address bar"), 5)
+                result = await asyncio.wait_for(engine.run_task("Focus the address bar"), HANG_S)
                 assert result["status"] == "done", result["events"]
                 assert (result["input_tokens"], result["output_tokens"]) == (20, 6)
                 assert not server.closed
@@ -138,10 +140,10 @@ def test_codex_does_not_dispatch_a_split_batch(monkeypatch):
     async def scenario():
         async with _engine(monkeypatch, split=True) as (engine, server, desktop):
             task = asyncio.create_task(engine.run_task("Put 2048 in the address bar"))
-            await asyncio.wait_for(server.waiting.wait(), 5)
+            await asyncio.wait_for(server.waiting.wait(), HANG_S)
             assert not desktop.inputs and not task.done()
             server.release()
-            result = await asyncio.wait_for(task, 5)
+            result = await asyncio.wait_for(task, HANG_S)
             assert result["status"] == "error", result["events"]
             assert desktop.inputs == []
             assert server.turns == ["t1"]

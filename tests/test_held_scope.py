@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from controller_fixture import CLICK, DONE, Script, desktop
+from time_limits import HANG_S
 from openskydive.actions import Action
 from openskydive.backends.virtual import VirtualRuntime
 
@@ -25,7 +26,7 @@ def test_hidden_chord_or_drag_is_rejected_before_new_input(transport, first, fol
         plan = Script([first], [follow], [CLICK], [DONE])
         async with desktop(transport, plan, policy="balanced") as (engine, rt):
             rt.execute = AsyncMock(wraps=VirtualRuntime.execute.__get__(rt))
-            result = await asyncio.wait_for(engine.run_task("Use the canvas"), 8)
+            result = await asyncio.wait_for(engine.run_task("Use the canvas"), HANG_S)
             events = result["events"]
             assert any(e["type"] == "error" and e["data"]["code"] == "held_input_conflict"
                        for e in events), [(e["type"], e["data"].get("code")) for e in events]
@@ -53,7 +54,7 @@ def test_explicit_full_chord_is_reviewed_after_release_and_stays_denied(transpor
                     assert engine.resolve_confirmation(False, data["request_id"])
 
             engine.broadcaster = deny
-            result = await asyncio.wait_for(engine.run_task("Use the canvas"), 8)
+            result = await asyncio.wait_for(engine.run_task("Use the canvas"), HANG_S)
             assert result["status"] == "stopped" and result["stop_reason"] == "action_declined"
             assert seen == [(((), False), "alt+f4")]
             assert [c.args[0].type for c in rt.execute.await_args_list] == ["key_down"]
@@ -70,7 +71,7 @@ def test_hold_added_by_an_event_listener_is_checked_at_dispatch(transport):
                     assert (await VirtualRuntime.execute(rt, Action("key_down", keys="alt"))).ok
 
             engine.broadcaster = change
-            result = await asyncio.wait_for(engine.run_task("Use the canvas"), 8)
+            result = await asyncio.wait_for(engine.run_task("Use the canvas"), HANG_S)
             assert any(e["type"] == "error" and e["data"]["code"] == "held_input_conflict"
                        for e in result["events"])
             rt.execute.assert_not_awaited()

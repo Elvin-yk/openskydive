@@ -79,6 +79,7 @@ export interface SkydiveShellBridge {
   onTogglePauseResume: (cb: () => void) => () => void;
   onToggleRecording: (cb: () => void) => () => void;
   onEmergencyStop: (cb: (data: { reason?: string }) => void) => () => void;
+  onClearDrawings?: (cb: () => void) => () => void;
   onSharingChanged?: (cb: (visible: boolean) => void) => () => void;
   onPinChanged: (cb: (pinned: boolean) => void) => () => void;
   onOverlayEvent: (cb: (payload: OverlayEventMessage) => void) => () => void;
@@ -117,6 +118,10 @@ export interface DaemonStatus {
   revision?: number;
   active: boolean;
   drawing?: boolean;
+  /** A free drawing, as opposed to marks on the controls of an application. */
+  sketch?: boolean;
+  /** Until then, short requests such as "bigger" or "undo" mean the last drawing. */
+  drawing_focus_until?: number;
   session_id: string | null;
   task: string | null;
   step: number;
@@ -413,6 +418,8 @@ export interface OverlayCanvasInfo {
 
 export interface OverlayItem {
   id?: string;
+  /** Part of a finished drawing, which stays until the user clears it. */
+  kept?: boolean;
   kind?: string;
   shape?: string;
   canvas_id?: string;
@@ -493,5 +500,7 @@ export interface TimelineItem {
   confidence?: number;
   chunkIndex?: number;
   chunkCount?: number;
+  /** A finished drawing, which the user can change by voice. */
+  drawn?: boolean;
   ts: number;
 }

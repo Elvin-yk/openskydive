@@ -10,6 +10,7 @@ import type {
   GatewayModelIdentity,
   GatewayReadiness,
   OverlayEventMessage,
+  OverlaySnapshot,
   ProviderTestResult,
   TimelineItem,
   TranscribeResult,
@@ -93,10 +94,23 @@ export function abstainedFilenameDraft(text: string, notice: TimelineItem | null
   };
 }
 
-export type SpeechOrigin = Pick<DaemonStatus, "state" | "session_id" | "revision"> & { review?: boolean };
+/** The service sends the time left, since the two clocks can differ. */
+function focusUntil(data: object): number {
+  const left = Number((data as { drawing_focus_ms?: unknown }).drawing_focus_ms);
+  return left > 0 ? Date.now() + left : 0;
+}
+
+export type SpeechOrigin = Pick<DaemonStatus, "state" | "session_id" | "revision" | "sketch" | "drawing_focus_until"> & {
+  review?: boolean;
+};
+
+/** A free drawing never operates the desktop, so the user can talk about it while it is made and right after. */
+export function aboutDrawing(origin: SpeechOrigin): boolean {
+  return origin.sketch === true || (origin.drawing_focus_until ?? 0) > Date.now();
+}
 
 export function interruptible(origin: SpeechOrigin): boolean {
-  return !!origin.session_id && (origin.state === "running" || origin.state === "waiting_confirmation");
+  return !!origin.session_id && !aboutDrawing(origin) && (origin.state === "running" || origin.state === "waiting_confirmation");
 }
 
 /** Pair local speech detection and ordered ASR events without assuming every endpoint has text. */
@@ -122,6 +136,7 @@ export class SpeechCapture {
     if (interrupt) this.reviewSession = current.session_id;
     this.origin = { state: current.state, session_id: current.session_id };
     if (current.session_id && current.revision !== undefined) this.origin.revision = current.revision;
+    if (aboutDrawing(current)) this.origin.sketch = true;
     // A cancellation can finish before the first transcript arrives. A
     // second phrase is still a correction, even for recorded uploads.
     if (review || (current.state === "idle" && this.reviewSession && this.reviewSession === current.session_id)) {
@@ -173,8 +188,16 @@ export class SpeechCapture {
   }
 }
 
-/** Only an idle utterance or the answer to a pending question can auto-send. */
-export function speechDisposition(origin: SpeechOrigin, current: SpeechOrigin | null, _hasDraft = false): "send" | "draft" | "discard" {
+/** Only an idle utterance or the answer to a pending question can auto-send.
+ *  A change to a drawing waits until that drawing is finished. */
+export function speechDisposition(
+  origin: SpeechOrigin, current: SpeechOrigin | null, _hasDraft = false,
+): "send" | "wait" | "draft" | "discard" {
+  if (origin.sketch && current && aboutDrawing(current) && !origin.review) {
+    if (current.state === "running") return "wait";
+    // Each change is a task of its own. The next one can begin before the last one ends.
+    if (current.state === "idle") return "send";
+  }
   if (!current || current.session_id !== origin.session_id) return "discard";
   if (origin.revision !== undefined && origin.revision !== current.revision) return "discard";
   if (origin.state === "idle" && current.state !== "idle") return "discard";
@@ -307,6 +330,7 @@ export class DaemonClient {
   private ready = false;
   private revision?: number;
   private wantFrames = false;
+  private kept: OverlaySnapshot | null = null;
 
   constructor(httpUrl: string, wsUrl: string, handlers: DaemonClientHandlers, token = "") {
     this.httpUrl = httpUrl.replace(/\/$/, "");
@@ -349,7 +373,7 @@ export class DaemonClient {
   }
 
   stop(reason = "user", keepListening = false, origin?: SpeechOrigin | null): boolean {
-    this.handlers.onOverlay({ kind: "clear" });
+    this.clearMarks();
     return this.send({
       type: "stop",
       reason,
@@ -386,8 +410,20 @@ export class DaemonClient {
     this.send({ type: "shell_focus", focused, ...(handOff && { hand_off: true }) });
   }
 
-  clearAnnotations(): void {
-    this.send({ type: "clear_annotations" });
+  clearAnnotations(): boolean {
+    return this.send({ type: "clear_annotations" });
+  }
+
+  private showScene(data: Record<string, unknown>): void {
+    const snapshot = data.snapshot as OverlaySnapshot | undefined;
+    const items = snapshot?.items?.filter((item) => item.kept) ?? [];
+    this.kept = snapshot && items.length ? { ...snapshot, items } : null;
+    this.handlers.onOverlay({ kind: "overlay_snapshot", ...data } as unknown as OverlayEventMessage);
+  }
+
+  /** Drop the marks of a task that starts, stops or fails. A finished drawing waits for the user. */
+  private clearMarks(): void {
+    this.handlers.onOverlay({ kind: "clear", ...(this.kept && { snapshot: this.kept }) });
   }
 
   setVoiceState(state: "idle" | "listening" | "speaking", utterance?: string): void {
@@ -645,7 +681,9 @@ export class DaemonClient {
       if (this.ws !== ws) return;
       this.ready = false;
       this.revision = undefined;
-      this.handlers.onOverlay({ kind: "clear" });
+      // The service sends the scene again when it reconnects.
+      this.kept = null;
+      this.clearMarks();
       this.handlers.onConnectionChange(false);
       if (!this.destroyed) {
         this.reconnectTimer = window.setTimeout(() => this.openSocket(), 1400);
@@ -674,10 +712,10 @@ export class DaemonClient {
   private handleMessage(msg: Record<string, unknown>): void {
     const mtype = msg.type;
     if (mtype === "snapshot") {
-      const data = msg.data as { status: DaemonStatus; settings: ClientSettings };
+      const data = msg.data as { status: DaemonStatus; settings: ClientSettings; overlay?: OverlaySnapshot | null };
       if (data?.status && data?.settings) {
         this.revision = data.settings.connection_revision;
-        this.handlers.onSnapshot(data.status, data.settings);
+        this.handlers.onSnapshot({ ...data.status, drawing_focus_until: focusUntil(data.status) }, data.settings);
         this.handlers.onConfirmRequest(data.status.confirmation || null);
         this.handlers.onOverlay({
           kind: "state",
@@ -685,6 +723,7 @@ export class DaemonClient {
           runtime: data.status.runtime,
           screen: data.status.screen,
         });
+        if (data.overlay?.items?.length) this.showScene({ snapshot: data.overlay });
         if (this.ws && !this.ready) {
           this.ready = true;
           this.handlers.onConnectionChange(true);
@@ -733,6 +772,8 @@ export class DaemonClient {
         state: st,
         active: st !== "idle",
         drawing: st !== "idle" && data.drawing === true,
+        sketch: st !== "idle" && data.sketch === true,
+        drawing_focus_until: focusUntil(data),
       };
       if (typeof data.session_id === "string") patch.session_id = data.session_id;
       if (typeof data.revision === "number") patch.revision = data.revision;
@@ -745,9 +786,9 @@ export class DaemonClient {
       // lifetime across successful completion and periodic idle snapshots.
       if (st === "idle") {
         this.handlers.onConfirmRequest(null);
-        if (data.status && data.status !== "done") this.handlers.onOverlay({ kind: "clear" });
+        if (data.status && data.status !== "done") this.clearMarks();
       } else if (st === "running" && patch.session_id && patch.task) {
-        this.handlers.onOverlay({ kind: "clear" });
+        this.clearMarks();
       }
       this.handlers.onOverlay({ kind: "state", state: st });
       return;
@@ -798,7 +839,7 @@ export class DaemonClient {
     }
 
     if (etype === "observation" && typeof data.drawing === "boolean") {
-      this.handlers.onStatusPatch({ drawing: data.drawing });
+      this.handlers.onStatusPatch({ drawing: data.drawing, sketch: data.sketch === true });
     }
 
     if (etype === "observation" && typeof data.control_hint_count === "number") {
@@ -943,7 +984,7 @@ export class DaemonClient {
     }
 
     if (etype === "overlay_snapshot") {
-      this.handlers.onOverlay({ kind: "overlay_snapshot", ...data } as unknown as OverlayEventMessage);
+      this.showScene(data);
       return;
     }
 
@@ -967,7 +1008,8 @@ export class DaemonClient {
     }
 
     if (etype === "annotation_clear") {
-      this.handlers.onOverlay({ kind: "clear" });
+      this.kept = null;
+      this.clearMarks();
       return;
     }
 
@@ -1020,11 +1062,14 @@ export class DaemonClient {
         : data.reason === "click_dispatched" && data.effect === "changed" ? t("The screen changed after the click. Check the actual result.")
         : data.reason === "click_dispatched" && data.effect === "unchanged" ? t("Clicked once, but no screen change was detected. Please check.")
         : data.reason === "click_dispatched" ? t("Sent one click. The actual result still needs checking.")
+        // The client carried these out itself, so there is nothing to check.
+        : data.reason === "drawing_changed" || data.reason === "annotation_clear" ? result
         : data.verification === "unknown" && data.reason !== "preview_only" ? t("Result needs checking · {result}", { result }) : result;
       this.handlers.onTimeline({
         id: `done-${now}-${Math.random()}`,
         kind: "done",
         text,
+        ...(data.sketch === true && { drawn: true }),
         ts: now,
       });
       this.handlers.onSpokenMessage?.(text);
@@ -1042,6 +1087,10 @@ export class DaemonClient {
         protection = t("Couldn't identify a single target, so nothing ran. Edit what you said and keep the full name and limits.");
       } else if (code === "edit_needs_phrase") {
         protection = t("Say the exact text to repeat, for example “copy blue sky in Notepad once more”. The clipboard was not used.");
+      } else if (code === "drawing_edit_unsupported") {
+        protection = t("This connection can't change part of a drawing. Resize, move or remove the whole drawing instead.");
+      } else if (code === "drawing_edit_failed") {
+        protection = t("The drawing was not changed. Say it another way.");
       } else if (code === "dictation_reply") {
         protection = t("The previous task has stopped. Say this typing instruction again on its own.");
       } else if (code === "dictation_destination") {
@@ -1145,7 +1194,7 @@ export class DaemonClient {
           default: protection = t("The front window is protected. Switch to the target window and try again.");
         }
       }
-      this.handlers.onOverlay({ kind: "clear" });
+      this.clearMarks();
       const beforeInput = ["control_state_target", "control_state_missing", "step_abstained"].includes(code)
         && data.cause === "spoken_target";
       const earlySpeech = ["dictation_incomplete", "dictation_destination", "dictation_ambiguous", "dictation_target",

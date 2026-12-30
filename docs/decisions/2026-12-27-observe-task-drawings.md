@@ -1,7 +1,7 @@
 # Give models feedback on the current drawing
 
 - **Date** 2026-12-27
-- **Status** Accepted. The [grouped annotation decision](2026-12-27-plan-desktop-annotations.md) updates feedback, capture and proposal limits.
+- **Status** Accepted. The [grouped annotation decision](2026-12-27-plan-desktop-annotations.md) updates feedback, capture and proposal limits. [Keep finished drawings until the user clears them](2026-12-29-keep-finished-drawings-until-cleared.md) replaces the timeout after completion.
 
 ## Context and evidence
 

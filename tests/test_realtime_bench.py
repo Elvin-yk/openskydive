@@ -17,6 +17,8 @@ from openskydive.actions import Action
 from openskydive.config import Settings
 from openskydive.providers.base import PlanContext, ProviderError
 
+from time_limits import HANG_S
+
 SIZE = (320, 180)
 SHEET = {
     "protocol_version": "0.3.0", "rules": "turn_based", "clock": "wall",
@@ -209,7 +211,7 @@ def test_direct_tide_episode(monkeypatch, capsys, tools, split, adaptive, focus)
             monkeypatch.setattr(bench, "flash_settings", lambda: settings)
             await asyncio.wait_for(bench.run(str(env.make_url("")).rstrip("/"), "episode-secret",
                                              split_low=split and not (adaptive or focus), adaptive=adaptive,
-                                             focus=focus), 5)
+                                             focus=focus), HANG_S)
         assert len(seen) == 4
         assert looks == [{}, {"acknowledge": "1"}, {"acknowledge": "2"}, {"acknowledge": "3"}]
         assert [x["basis_frame_id"] for x in inputs] == [f"private-frame-{i}" for i in (1, 2, 3)]
@@ -281,7 +283,7 @@ def test_unverified_or_premature_done_needs_new_evidence(monkeypatch):
         app.router.add_post("/local", chat)
         async with TestServer(app) as server:
             monkeypatch.setattr("openskydive.providers.openai_compat._chat_url", lambda _: str(server.make_url("/local")))
-            await asyncio.wait_for(bench.play(SHEET, call, notices(), bench.flash_settings()), 5)
+            await asyncio.wait_for(bench.play(SHEET, call, notices(), bench.flash_settings()), HANG_S)
         assert len(requests) == 8 and len(looks) == 4
         assert inputs == [{"type": "no_action"}] * 3
         assert "private-model-hint" not in repr(requests) + repr(events)
@@ -400,7 +402,7 @@ def test_stalled_review_consumes_frame_and_restarts_without_old_actions(monkeypa
         async with TestServer(app) as server:
             monkeypatch.setattr("openskydive.providers.openai_compat._chat_url", lambda _: str(server.make_url("/chat")))
             sheet = dict(SHEET, goal="Prepare the form. Confirm the second field.")
-            await asyncio.wait_for(bench.play(sheet, call, notices(), bench.flash_settings()), 6)
+            await asyncio.wait_for(bench.play(sheet, call, notices(), bench.flash_settings()), HANG_S)
         assert len(looks) == 9 and len(sent) == 10
         assert [(r["trigger"], r["verdict"]) for k, r in events if k == "review"] == [
             ("stalled", "incomplete"), ("done", "confirmed")]
@@ -483,7 +485,7 @@ def test_referee_cancels_pending_request(monkeypatch):
 
         monkeypatch.setenv("DEEPSEEK_API_KEY", "model-secret")
         monkeypatch.setattr(bench.EpisodeFlash, "stream_raw", stream)
-        await asyncio.wait_for(bench.play(SHEET, call, notices(), bench.flash_settings()), 5)
+        await asyncio.wait_for(bench.play(SHEET, call, notices(), bench.flash_settings()), HANG_S)
         assert cancelled.is_set() and paths == ["/look"]
 
     asyncio.run(exercise())
@@ -1331,7 +1333,7 @@ def test_feedback_rejects_before_dispatch_then_uses_a_fresh_frame(monkeypatch, f
                 sheet = dict(SHEET, action_types=sorted(set(SHEET["action_types"]) | {"scroll"}))
             else:
                 sheet = SHEET if fault == "browser_shortcut" else dict(SHEET, keys=[])
-            await asyncio.wait_for(bench.play(sheet, call, notices(), settings, focus="feedback"), 5)
+            await asyncio.wait_for(bench.play(sheet, call, notices(), settings, focus="feedback"), HANG_S)
         assert len(requests) == 2
         assert not any(r["role"] == "assistant" for r in requests[1]["messages"])
         assert looks == [{}, {"acknowledge": "1"}]
@@ -1513,7 +1515,7 @@ def test_invalid_steps_reobserve_once_before_recovery_or_stop(monkeypatch, steps
             settings = bench.flash_settings()
             settings.openai_tool_calling = not compact
             sheet = dict(SHEET, keys=[]) if split else SHEET
-            await asyncio.wait_for(bench.play(sheet, call, notices(), settings, adaptive=split), 5)
+            await asyncio.wait_for(bench.play(sheet, call, notices(), settings, adaptive=split), HANG_S)
         assert events[-1][0] == "referee"
         if recover:
             assert sum(event == "request" for event, _ in events) == 4
@@ -1561,10 +1563,10 @@ def test_controller_stop_keeps_referee_alive_without_dispatch(monkeypatch, code)
         play = bench.play(SHEET, forbidden, notices(), bench.flash_settings())
         if code in {"rate_limited", None}:
             with pytest.raises(RuntimeError, match="Agent or provider failure"):
-                await asyncio.wait_for(play, 3)
+                await asyncio.wait_for(play, HANG_S)
             assert "referee" not in events
         else:
-            await asyncio.wait_for(play, 3)
+            await asyncio.wait_for(play, HANG_S)
             assert events[-3:] == ["error", "controller", "referee"]
 
     asyncio.run(exercise())

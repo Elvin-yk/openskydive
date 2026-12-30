@@ -26,6 +26,8 @@ from openskydive.providers.codex import _output_schema
 from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_json_schema, _desktop_tool, _pixel_action_schema
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 class ScaledRuntime(VirtualRuntime):
     def __init__(self):
@@ -135,7 +137,7 @@ def test_scaled_observation_converts_a_model_point_once(gateway, format, kind):
                     task = "Draw a freehand stroke on the overlay" if kind == "ink" else "Click the center"
                     if grouped:
                         task = "把这七个错误标出来" if finish else "把这八个错误标出来"
-                    result = await asyncio.wait_for(engine.run_task(task), 8)
+                    result = await asyncio.wait_for(engine.run_task(task), HANG_S)
                     if format == "tool_content" and kind != "click":
                         # Even valid JSON content is not a draw call. A fresh
                         # attempt must keep the selected tool and paint nothing.

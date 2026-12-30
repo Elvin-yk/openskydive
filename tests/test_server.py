@@ -9,6 +9,8 @@ from openskydive.config import Settings
 from openskydive.server import create_app
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 def test_http_and_websocket_flow(tmp_path):
     async def main():
@@ -48,13 +50,14 @@ def test_http_and_websocket_flow(tmp_path):
             assert len(await r.read()) > 1000
 
             ws = await client.ws_connect("/ws")
-            snapshot = await ws.receive_json(timeout=3)
+            snapshot = await ws.receive_json(timeout=HANG_S)
             assert snapshot["type"] == "snapshot"
             assert snapshot["data"]["settings"]["provider"] == "mock"
+            assert snapshot["data"]["overlay"]["items"] == []
 
             frame_left = False
             for _ in range(30):
-                msg = await ws.receive(timeout=3)
+                msg = await ws.receive(timeout=HANG_S)
                 if msg.type == WSMsgType.TEXT:
                     payload = json.loads(msg.data)
                     if payload["type"] == "frame":
@@ -69,7 +72,7 @@ def test_http_and_websocket_flow(tmp_path):
             await ws.send_json({"type": "task", "text": "Write a note: server ws test"})
             done = False
             for _ in range(120):
-                msg = await ws.receive(timeout=5)
+                msg = await ws.receive(timeout=HANG_S)
                 if msg.type != WSMsgType.TEXT:
                     continue
                 payload = json.loads(msg.data)
@@ -88,7 +91,7 @@ def test_http_and_websocket_flow(tmp_path):
             approved = False
             finished = False
             for _ in range(200):
-                msg = await ws.receive(timeout=5)
+                msg = await ws.receive(timeout=HANG_S)
                 if msg.type != WSMsgType.TEXT:
                     continue
                 payload = json.loads(msg.data)

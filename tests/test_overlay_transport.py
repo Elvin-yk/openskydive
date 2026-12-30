@@ -14,6 +14,8 @@ from openskydive.backends.virtual import VirtualRuntime
 from openskydive.protocol.actions_v3 import action_v3_to_pixel, validate_v3_action
 from openskydive.protocol.actions_v3 import pixel_to_norm1000
 
+from time_limits import HANG_S
+
 
 def test_sanitize_overlay_snapshot_translates_monotonic_to_epoch():
     from openskydive.backends.base import sanitize_overlay_snapshot
@@ -87,7 +89,7 @@ def test_virtual_snapshot_and_agent_overlay_snapshot_event():
 
         engine.broadcaster = capture
         try:
-            res = await asyncio.wait_for(engine.run_task("Show two guide marks"), 5)
+            res = await asyncio.wait_for(engine.run_task("Show two guide marks"), HANG_S)
         finally:
             await engine.close()
             store.close()
@@ -183,7 +185,7 @@ def test_agent_auto_overlay_emits_move_trail_for_action_sequences():
 
         engine.broadcaster = capture
         try:
-            res = await asyncio.wait_for(engine.run_task("move the cursor"), 5)
+            res = await asyncio.wait_for(engine.run_task("move the cursor"), HANG_S)
         finally:
             await engine.close()
             store.close()
@@ -244,5 +246,11 @@ def test_tk_overlay_draws_layered_glass_brush(monkeypatch):
         assert any(c.get("dash") for c in lines)
         ovals = [c for c in calls if c["op"] == "oval"]
         assert len(ovals) >= 3
+
+        calls.clear()
+        snap = ov.snapshot()
+        ov._draw_snapshot(canvas, {**snap, "items": [{**item, "sketch": True} for item in snap["items"]]})
+        # A sketch shows only the requested paint.
+        assert [(c["op"], c.get("fill") or c.get("outline")) for c in calls[1:]] == [("line", "#3b82f6"), ("oval", "#ef4444")]
     finally:
         ov.close()

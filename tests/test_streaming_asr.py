@@ -25,6 +25,8 @@ from openskydive.gateway.streaming_asr import (
 )
 from openskydive.gateway.stt import GatewaySTT
 
+from time_limits import HANG_S
+
 
 @pytest.mark.parametrize("option,expected", [(None, True), ("0", False), ("off", False), ("1", True), ("unknown", True)])
 def test_sensevoice_formatting_is_an_explicit_process_option(monkeypatch, tmp_path, option, expected):
@@ -420,10 +422,10 @@ def test_stt_only_gateway_flush_ack_and_incomplete_pcm(monkeypatch):
                 await ws.send_json({"type": "flush"})
                 events = []
                 while not events or events[-1]["type"] != "flushed":
-                    events.append(await ws.receive_json(timeout=2))
+                    events.append(await ws.receive_json(timeout=HANG_S))
                 assert [e["type"] for e in events] == ["vad", "partial", "vad", "final", "flushed"]
                 await ws.send_bytes(b"\x01")
-                assert (await ws.receive_json(timeout=2))["type"] == "error"
+                assert (await ws.receive_json(timeout=HANG_S))["type"] == "error"
 
     asyncio.run(run())
 

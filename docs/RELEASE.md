@@ -1,19 +1,19 @@
 # Release guide
 
-OpenSkydive is a development preview. The [release workflow](../.github/workflows/release.yml) publishes the Python CLI, an unsigned Windows x64 portable client and an ad hoc signed macOS app for Apple silicon to GitHub Releases. See [D083](DECISIONS.md#d083--2026-12-22--gate-github-releases-on-tested-python-and-windows-packages). Model and dataset eligibility has a separate [training verifier](../training/verify_v2_release.py). This workflow never publishes to PyPI, npm or a model hub.
+OpenSkydive is a development preview. The [release workflow](../.github/workflows/release.yml) publishes the Python CLI, an unsigned Windows x64 installer and an ad hoc signed macOS app for Apple silicon to GitHub Releases. See [D083](DECISIONS.md#d083--2026-12-22--gate-github-releases-on-tested-python-and-windows-packages). Model and dataset eligibility has a separate [training verifier](../training/verify_v2_release.py). This workflow never publishes to PyPI, npm or a model hub.
 
 ## Try a build
 
-Download the archive for your platform and **SHA256SUMS** from the same release. From that directory, use `sha256sum --ignore-missing --check SHA256SUMS`, `shasum -a 256 <file>` on a Mac, or `Get-FileHash -Algorithm SHA256 <file>` in PowerShell and compare the value with the corresponding line. A checksum detects changed bytes. It does not establish the identity of the publisher.
+Download the file for your platform and **SHA256SUMS** from the same release. From that directory, use `sha256sum --ignore-missing --check SHA256SUMS`, `shasum -a 256 <file>` on a Mac, or `Get-FileHash -Algorithm SHA256 <file>` in PowerShell and compare the value with the corresponding line. A checksum detects changed bytes. It does not establish the identity of the publisher.
 
 | File | How to use it |
 | --- | --- |
-| `OpenSkydive-<version>-windows-x64.zip` | Extract the complete archive to a fresh directory. Run `Start Demo.cmd` first. It selects the virtual desktop and mock provider. `OpenSkydive.exe` uses the normal desktop mode, which can operate real applications. |
+| `OpenSkydive-<version>-windows-x64.msi` | Quit OpenSkydive if it is running, then open the MSI. It installs for the current user without administrator rights and replaces an installed version. In the Start menu, open **OpenSkydive Demo** first. It selects the virtual desktop and mock provider. **OpenSkydive** uses the normal desktop mode, which can operate real applications. Remove it under Settings → Apps. Your profile stays. |
 | `OpenSkydive-<version>-macos-arm64.dmg` | Open the image and drag OpenSkydive to Applications. Requires macOS 13 or later on Apple silicon. Open it once, then choose **Open Anyway** under System Settings → Privacy & Security. The guide offers a scripted demo and requests permissions one at a time. |
 | `openskydive-<version>-py3-none-any.whl` | In a clean Python 3.10+ environment, run `python -m pip install <wheel>` and `openskydive doctor --demo`. |
 | `openskydive-<version>.tar.gz` | Install with `python -m pip install <source-archive>` to build from the published Python sources. |
 
-The ZIP and the disk image include Electron, the compiled HUD, overlay, settings and first-run windows, an isolated Python runtime and the core wheel dependencies, including the offline voice engine. Its model is not included. The user downloads it once in Settings. The macOS app's ad hoc signature needs no Apple Developer account, for the maintainer or the user. macOS ties permissions to the signature. After an update, it can ask for Screen Recording and Accessibility again. Local model inference and browser automation require additional dependencies. For an existing configured environment, set `OPENSKYDIVE_PYTHON` to its Python executable with a matching OpenSkydive version. No credentials, training data or model weights belong in these files.
+The installer and the disk image include Electron, the compiled HUD, overlay, settings and first-run windows, an isolated Python runtime and the core wheel dependencies, including the offline voice engine. Its model is not included. The user downloads it once in Settings. The macOS app's ad hoc signature needs no Apple Developer account, for the maintainer or the user. macOS ties permissions to the signature. After an update, it can ask for Screen Recording and Accessibility again. Local model inference and browser automation require additional dependencies. For an existing configured environment, set `OPENSKYDIVE_PYTHON` to its Python executable with a matching OpenSkydive version. No credentials, training data or model weights belong in these files.
 
 ## Test installation without publishing
 
@@ -76,36 +76,39 @@ alongside the X11/AT-SPI dependencies and runs
 `/usr/bin/python3 -m benchmarks.linux_wayland_smoke` after
 `benchmarks.linux_atspi_smoke`.
 
-### Windows portable rollback
+### Windows installation and rollback
 
-Use `python scripts/check_install.py --portable PATH_TO_TRUSTED_ZIP` on
+Use `python scripts/check_install.py --installer PATH_TO_TRUSTED_MSI` on
 Windows x64 to exercise a package from this checkout. This **runs code**
-from both packages. The [baseline](https://github.com/wr-web/openskydive/releases/tag/v0.1.0)
+from both packages and installs the MSI for the current user, so use a
+disposable account. It stops if OpenSkydive is already installed. The [baseline](https://github.com/wr-web/openskydive/releases/tag/v0.1.0)
 is pinned by SHA-256. A matching local ZIP in `dist/v0.1.0` avoids a
 download. An unexpected local digest fails before extraction.
 
-The [Windows check](DECISIONS.md#d124--2026-12-23--check-windows-portable-rollback-with-the-shipped-baseline)
-installs the two bundles in temporary folders side by side, including a
-path with spaces and Unicode. It starts each embedded Python CLI and
-daemon against one disposable Guide profile. It removes the candidate
-before opening the original again, then removes the original and checks
-saved preferences and the marker file. The check reads packaged entry
-points and the reported module paths. It does not launch the Electron
-windows, capture the screen, connect to a model or test physical devices.
-For a manual rollback, exit the app and use the old, intact folder.
-Never overlay a new archive on top of the old installation.
+The [Windows check](decisions/2026-12-28-install-windows-with-a-per-user-msi.md)
+extracts the original ZIP and unpacks the MSI in temporary folders,
+including a path with spaces and Unicode. It then installs the MSI in its
+normal location and compares every file with the unpacked copy. Each
+embedded Python CLI and daemon runs against one disposable Guide profile.
+The uninstall must remove the program folder, the Start menu entries and
+the interface modules that `comtypes` writes. The original then opens
+again, and the saved preferences and marker file must be unchanged. The
+check does not launch the Electron windows, capture the screen, connect
+to a model, test physical devices or replace one MSI with another.
+For a manual rollback, quit the app and open the earlier MSI. Versions up
+to 0.1.3 are ZIP files. Uninstall first, then extract one to a new folder.
 
 ### Packaged Windows renderer
 
 The [Windows package builder](#reproduce-the-windows-package-job) runs a
-separate Electron check on the newly built ZIP before staging (see the
+separate Electron check on the unpacked MSI before staging (see the
 [decision record](decisions/2026-12-26-gate-windows-packaging-on-complete-ui-suites.md)).
-In a disposable folder outside the extracted package it starts a copy of
+In a disposable folder outside the unpacked application it starts a copy of
 the runtime with a [test main process](../desktop/tests/portable-smoke.cjs).
 Only that disposable copy uses the test entry point. The production
-archive retains `electron/main.cjs`, and its [shared HTTP server](../desktop/electron/ui-server.cjs),
-preload, built pages and Python daemon come directly from the extracted
-package. The hidden sandboxed windows use a fresh profile, receive an
+package retains `electron/main.cjs`, and its [shared HTTP server](../desktop/electron/ui-server.cjs),
+preload, built pages and Python daemon come directly from the unpacked
+application. The hidden sandboxed windows use a fresh profile, receive an
 ephemeral loopback daemon origin and token matching production IPC, and
 deny all permission, device, navigation, and new-window requests.
 
@@ -124,7 +127,7 @@ A timeout, exit error or missing completion marker fails the build and
 terminates both the renderer copy and daemon. The test uses the virtual
 desktop only. It does not exercise the production main process, tray,
 Windows focus, system shortcuts, microphone or model. The
-[rollback check](#windows-portable-rollback) remains independent.
+[installation check](#windows-installation-and-rollback) remains independent.
 
 ## Rehearse before tagging
 
@@ -144,13 +147,13 @@ Windows focus, system shortcuts, microphone or model. The
 
 Restrict the creation of `v*` tags to trusted maintainers. After review, create a new matching tag at the reviewed commit and push just that tag. A new tag runs the same CI and builds fresh artifacts. Tag deletion, updates, branch pushes and pull requests cannot publish through this workflow.
 
-The Windows job builds the wheel from the source distribution, checks metadata and contents, installs each in a new environment, and runs the CLI outside the checkout. It then extracts the portable ZIP, checks renderer assets and Electron scripts, runs a simulated task, and checks that the local daemon reports the expected version and virtual runtime.
+The Windows job builds the wheel from the source distribution, checks metadata and contents, installs each in a new environment, and runs the CLI outside the checkout. It then builds the MSI, unpacks it, compares every file with the bundle, checks renderer assets and Electron scripts, runs a simulated task, and checks that the local daemon reports the expected version and virtual runtime.
 
 The final job alone has repository write access. It downloads the same run's artifact by ID, verifies the transfer digests and the four files against the Windows and macOS manifests, and confirms that the remote tag still names the tested commit. [GitHub CLI](https://cli.github.com/manual/gh_release_create) creates a release with generated notes. Prereleases cannot become Latest. No separate publishing secret is needed.
 
 - For a transient failure, inspect the logs and check for an existing release or an incomplete draft before rerunning. The workflow never overwrites a published release or moves a tag.
 - To stop publication, disable the Release workflow. Withdraw a broken release, retain the previous good build, and use a new version for the fix.
-- To roll back locally, exit the client and start the previous extracted directory or reinstall the previous wheel in a fresh environment. Keep the user profile and credentials separate from the program files. Back up the profile before testing a different version.
+- To roll back locally, exit the client and open the previous MSI or disk image, or reinstall the previous wheel in a fresh environment. Keep the user profile and credentials separate from the program files. Back up the profile before testing a different version.
 
 ## Reproduce the macOS image
 
@@ -167,7 +170,7 @@ python scripts/release_macos.py --out dist/release-macos
 
 ## Reproduce the Windows package job
 
-Use a clean checkout on Windows x64, CPython 3.13 in an isolated build environment and Node.js 22.12+. Run from the repository root. The output directory must be empty. Omitting `--tag` checks all four version locations without requiring a Git tag.
+Use a clean checkout on Windows x64, CPython 3.13 in an isolated build environment, Node.js 22.12+ and a .NET SDK. Run from the repository root. The output directory must be empty. Omitting `--tag` checks all four version locations without requiring a Git tag.
 
 ```powershell
 npm --prefix desktop ci --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org/ --replace-registry-host=always
@@ -178,4 +181,4 @@ python -m pip install build==1.6.1 twine==7.0.0
 python scripts/release.py --out dist/release
 ```
 
-[The builder](../scripts/release.py) checks the [CPython embeddable ZIP](https://www.python.org/downloads/release/python-31317/) against the published SHA-256 and [Electron](https://www.electronjs.org/docs/latest/tutorial/application-distribution) against the checksums in the locked npm package. When changing the runtime or dependencies, resolve the wheel with `python -m pip download --only-binary=:all: --dest build/wheels <wheel>` in an empty directory on the target platform. Review every dependency, update [the Windows lock](../scripts/windows-runtime.txt) with `python -m pip hash <dependency-wheel>` for each third-party wheel, and repeat the rehearsal. The portable app resolves dependencies only from these verified wheels and the newly built OpenSkydive wheel.
+[The builder](../scripts/release.py) checks the [CPython embeddable ZIP](https://www.python.org/downloads/release/python-31317/) against the published SHA-256 and [Electron](https://www.electronjs.org/docs/latest/tutorial/application-distribution) against the checksums in the locked npm package. When changing the runtime or dependencies, resolve the wheel with `python -m pip download --only-binary=:all: --dest build/wheels <wheel>` in an empty directory on the target platform. Review every dependency, update [the Windows lock](../scripts/windows-runtime.txt) with `python -m pip hash <dependency-wheel>` for each third-party wheel, and repeat the rehearsal. The app resolves dependencies only from these verified wheels and the newly built OpenSkydive wheel. The builder also installs [WiX](https://docs.firegiant.com/wix/) from NuGet into its temporary folder and compiles [the installer definition](../scripts/windows-installer.wxs).

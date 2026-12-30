@@ -265,7 +265,7 @@ function resolvePythonExecutable() {
       : path.join(process.resourcesPath, "python", "bin", "python3");
     if (!fs.existsSync(bundled)) {
       throw new Error(process.platform === "win32"
-        ? "Bundled Python is missing. Extract the complete OpenSkydive archive again."
+        ? "Bundled Python is missing. Install OpenSkydive again."
         : "Bundled Python is missing. Install OpenSkydive again from the disk image.");
     }
     return bundled;
@@ -415,11 +415,24 @@ async function ensureDaemonRunning() {
   throw new Error(t("Couldn't start the local service. Check the Python environment, port and run mode."));
 }
 
+function remoteVisibilityFile() {
+  return path.join(app.getPath("userData"), "remote-visibility");
+}
+
+function remoteVisibilitySaved() {
+  try {
+    return fs.readFileSync(remoteVisibilityFile(), "utf8").trim() === "1";
+  } catch {
+    return false;
+  }
+}
+
 function configureCaptureVisibility() {
   // Only a daemon launched by this shell receives its PID for local filtering.
   // Preserve explicit launch choices, including sharing just the orb.
-  if (RUN_MODE === "real" && process.platform === "win32" && daemonProc?.pid &&
-      !CAPTURE_FLAGS.some(key => process.env[key] !== undefined)) {
+  if (RUN_MODE !== "real" || !daemonProc?.pid || CAPTURE_FLAGS.some(key => process.env[key] !== undefined)) return;
+  // Windows starts visible. macOS starts private until the user turns the switch on.
+  if (process.platform === "win32" || (process.platform === "darwin" && remoteVisibilitySaved())) {
     shareHud = shareOverlay = shareSettings = true;
   }
 }
@@ -1094,6 +1107,14 @@ function setRemoteVisibility(visible, setup = false) {
   }
   shareHud = shareOverlay = shareSettings = visible;
   shareSetup = setup;
+  if (process.platform === "darwin") {
+    // The setup guide is left out, so it needs a new choice after each start.
+    try {
+      fs.writeFileSync(remoteVisibilityFile(), visible ? "1\n" : "0\n");
+    } catch {
+      dialog.showErrorBox("OpenSkydive", t("Could not save this choice. It applies until you quit OpenSkydive."));
+    }
+  }
   refreshTrayMenu();
   for (const win of [hudWin, settingsWin]) {
     if (win && !win.isDestroyed()) {
@@ -1135,6 +1156,14 @@ function refreshTrayMenu() {
 const trayTip = () => (process.platform === "darwin"
   ? "OpenSkydive" : t("OpenSkydive · Click to type · Right-click for the menu"));
 
+// A finished drawing covers every window until someone clears it, so both menus offer that.
+const clearDrawingsItem = () => ({
+  label: t("Clear drawings from the screen"),
+  click: () => {
+    if (hudWin && !hudWin.isDestroyed()) hudWin.webContents.send("hud:clear-drawings");
+  },
+});
+
 function buildTrayMenu() {
   const visible = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isVisible());
   const pinned = Boolean(hudWin && !hudWin.isDestroyed() && hudWin.isAlwaysOnTop());
@@ -1158,6 +1187,7 @@ function buildTrayMenu() {
         }
       },
     },
+    clearDrawingsItem(),
     { type: "separator" },
     permissionsItem(),
     { type: "separator" },
@@ -1402,6 +1432,7 @@ function setupIpc() {
 
     template.push(
       { type: "separator" },
+      clearDrawingsItem(),
       permissionsItem(),
       {
         label: t("Settings…"),
@@ -1583,7 +1614,8 @@ function setupIpc() {
         return;
       }
     } else if (kind === "clear" || kind === "annotation_clear") {
-      if (overlaySceneUntil !== null) overlaySceneUntil = 0;
+      const kept = overlaySnapshotInfo(payload, now).persistent;
+      if (kept || overlaySceneUntil !== null) overlaySceneUntil = kept ? Infinity : 0;
       overlayHintUntil = 0;
     } else {
       return;

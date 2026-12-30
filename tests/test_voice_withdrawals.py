@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from controller_fixture import CLICK, DONE, Script, desktop
+from time_limits import HANG_S
 from openskydive.client.scope import TaskScope, standalone_withdrawal
 
 
@@ -44,7 +45,7 @@ def test_withdrawal_never_reaches_shortcuts_observation_or_a_provider(transport,
             engine._try_l0_local_commands = AsyncMock(wraps=shortcut)
             for words in CASES["withdraw"]:
                 for source, reason in (("voice", "voice_stop"), ("text", "user")):
-                    result = await asyncio.wait_for(engine.run_task(words, source=source), 3)
+                    result = await asyncio.wait_for(engine.run_task(words, source=source), HANG_S)
                     assert (result["status"], result["stop_reason"]) == ("stopped", reason), (words, source)
                     assert not any(
                         e["type"] in {"observation", "done", "confirm_request"} for e in result["events"]
@@ -55,7 +56,7 @@ def test_withdrawal_never_reaches_shortcuts_observation_or_a_provider(transport,
             engine._try_l0_local_commands.assert_not_awaited()
 
             # Starting another real instruction must still be possible.
-            result = await asyncio.wait_for(engine.run_task("Click Cancel"), 3)
+            result = await asyncio.wait_for(engine.run_task("Click Cancel"), HANG_S)
             assert result["status"] == "done"
             rt.execute.assert_awaited_once()
 
@@ -75,7 +76,7 @@ def test_prohibition_rejects_input_even_if_the_model_clicks(transport, task):
         for source in ("text", "voice"):
             script = Script([CLICK], [DONE])
             async with desktop(transport, script, policy="permissive") as (engine, rt):
-                await asyncio.wait_for(engine.run_task(task, source=source), 3)
+                await asyncio.wait_for(engine.run_task(task, source=source), HANG_S)
                 assert engine.session.scope.read_only
                 assert all(call.args[0].type == "annotate" for call in rt.execute.await_args_list)
 
@@ -94,7 +95,7 @@ def test_traditional_action_commands_are_not_treated_as_prohibitions(transport, 
         for source in ("text", "voice"):
             script = Script([CLICK], [DONE])
             async with desktop(transport, script, policy="permissive") as (engine, rt):
-                result = await asyncio.wait_for(engine.run_task(task, source=source), 3)
+                result = await asyncio.wait_for(engine.run_task(task, source=source), HANG_S)
                 assert result["status"] == "done"
                 assert not engine.session.scope.read_only
                 rt.execute.assert_awaited_once()
@@ -119,7 +120,7 @@ def test_typing_prohibition_blocks_a_model_type_action(transport, task):
         for source in ("voice", "text"):
             model = Script([{"type": "type", "text": "sample"}], [DONE])
             async with desktop(transport, model, policy="permissive") as (engine, rt):
-                await asyncio.wait_for(engine.run_task(task, source=source), 4)
+                await asyncio.wait_for(engine.run_task(task, source=source), HANG_S)
                 assert engine.session.scope.read_only
                 assert model.requests and model.requests[0].metadata["read_only"]
                 assert [call.args[0].type for call in rt.execute.await_args_list] == ["annotate"]
@@ -137,7 +138,7 @@ def test_quoted_instructions_reach_the_planner_and_remain_literal(transport, tas
         for source in ("voice", "text"):
             model = Script([{"type": "type", "text": literal}], [DONE])
             async with desktop(transport, model, policy="permissive") as (engine, rt):
-                await asyncio.wait_for(engine.run_task(task, source=source), 4)
+                await asyncio.wait_for(engine.run_task(task, source=source), HANG_S)
                 assert model.requests[0].task == task
                 assert not engine.session.scope.read_only
                 rt.execute.assert_awaited_once()
@@ -189,12 +190,12 @@ def test_keyboard_withdrawal_during_a_request_never_restarts_inference(transport
         script = LateClick()
         async with desktop(transport, script, policy="permissive") as (engine, rt):
             task = asyncio.create_task(engine.run_task("Click Notes"))
-            await asyncio.wait_for(started.wait(), 3)
+            await asyncio.wait_for(started.wait(), HANG_S)
             try:
-                assert await asyncio.wait_for(engine.send_message(message), 4)
+                assert await asyncio.wait_for(engine.send_message(message), HANG_S)
             finally:
                 release.set()
-            result = await asyncio.wait_for(task, 3)
+            result = await asyncio.wait_for(task, HANG_S)
             assert result["status"] == "stopped" and result["stop_reason"] == "user"
             assert len(script.requests) == 1
             rt.execute.assert_not_awaited()
@@ -220,7 +221,7 @@ def test_withdrawing_an_answer_cannot_become_a_fresh_action(transport, local, an
                     accepted.append(await engine.send_message(answer, source="voice"))
 
             engine.broadcaster = reply
-            result = await asyncio.wait_for(engine.run_task("Find a column"), 4)
+            result = await asyncio.wait_for(engine.run_task("Find a column"), HANG_S)
             assert accepted == [True]
             if answer == "ID":
                 assert len(script.requests) > 1
@@ -262,7 +263,7 @@ def test_step_abstained_marks_spoken_draft_only_for_unrevised_first_voice_turn(t
                     assert await engine.send_message("first.txt", source="voice") is True
 
             engine.broadcaster = hook
-            result = await asyncio.wait_for(engine.run_task("Select report.txt", source=source), 4)
+            result = await asyncio.wait_for(engine.run_task("Select report.txt", source=source), HANG_S)
             errors = [e["data"] for e in result["events"] if e["type"] == "error"]
             assert len(errors) == 1
             error = errors[0]

@@ -13,6 +13,7 @@ from openskydive.protocol.actions_v3 import ACTIONS_SCHEMA_VERSION, COORDINATE_S
 from openskydive.ui_elements import Control, ControlSnapshot
 
 from controller_fixture import CLICK, DONE, Script, assisted, desktop
+from time_limits import HANG_S
 
 
 def read_report(root):
@@ -43,7 +44,7 @@ def test_link_only_later_recorded_observations(tmp_path, transport, receipt):
         async with desktop(transport, plan, record_trajectory=True, policy="permissive") as (engine, rt):
             engine._recordings_dir = tmp_path
             rt.execute.return_value = ActionResult(receipt == "acknowledged", "private failure", cancelled=receipt == "cancelled")
-            await asyncio.wait_for(engine.run_task("Inspect the private demo"), 4)
+            await asyncio.wait_for(engine.run_task("Inspect the private demo"), HANG_S)
             report = read_report(tmp_path)
             first = report["steps"][0]
             assert first["planner"] == ("direct" if transport == "direct" else "step")
@@ -68,7 +69,7 @@ def test_read_only_projection_and_guide_never_create_input_evidence(tmp_path, tr
     async def scenario():
         async with desktop(transport, Script([CLICK], [DONE]), record_trajectory=True, policy="guide") as (engine, rt):
             engine._recordings_dir = tmp_path
-            await asyncio.wait_for(engine.run_task("Where is Notes? Point only, do not click."), 4)
+            await asyncio.wait_for(engine.run_task("Where is Notes? Point only, do not click."), HANG_S)
             row = read_report(tmp_path)["steps"][0]
             assert row["proposal"]["type"] == "click" and row["selected"]["type"] == "annotate"
             assert row["attempted"] is row["receipt"] is None
@@ -118,7 +119,7 @@ def test_local_key_never_attaches_a_frame_or_keystroke_to_evidence(tmp_path, tra
         async with desktop(transport, Script(), record_trajectory=True) as (engine, rt):
             engine._recordings_dir = tmp_path
             engine.settings.local_fast_commands = True
-            await asyncio.wait_for(engine.run_task("press up"), 4)
+            await asyncio.wait_for(engine.run_task("press up"), HANG_S)
             rt.execute.assert_awaited_once()
             row, end = read_report(tmp_path)["steps"]
             assert end["proposal"] == {"type": "done"} and not end["model_completion"]
@@ -160,7 +161,7 @@ def test_client_stop_reason_is_attached_without_inventing_an_input(tmp_path, tra
                     assert engine.resolve_confirmation(False, event["data"]["request_id"])
 
             engine.broadcaster = answer
-            result = await asyncio.wait_for(engine.run_task("Inspect the private demo"), 5)
+            result = await asyncio.wait_for(engine.run_task("Inspect the private demo"), HANG_S)
             assert result["status"] == "stopped"
             rt.execute.assert_not_awaited()
             report = read_report(tmp_path)

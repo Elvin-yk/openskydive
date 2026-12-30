@@ -13,6 +13,8 @@ from openskydive.backends.base import ActionResult, Runtime
 from openskydive.config import Settings
 from openskydive.store import Store
 
+from time_limits import HANG_S
+
 
 class RecordingRuntime(Runtime):
     def __init__(self, size, *, fail=False):
@@ -246,7 +248,7 @@ def test_direct_response_must_succeed_before_the_first_action(protocol, stream, 
             runtime, store = RecordingRuntime((960, 540)), Store(":memory:")
             controller = _controller(protocol, str(server.make_url("/")), runtime, store, stream)
             try:
-                result = await asyncio.wait_for(controller.run_task("Interact with the canvas"), 8)
+                result = await asyncio.wait_for(controller.run_task("Interact with the canvas"), HANG_S)
                 assert "private detail" not in json.dumps(result["events"])
                 if fault:
                     assert result["status"] == "error" and len(requests) == 1 and not runtime.inputs
@@ -306,16 +308,16 @@ def test_stop_while_awaiting_terminal_event_discards_the_visible_prefix(protocol
             controller = _controller(protocol, str(server.make_url("/")), runtime, store, stream, broadcaster=collect)
             runner = asyncio.create_task(controller.run_task("Interact with the canvas"))
             try:
-                await asyncio.wait_for(pending.wait(), 5)
+                await asyncio.wait_for(pending.wait(), HANG_S)
                 if takeover:
                     runtime.pos = (120, 150)
-                    await asyncio.wait_for(taken.wait(), 3)
-                assert await asyncio.wait_for(controller.stop(), 3)
+                    await asyncio.wait_for(taken.wait(), HANG_S)
+                assert await asyncio.wait_for(controller.stop(), HANG_S)
                 release.set()
-                result = await asyncio.wait_for(runner, 3)
+                result = await asyncio.wait_for(runner, HANG_S)
                 assert result["status"] == "stopped" and len(requests) == 1
                 assert not runtime.inputs and not any(e["type"] == "action" for e in result["events"])
-                assert (await asyncio.wait_for(controller.run_task("Inspect the canvas"), 5))["status"] == "done"
+                assert (await asyncio.wait_for(controller.run_task("Inspect the canvas"), HANG_S))["status"] == "done"
                 assert not runtime.inputs and len(requests) == 2
             finally:
                 release.set()
@@ -352,7 +354,7 @@ def test_step_provider_applies_the_same_boundary_to_final_transcripts(protocol, 
                 openai_tool_calling=False, openai_json_format="pixel",
             ))
             async with desktop("gateway", provider, vision_only=True) as (controller, runtime):
-                result = await asyncio.wait_for(controller.run_task("Interact with the canvas", source="voice"), 8)
+                result = await asyncio.wait_for(controller.run_task("Interact with the canvas", source="voice"), HANG_S)
                 if fault:
                     assert result["status"] == "error" and len(requests) == 1
                     runtime.execute.assert_not_awaited()

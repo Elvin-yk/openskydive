@@ -9,6 +9,8 @@ import pytest
 
 from benchmarks.hud_replay import hud, isolated_renderer, measure, start_speech
 
+from time_limits import HANG_MS, HANG_S
+
 pytestmark = pytest.mark.skipif(os.getenv("OPENSKYDIVE_TEST_HUD") != "1", reason="Requires a built HUD and Playwright")
 
 
@@ -166,7 +168,7 @@ def test_open_socket_without_its_snapshot_cannot_start_input(monkeypatch, reconn
             if reconnect:
                 block = True
                 await page.evaluate("rig.disconnect()")
-            await asyncio.wait_for(delivered.wait(), 6)
+            await asyncio.wait_for(delivered.wait(), HANG_S)
             await page.wait_for_function("rig.toggle && rig.sockets.at(-1).readyState === WebSocket.OPEN")
             await page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
             await page.evaluate("rig.toggle()")
@@ -193,7 +195,7 @@ def test_open_socket_without_its_snapshot_cannot_start_input(monkeypatch, reconn
 async def _manual_close(test):
     """Wait for the peer to receive flush with no final or acknowledgement sent yet."""
     await start_speech(test)
-    await asyncio.wait_for(test.speech.media.wait(), 3)
+    await asyncio.wait_for(test.speech.media.wait(), HANG_S)
     await test.page.evaluate("""() => {
         rig.finals = 0;
         rig.audio.addEventListener("message", e => {
@@ -201,7 +203,7 @@ async def _manual_close(test):
         });
         rig.toggle();
     }""")
-    await asyncio.wait_for(test.speech.flush_requested.wait(), 3)
+    await asyncio.wait_for(test.speech.flush_requested.wait(), HANG_S)
     await test.page.wait_for_function("rig.stopped === 1 && document.querySelector('.mic-btn.busy:not(.recording)')")
     assert await test.page.evaluate("rig.audio.readyState === WebSocket.OPEN && !rig.sent.length")
     return test.speech.peer
@@ -396,7 +398,7 @@ def test_delayed_partial_stop_cannot_affect_newer_task(ended):
         async with hud(auto=True) as test:
             page = test.page
             await start_speech(test)
-            await asyncio.wait_for(test.speech.media.wait(), 3)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
             peer = test.speech.peer
             await page.evaluate("""() => {
                 rig.partials = 0;
@@ -410,7 +412,7 @@ def test_delayed_partial_stop_cannot_affect_newer_task(ended):
             await peer.send_json({"type": "vad", "speaking": True})
             if ended:
                 await peer.send_json({"type": "vad", "speaking": False})
-            res_a = await asyncio.wait_for(task_a, 4)
+            res_a = await asyncio.wait_for(task_a, HANG_S)
             assert res_a["status"] == "stopped" and res_a["stop_reason"] == "speech_onset"
             await page.wait_for_function("rig.events.filter(e => e === 'stop_requested').length === 1")
             test.engine.settings.policy = "auto"
@@ -418,7 +420,7 @@ def test_delayed_partial_stop_cannot_affect_newer_task(ended):
             test.model.inference.clear()
             task_b = asyncio.create_task(test.engine.run_task('Type "second"'))
             try:
-                await asyncio.wait_for(test.model.inference.wait(), 4)
+                await asyncio.wait_for(test.model.inference.wait(), HANG_S)
                 await page.wait_for_function("rig.events.filter(e => e === 'task').length === 2")
                 await peer.send_json({"type": "partial", "text": "stop"})
                 await page.wait_for_function("rig.partials === 1")
@@ -438,7 +440,7 @@ def test_orphan_partial_stop_after_consumed_endpoint_cannot_stop_newer_task():
         async with hud(auto=True) as test:
             page = test.page
             await start_speech(test)
-            await asyncio.wait_for(test.speech.media.wait(), 3)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
             peer = test.speech.peer
             await page.evaluate("""() => {
                 rig.partials = 0;
@@ -452,11 +454,11 @@ def test_orphan_partial_stop_after_consumed_endpoint_cannot_stop_newer_task():
             test.model.hold = True
             test.model.inference.clear()
             task_a = asyncio.create_task(test.engine.run_task('Type "first"'))
-            await asyncio.wait_for(test.model.inference.wait(), 4)
+            await asyncio.wait_for(test.model.inference.wait(), HANG_S)
             await page.wait_for_function("rig.events.filter(e => e === 'task').length === 1")
             await test.speech.finish("first note")
             await page.wait_for_function("rig.finals === 1")
-            res_a = await asyncio.wait_for(task_a, 4)
+            res_a = await asyncio.wait_for(task_a, HANG_S)
             assert res_a["status"] == "stopped" and res_a["stop_reason"] == "speech_onset"
             await page.wait_for_function("rig.events.filter(e => e === 'stop_requested').length === 1")
             await test.draft.wait_for(state="visible")
@@ -465,7 +467,7 @@ def test_orphan_partial_stop_after_consumed_endpoint_cannot_stop_newer_task():
             test.model.inference.clear()
             task_b = asyncio.create_task(test.engine.run_task('Type "second"'))
             try:
-                await asyncio.wait_for(test.model.inference.wait(), 4)
+                await asyncio.wait_for(test.model.inference.wait(), HANG_S)
                 await page.wait_for_function("rig.events.filter(e => e === 'task').length === 2")
                 await peer.send_json({"type": "partial", "text": "stop"})
                 await page.wait_for_function("rig.partials === 1")
@@ -486,7 +488,7 @@ def test_valid_partial_stop_on_same_task_keeps_stream_open(delivery):
         async with hud(auto=True) as test:
             page = test.page
             await start_speech(test)
-            await asyncio.wait_for(test.speech.media.wait(), 3)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
             peer = test.speech.peer
             await page.evaluate("""() => {
                 rig.partials = 0;
@@ -498,7 +500,7 @@ def test_valid_partial_stop_on_same_task_keeps_stream_open(delivery):
             test.model.inference.clear()
             task = asyncio.create_task(test.engine.run_task('Type "first"'))
             try:
-                await asyncio.wait_for(test.model.inference.wait(), 4)
+                await asyncio.wait_for(test.model.inference.wait(), HANG_S)
                 await page.wait_for_function("rig.events.filter(e => e === 'task').length === 1")
                 # Start an utterance on the same task with a real matching origin;
                 # use partial "stop" on the active task after speech_onset cannot double-stop.
@@ -530,10 +532,10 @@ def test_valid_partial_stop_on_same_task_keeps_stream_open(delivery):
                 await peer.send_json({"type": "partial", "text": "stop"})
                 await page.wait_for_function("rig.partials === 1")
                 if delivery:
-                    res = await asyncio.wait_for(task, 4)
+                    res = await asyncio.wait_for(task, HANG_S)
                     assert res["status"] == "stopped" and res["stop_reason"] == "voice_stop"
                 else:
-                    await page.get_by_text("Voice stop was not delivered. Press Stop", exact=False).wait_for(timeout=3000)
+                    await page.get_by_text("Voice stop was not delivered. Press Stop", exact=False).wait_for(timeout=HANG_MS)
                     assert not task.done() and not await page.get_by_text("Stopped by voice", exact=False).count()
                     await page.evaluate("delete rig.control.readyState")
                 assert await page.evaluate("rig.audio.readyState === WebSocket.OPEN")
@@ -555,11 +557,11 @@ def test_orphan_stop_during_manual_close_cannot_stop_active_task(kind, existing)
             try:
                 if existing:
                     await start_speech(test)
-                    await asyncio.wait_for(test.speech.media.wait(), 3)
+                    await asyncio.wait_for(test.speech.media.wait(), HANG_S)
                     test.model.hold = True
                     test.model.inference.clear()
                     task = asyncio.create_task(test.engine.run_task('Type "active"'))
-                    await asyncio.wait_for(test.model.inference.wait(), 4)
+                    await asyncio.wait_for(test.model.inference.wait(), HANG_S)
                     await page.wait_for_function("rig.events.filter(e => e === 'task').length === 1")
                     await page.evaluate("""() => {
                         rig.finals = 0;
@@ -571,7 +573,7 @@ def test_orphan_stop_during_manual_close_cannot_stop_active_task(kind, existing)
                         });
                         rig.toggle();
                     }""")
-                    await asyncio.wait_for(test.speech.flush_requested.wait(), 3)
+                    await asyncio.wait_for(test.speech.flush_requested.wait(), HANG_S)
                     await page.wait_for_function("rig.stopped === 1 && document.querySelector('.mic-btn.busy:not(.recording)')")
                     peer = test.speech.peer
                 else:
@@ -585,7 +587,7 @@ def test_orphan_stop_during_manual_close_cannot_stop_active_task(kind, existing)
                     test.model.hold = True
                     test.model.inference.clear()
                     task = asyncio.create_task(test.engine.run_task('Type "active"'))
-                    await asyncio.wait_for(test.model.inference.wait(), 4)
+                    await asyncio.wait_for(test.model.inference.wait(), HANG_S)
                     await page.wait_for_function("rig.events.filter(e => e === 'task').length === 1")
                 await peer.send_json({"type": kind, "text": "stop"})
                 if kind == "partial":
@@ -623,7 +625,7 @@ def test_hud_recording_toggle_confirms_daemon_state_before_showing_success(tmp_p
             await test.page.locator(".orb-record-dot").wait_for(state="detached")
             assert not test.engine.recording_active and not test.engine.settings.record_trajectory
             await test.decline.click()
-            result = await asyncio.wait_for(task, 3)
+            result = await asyncio.wait_for(task, HANG_S)
             assert result["status"] == "stopped"
             await test.page.get_by_text("You denied this step. The task has stopped.", exact=True).first.wait_for()
             assert not list((tmp_path / "recordings").glob("*/trajectory.jsonl"))
@@ -639,7 +641,7 @@ def test_hud_refusal_ends_at_the_rejected_step(transport):
             test.engine.settings.policy = "strict"
             task = asyncio.create_task(test.engine.run_task('Type "draft"'))
             await test.decline.click()
-            result = await asyncio.wait_for(task, 4)
+            result = await asyncio.wait_for(task, HANG_S)
             assert result["status"] == "stopped" and len(test.model.tasks) == 1
             assert not test.desktop.notes_text
             await test.page.get_by_text("You denied this step. The task has stopped.", exact=True).first.wait_for()
@@ -676,7 +678,7 @@ def test_control_names_are_preserved_in_the_unsent_hud_draft(words):
     async def scenario():
         async with hud(auto=False) as test:
             await start_speech(test)
-            await asyncio.wait_for(test.speech.media.wait(), 3)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
             await test.speech.finish(words)
             await test.page.wait_for_function("t => document.querySelector('.pill-input').value === t", arg=words)
             assert await test.page.evaluate("rig.stopped === 0 && !rig.sent.length")
@@ -700,12 +702,12 @@ def test_final_withdrawal_stops_the_current_question_before_sending_an_answer(tr
             original = asyncio.create_task(test.engine.run_task("Choose one window"))
             await test.page.wait_for_function("rig.events.includes('ask')")
             if mode == "stream":
-                await asyncio.wait_for(test.speech.media.wait(), 3)
+                await asyncio.wait_for(test.speech.media.wait(), HANG_S)
                 await test.speech.finish(stream_words)
             else:
                 test.speech.transcript = file_words
                 await test.page.evaluate("rig.feed(0.4, 8); rig.feed(0, 24)")
-            result = await asyncio.wait_for(original, 5)
+            result = await asyncio.wait_for(original, HANG_S)
             assert result["status"] == "stopped" and result["stop_reason"] == "voice_stop"
             await test.page.wait_for_function("rig.events.includes('stop_requested')")
             assert await test.page.evaluate("rig.stopped === 0")
@@ -736,7 +738,7 @@ def test_voice_stop_after_answer_and_mouse_takeover(monkeypatch, transport, cont
         async with hud(transport) as test:
             page = test.page
             await start_speech(test)
-            await asyncio.wait_for(test.speech.media.wait(), 3)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
             # Hold the outgoing stop so we can check the HUD before the daemon responds.
             await page.evaluate("""() => {
                 const socket = rig.sockets.filter(s => s !== rig.audio).at(-1);
@@ -760,33 +762,33 @@ def test_voice_stop_after_answer_and_mouse_takeover(monkeypatch, transport, cont
                 await page.wait_for_function("rig.events.includes('ask')")
                 await test.draft.fill("Notes")
                 await test.draft.press("Enter")
-                await page.wait_for_function("rig.paused", timeout=4000)
+                await page.wait_for_function("rig.paused", timeout=HANG_MS)
                 assert await page.evaluate("rig.paused.reason") == "mouse_takeover"
                 if control == "resumed_onset":
                     assert await test.engine.resume()
-                    await page.wait_for_function("rig.resumed", timeout=4000)
+                    await page.wait_for_function("rig.resumed", timeout=HANG_MS)
                     await test.speech.peer.send_json({"type": "vad", "speaking": True})
-                    result = await asyncio.wait_for(original, 4)
+                    result = await asyncio.wait_for(original, HANG_S)
                     assert result["status"] == "stopped" and result["stop_reason"] == "speech_onset"
                     assert await page.evaluate("[rig.paused.revision, rig.resumed.revision, rig.interrupt.reply_revision]") == [1, 1, 1]
                     assert await page.evaluate("rig.interrupt.session_id === rig.paused.session_id")
                     assert await page.evaluate("[rig.sent, rig.actions]") == [["message", "speech_interrupt"], []]
                     return
                 await test.speech.finish("stop")
-                await page.wait_for_function("rig.stop?.type === 'stop'", timeout=4000)
+                await page.wait_for_function("rig.stop?.type === 'stop'", timeout=HANG_MS)
                 assert await page.evaluate("[rig.paused.revision, rig.stop.reply_revision]") == [1, 1]
                 assert await page.evaluate("rig.stop.session_id === rig.paused.session_id && rig.stop.keep_listening")
                 await page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 assert not await page.get_by_text("Stopped by voice", exact=False).count()
                 await page.evaluate("stale => rig.deliver(stale)", control == "stale_stop")
                 if control == "stale_stop":
-                    await page.get_by_text("The task changed. Press Stop to stop it manually.", exact=False).first.wait_for(timeout=3000)
+                    await page.get_by_text("The task changed. Press Stop to stop it manually.", exact=False).first.wait_for(timeout=HANG_MS)
                     assert not await page.get_by_text("Stopped by voice", exact=False).count()
                     assert test.engine.state == "paused" and not original.done()
                 else:
-                    result = await asyncio.wait_for(original, 4)
+                    result = await asyncio.wait_for(original, HANG_S)
                     assert result["status"] == "stopped" and result["stop_reason"] == "voice_stop"
-                    await page.get_by_text("Stopped by voice", exact=False).first.wait_for(timeout=3000)
+                    await page.get_by_text("Stopped by voice", exact=False).first.wait_for(timeout=HANG_MS)
                 assert await page.evaluate("[rig.sent, rig.actions, rig.stopped]") == [["message"], [], 0]
             finally:
                 if not original.done():
@@ -809,7 +811,7 @@ def test_old_transcript_partial_and_final_cannot_stop_the_next_question(monkeypa
         monkeypatch.setattr(AgentEngine, "_run_turns", ask_twice)
         async with hud("gateway") as test:
             await start_speech(test)
-            await asyncio.wait_for(test.speech.media.wait(), 3)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
             original = asyncio.create_task(test.engine.run_task("Choose an item"))
             await test.page.wait_for_function("rig.events.includes('ask')")
             await test.page.evaluate("""() => {
@@ -828,7 +830,7 @@ def test_old_transcript_partial_and_final_cannot_stop_the_next_question(monkeypa
             assert await test.page.evaluate("rig.stopped === 0 && !rig.sent.length")
             assert test.engine.state == "waiting_user" and test.engine.session.revision == 1
             await test.speech.finish("ID")
-            assert (await asyncio.wait_for(original, 4))["status"] == "done"
+            assert (await asyncio.wait_for(original, HANG_S))["status"] == "done"
             assert await test.page.evaluate("rig.sent") == ["message"]
 
     asyncio.run(scenario())
@@ -845,7 +847,7 @@ def test_hud_onset_cancels_review_and_keeps_the_next_final_as_a_draft(mode):
             await test.page.evaluate("rig.feed(0.4, 2)")
             assert not original.done() and not await test.page.evaluate("rig.sent.length")
             await test.page.evaluate("rig.feed(0.4, 1)")
-            result = await asyncio.wait_for(original, 3)
+            result = await asyncio.wait_for(original, HANG_S)
             assert result["status"] == "stopped" and result["stop_reason"] == "speech_onset"
             await test.decline.wait_for(state="hidden")
             if mode == "stream":
@@ -909,7 +911,7 @@ def test_hud_closes_capture_on_transcription_failure_or_route_change(reason):
     async def scenario():
         async with hud() as test:
             await start_speech(test)
-            await asyncio.wait_for(test.speech.media.wait(), 3)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
             await test.speech.peer.send_json({"type": "partial", "text": "unfinished input"})
             if reason == "connection":
                 assert await test.page.evaluate("""async () => (await fetch('/api/settings', {
@@ -1014,7 +1016,7 @@ def test_whisper_retains_paused_clauses_in_one_unsent_draft(transport, end):
             await test.page.evaluate("n => rig.feed(.4, n)", 1 if end == "transient" else 7)
             await test.page.evaluate("rig.toggle()" if end == "explicit" else "rig.feed(0, 23)")
             await test.page.wait_for_function("t => document.querySelector('.pill-input').value === t", arg=text,
-                                              timeout=5000)
+                                              timeout=HANG_MS)
             assert test.speech.bytes > 32000
             assert await test.page.evaluate("""performance.getEntriesByType('resource').filter(
                 r => new URL(r.name).pathname === '/api/audio/transcribe').length""") == 1
@@ -1041,10 +1043,10 @@ def test_a_new_task_during_a_wav_pause_can_still_be_interrupted_on_resumed_speec
             await test.page.evaluate("rig.feed(.4, 2)")
             assert not original.done() and not await test.page.evaluate("rig.sent.length")
             await test.page.evaluate("rig.feed(.4, 1)")
-            assert (await asyncio.wait_for(original, 4))["stop_reason"] == "speech_onset"
+            assert (await asyncio.wait_for(original, HANG_S))["stop_reason"] == "speech_onset"
             await test.page.evaluate("rig.feed(.4, 4); rig.feed(0, 23)")
             await test.page.wait_for_function("t => document.querySelector('.pill-input').value === t",
-                                              arg=test.speech.transcript, timeout=5000)
+                                              arg=test.speech.transcript, timeout=HANG_MS)
             assert await test.page.evaluate("rig.sent") == ["speech_interrupt"]
             assert not test.desktop.notes_text and len(test.model.tasks) == 1
 
@@ -1066,7 +1068,7 @@ def test_wav_continuation_during_transcription_is_held_even_on_a_fresh_connectio
             uploads.append(len(await request.read()))
             if len(uploads) == 1:
                 pending.set()
-                await asyncio.wait_for(release.wait(), 5)
+                await asyncio.wait_for(release.wait(), HANG_S)
                 return web.json_response({"text": "Do not submit the form."}, status=200 if first == "success" else 503)
             second.set()
             return web.json_response({"text": continuation})
@@ -1075,11 +1077,11 @@ def test_wav_continuation_during_transcription_is_held_even_on_a_fresh_connectio
         async with hud(mode="whisper", transport=transport, auto=True, policy="strict") as test:
             await start_speech(test)
             await test.page.evaluate("rig.feed(.4, 8); rig.feed(0, 26)")
-            await asyncio.wait_for(pending.wait(), 3)
+            await asyncio.wait_for(pending.wait(), HANG_S)
             await test.page.evaluate("rig.feed(.4, 8); rig.feed(0, 26)")
             assert len(uploads) == 1
             release.set()
-            await asyncio.wait_for(second.wait(), 3)
+            await asyncio.wait_for(second.wait(), HANG_S)
             await test.page.wait_for_function("!document.querySelector('.mic-btn.busy')")
             assert await test.page.evaluate("rig.sent") == []
             assert await test.draft.input_value() == continuation
@@ -1167,17 +1169,17 @@ def test_hud_abstention_holds_continuations_and_selects_only_the_original_name(t
         async with hud(transport, policy="strict") as test:
             test.model.gesture = {"type": "ask", "text": STEP_ABSTENTION}
             await start_speech(test)
-            await asyncio.wait_for(test.speech.media.wait(), 4)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
             request = 'Select "初稿📄.txt" without opening it.'
             target = "初稿📄.txt"
             await test.speech.finish(request)
             await test.page.wait_for_function("rig.events.includes('session_end')")
             assert test.engine.stop_reason == "step_abstained"
-            await test.page.get_by_text("Couldn't decide the next step, so it stopped.", exact=False).first.wait_for(timeout=4000)
+            await test.page.get_by_text("Couldn't decide the next step, so it stopped.", exact=False).first.wait_for(timeout=HANG_MS)
             edit_button = test.page.get_by_role("button", name=f"Edit what I said · {request}")
-            await edit_button.wait_for(timeout=2000)
+            await edit_button.wait_for(timeout=HANG_MS)
             ext_button = test.page.get_by_role("button", name="Edit extension · .txt")
-            await ext_button.wait_for(timeout=2000)
+            await ext_button.wait_for(timeout=HANG_MS)
             assert await test.page.evaluate("rig.sent") == ["task"]
             assert await test.page.evaluate("rig.actions") == []
             assert len(test.model.tasks) == 1 and not test.desktop.notes_text
@@ -1197,7 +1199,7 @@ def test_hud_abstention_holds_continuations_and_selects_only_the_original_name(t
             assert _utf16_len(target) == len(target) + 1  # Emoji is a UTF-16 surrogate pair.
             # A late continuation while listening must stay out of the restored draft and never auto-send.
             await test.speech.finish("delete that file")
-            await test.page.get_by_text("Draft kept.", exact=False).first.wait_for(timeout=3000)
+            await test.page.get_by_text("Draft kept.", exact=False).first.wait_for(timeout=HANG_MS)
             assert await test.page.evaluate("document.querySelector('.pill-input').value") == request
             assert await test.page.evaluate("rig.sent") == ["task"]
             assert await test.page.evaluate("rig.actions") == []
@@ -1223,12 +1225,12 @@ def test_hud_abstention_after_manual_close_keeps_review_across_mic_restarts(tran
             await page.wait_for_function("rig.events.includes('session_end')")
             assert test.engine.stop_reason == "step_abstained"
             edit = page.get_by_role("button", name=f"Edit what I said · {request}")
-            await edit.wait_for(timeout=3000)
+            await edit.wait_for(timeout=HANG_MS)
             await start_speech(test)
             if cancel_close:
                 test.speech.flush_requested.clear()
                 await page.evaluate("rig.toggle()")
-                await asyncio.wait_for(test.speech.flush_requested.wait(), 3)
+                await asyncio.wait_for(test.speech.flush_requested.wait(), HANG_S)
                 await page.evaluate("rig.toggle()")
                 await page.wait_for_function("rig.audio.readyState === WebSocket.CLOSED")
                 await start_speech(test)
@@ -1268,7 +1270,7 @@ def test_hud_abstention_extension_and_guards(transport, case):
             else:
                 test.model.gesture = {"type": "ask", "text": STEP_ABSTENTION}
             await start_speech(test)
-            await asyncio.wait_for(test.speech.media.wait(), 4)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
             request = 'Select "初稿📄.txt" without opening it.'
             target = "初稿📄.txt"
             await test.speech.finish(request)
@@ -1277,14 +1279,14 @@ def test_hud_abstention_extension_and_guards(transport, case):
             ext_button = test.page.get_by_role("button", name="Edit extension · .txt")
             if case == "post_input":
                 assert test.engine.stop_reason == "unverified_result"
-                await test.page.get_by_text("The action was tried, but the result couldn't be verified.", exact=False).first.wait_for(timeout=4000)
+                await test.page.get_by_text("The action was tried, but the result couldn't be verified.", exact=False).first.wait_for(timeout=HANG_MS)
                 assert await edit_button.count() == 0
                 assert await ext_button.count() == 0
                 assert len(await test.page.evaluate("rig.actions")) == 1
                 return
             assert test.engine.stop_reason == "step_abstained"
-            await edit_button.wait_for(timeout=2000)
-            await ext_button.wait_for(timeout=2000)
+            await edit_button.wait_for(timeout=HANG_MS)
+            await ext_button.wait_for(timeout=HANG_MS)
             if case == "extension":
                 await ext_button.click()
                 selection = await test.page.evaluate(
@@ -1306,10 +1308,10 @@ def test_hud_abstention_extension_and_guards(transport, case):
                 assert await ext_button.count() == 0
                 assert await test.draft.input_value() == "my own draft"
                 await test.draft.fill("")
-                await edit_button.wait_for(timeout=2000)
+                await edit_button.wait_for(timeout=HANG_MS)
                 # Even before clicking Edit, a late continuation is held as a draft and never auto-sent.
                 await test.speech.finish("delete that file")
-                await test.page.get_by_text("Transcript kept as a draft.", exact=False).first.wait_for(timeout=3000)
+                await test.page.get_by_text("Transcript kept as a draft.", exact=False).first.wait_for(timeout=HANG_MS)
                 assert await test.draft.input_value() == "delete that file"
                 assert await edit_button.count() == 0
                 assert await ext_button.count() == 0
@@ -1329,7 +1331,7 @@ def test_stream_endpoint_rearms_local_interruption_before_local_silence(transpor
         async with hud(transport, policy="strict") as test:
             test.model.hold = stage == "inference"
             await start_speech(test)
-            await asyncio.wait_for(test.speech.media.wait(), 3)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
             await test.page.evaluate("rig.feed(0.4, 8); rig.feed(0, 10)")  # 427 ms < the local 550 ms
             instruction = 'Type "North Star"' if stage == "review" else "type: earlier proposal"
             if endpoint == "vad":
@@ -1337,18 +1339,18 @@ def test_stream_endpoint_rearms_local_interruption_before_local_silence(transpor
             else:
                 await test.speech.peer.send_json({"type": "final", "text": instruction})
             if stage == "review":
-                await test.decline.wait_for(timeout=3500)
+                await test.decline.wait_for(timeout=HANG_MS)
             else:
-                await asyncio.wait_for(test.model.inference.wait(), 4)
+                await asyncio.wait_for(test.model.inference.wait(), HANG_S)
             await test.page.evaluate("rig.feed(0.4, 2)")
             assert test.engine.active and await test.page.evaluate("rig.sent") == ["task"]
             await test.page.evaluate("rig.feed(0.4, 1)")
             try:
-                await test.page.wait_for_function("rig.events.includes('session_end')", timeout=2000)
+                await test.page.wait_for_function("rig.events.includes('session_end')", timeout=HANG_MS)
                 assert test.engine.stop_reason == "speech_onset"
                 await test.speech.finish("new instruction to review")
                 await test.page.wait_for_function("document.querySelector('.pill-input').value === 'new instruction to review'",
-                                                  timeout=3000)
+                                                  timeout=HANG_MS)
                 assert not test.desktop.notes_text and not await test.page.evaluate("rig.actions.length")
                 assert await test.page.evaluate("rig.sent") == ["task", "speech_interrupt"]
                 assert test.model.late == int(stage == "inference")
@@ -1413,7 +1415,7 @@ def test_quiet_interruption_can_stop_but_never_open_an_utterance_or_approve(mode
             async def feed(script):
                 # Keep synthetic bursts below one second of buffered PCM.
                 if mode == "stream":
-                    await test.page.wait_for_function("!rig.audio.bufferedAmount", timeout=3000)
+                    await test.page.wait_for_function("!rig.audio.bufferedAmount", timeout=HANG_MS)
                     assert await test.page.evaluate("rig.audio.readyState === WebSocket.OPEN")
                 await test.page.evaluate(script)
 
@@ -1426,7 +1428,7 @@ def test_quiet_interruption_can_stop_but_never_open_an_utterance_or_approve(mode
                 test.engine.run_task('Type "Blue Bird"', source="voice")
             )
             try:
-                await test.decline.wait_for(timeout=4000)
+                await test.decline.wait_for(timeout=HANG_MS)
                 await feed("rig.feed(.007, 12)")
                 await feed("rig.feed(0, 14); rig.feed(.006, 1); rig.feed(.012, 1); rig.feed(.007, 1)")
                 assert not pending.done() and not await test.page.evaluate("rig.sent.length")
@@ -1434,7 +1436,7 @@ def test_quiet_interruption_can_stop_but_never_open_an_utterance_or_approve(mode
                 assert not pending.done() and not await test.page.evaluate("rig.sent.length")
                 await feed("rig.feed(.0018, 1, 200); rig.feed(0, 12)")
                 await feed("rig.feed(0, 12)")
-                result = await asyncio.wait_for(asyncio.shield(pending), timeout=4)
+                result = await asyncio.wait_for(asyncio.shield(pending), timeout=HANG_S)
                 assert result["status"] == "stopped" and result["stop_reason"] == "speech_onset"
                 assert await test.page.evaluate("rig.sent") == ["speech_interrupt"]
                 if mode == "whisper":
@@ -1443,7 +1445,7 @@ def test_quiet_interruption_can_stop_but_never_open_an_utterance_or_approve(mode
                 else:
                     await test.speech.finish(test.speech.transcript)
                 await test.page.wait_for_function("text => document.querySelector('.pill-input').value === text",
-                                                  arg=test.speech.transcript, timeout=4000)
+                                                  arg=test.speech.transcript, timeout=HANG_MS)
                 assert await test.page.evaluate("rig.sent") == ["speech_interrupt"]
                 assert len(test.model.tasks) == 1 and not test.desktop.notes_text
             finally:
@@ -1477,7 +1479,7 @@ def test_real_desktop_yield_focus_unmount_clears_voice_draft(monkeypatch):
             original = asyncio.create_task(test.engine.run_task('Type "rain"', source="voice"))
             await test.decline.wait_for()
             await test.page.evaluate("rig.feed(0.4, 3)")
-            assert (await asyncio.wait_for(original, 3))["stop_reason"] == "speech_onset"
+            assert (await asyncio.wait_for(original, HANG_S))["stop_reason"] == "speech_onset"
             await test.speech.finish("Open browser")
             await test.page.wait_for_function("document.querySelector('.pill-input')?.value === 'Open browser'")
 
@@ -1490,7 +1492,7 @@ def test_real_desktop_yield_focus_unmount_clears_voice_draft(monkeypatch):
             # A fresh idle spoken command must auto-send instead of getting trapped as a draft.
             await test.page.evaluate("rig.feed(0, 14); rig.feed(0.4, 3)")
             await test.speech.finish("Second command")
-            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 2", timeout=4000)
+            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 2", timeout=HANG_MS)
             await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length >= 3")
             assert len(test.model.tasks) == 3
 
@@ -1507,7 +1509,7 @@ def test_voice_cancel_clear_button_and_collapse_reset_voice_draft():
                 task = asyncio.create_task(test.engine.run_task('Type "rain"', source="voice"))
                 await test.decline.wait_for()
                 await test.page.evaluate("rig.feed(0.4, 3)")
-                assert (await asyncio.wait_for(task, 3))["stop_reason"] == "speech_onset"
+                assert (await asyncio.wait_for(task, HANG_S))["stop_reason"] == "speech_onset"
                 await test.decline.wait_for(state="hidden")
                 await test.speech.finish(text)
                 await test.page.wait_for_function("t => document.querySelector('.pill-input')?.value === t", arg=text)
@@ -1519,7 +1521,7 @@ def test_voice_cancel_clear_button_and_collapse_reset_voice_draft():
             await test.page.wait_for_function("document.querySelector('.pill-input')?.value === ''")
             await test.page.evaluate("rig.feed(0, 14); rig.feed(0.4, 3)")
             await test.speech.finish("Fresh command")
-            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 1", timeout=4000)
+            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 1", timeout=HANG_MS)
             await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length >= 2")
 
             # (b) Clicking .clear-input-btn clears a voice draft.
@@ -1531,7 +1533,7 @@ def test_voice_cancel_clear_button_and_collapse_reset_voice_draft():
             await clear_btn.wait_for(state="detached")
             await test.page.evaluate("rig.feed(0, 14); rig.feed(0.4, 3)")
             await test.speech.finish("After clear")
-            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 2", timeout=4000)
+            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 2", timeout=HANG_MS)
             await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length >= 4")
 
             # (c) Escape clears an unedited voice draft so the next idle command auto-sends even with mic live.
@@ -1540,7 +1542,7 @@ def test_voice_cancel_clear_button_and_collapse_reset_voice_draft():
             await test.page.locator(".orb-popover").wait_for(state="detached")
             await test.page.evaluate("rig.feed(0, 14); rig.feed(0.4, 3)")
             await test.speech.finish("After unedited escape")
-            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 3", timeout=4000)
+            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 3", timeout=HANG_MS)
             await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length >= 6")
 
             # Editing a voice draft marks it edited, so Escape preserves it.
@@ -1563,16 +1565,16 @@ def test_balanced_policy_hands_free_voice_bypasses_sticky_drafts_and_protects_ma
             test.model.hold = True
             await start_speech(test)
             original = asyncio.create_task(test.engine.run_task("Hold task"))
-            await asyncio.wait_for(test.model.inference.wait(), 4)
+            await asyncio.wait_for(test.model.inference.wait(), HANG_S)
             await test.page.wait_for_function("rig.events.includes('observation')")
 
             # Interrupting a running task under balanced policy auto-sends once stopped and idle.
             await test.page.evaluate("rig.feed(0.4, 3)")
-            assert (await asyncio.wait_for(original, 3))["stop_reason"] == "speech_onset"
+            assert (await asyncio.wait_for(original, HANG_S))["stop_reason"] == "speech_onset"
             await test.page.wait_for_function("rig.events.includes('session_end')")
             test.model.hold = False
             await test.speech.finish("Open browser")
-            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 1", timeout=4000)
+            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 1", timeout=HANG_MS)
             await test.page.wait_for_function("rig.events.filter(e => e === 'session_end').length >= 2")
             assert await test.draft.input_value() == ""
 
@@ -1590,7 +1592,7 @@ def test_balanced_policy_hands_free_voice_bypasses_sticky_drafts_and_protects_ma
             test.speech.transcript = 'Type "Paused ok"'
             # Pause ~682 ms (550 ms < 682 ms < 900 ms) and resume in the same WAV: balanced auto-sends.
             await test.page.evaluate("rig.feed(.4, 9); rig.feed(0, 16); rig.feed(.4, 6); rig.feed(0, 23)")
-            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 1", timeout=5000)
+            await test.page.wait_for_function("rig.sent.filter(m => m === 'task').length === 1", timeout=HANG_MS)
             await test.page.wait_for_function("rig.events.includes('session_end')")
             assert test.desktop.notes_text == "Paused ok"
 
@@ -1619,4 +1621,60 @@ def test_strict_whisper_resumed_pause_across_session_change_never_auto_sends():
             assert len(test.model.tasks) == 1
             assert not test.desktop.notes_text
 
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("ending", ["done", "stop", "error"])
+def test_speech_during_a_drawing_waits_for_it(ending):
+    """Changes said early run in order when the drawing is finished. Otherwise they never reach the desktop."""
+    async def scenario():
+        async with hud(auto=True) as test:
+            page, engine = test.page, test.engine
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def draw(ctx):
+                test.model.tasks.append(ctx.task)
+                started.set()
+                await release.wait()
+                if ending == "error":
+                    raise RuntimeError("The model went away")
+                yield json.dumps({"actions": [
+                    {"type": "annotate", "shape": "circle", "x": 300, "y": 300, "radius": 40, "fill": "#ffcc00"},
+                    {"type": "done", "text": "Drew a sun"},
+                ]})
+
+            test.model.stream_raw = draw
+            await start_speech(test)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
+            await test.speech.finish("画一个太阳")
+            await asyncio.wait_for(started.wait(), HANG_S)
+            await page.wait_for_function("rig.events.filter(e => e === 'task').length === 1")
+            drawing = engine.session
+            for index, words in enumerate(["大一点", "往右一点"]):
+                # The microphone hears the user before the recognizer answers.
+                await page.evaluate("rig.feed(0.3, 6)")
+                await test.speech.finish(words)
+                await page.get_by_text(words).first.wait_for()
+            assert engine.session is drawing and engine.state == "running" and len(test.model.tasks) == 1
+            assert await page.evaluate("!rig.events.includes('stop_requested') && !rig.sent.includes('speech_interrupt')")
+            if ending == "stop":
+                await test.speech.finish("停")
+            else:
+                release.set()
+            if ending == "done":
+                await page.wait_for_function("rig.events.filter(e => e === 'done').length === 3")
+                item, = test.engine.runtime.overlay_snapshot()["items"]
+                assert item["radius"] > 40 and item["x"] > 300
+                assert await test.draft.input_value() == ""
+            else:
+                # What cannot be done any more is kept for the user after a failure, and dropped after "stop".
+                kept = "大一点, 往右一点" if ending == "error" else ""
+                while engine.state != "idle":
+                    await asyncio.sleep(0.01)
+                await page.wait_for_function("text => (document.querySelector('.pill-input')?.value ?? '') === text", arg=kept)
+                await page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                assert await test.draft.input_value() == kept
+                assert engine.session is drawing and drawing.status == ("stopped" if ending == "stop" else "error")
+            assert len(test.model.tasks) == 1
+            assert await page.evaluate("rig.audio.readyState === WebSocket.OPEN")
     asyncio.run(scenario())

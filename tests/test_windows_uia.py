@@ -13,6 +13,8 @@ from openskydive.actions import Action
 from openskydive.backends import real, windows_uia
 from openskydive.ui_elements import Control, ControlSnapshot, TargetConflict
 
+from time_limits import HANG_S, HOLD_S
+
 
 SAVE = Control((42, 78), "Button", "Save", (180, 120, 240, 180), True, "Invoke")
 SCREEN = ControlSnapshot((12, 15), (3840, 2160), (SAVE,))
@@ -420,7 +422,7 @@ def test_worker_timeout_invalidates_a_late_native_proposal(monkeypatch):
         sent = Mock()
 
         def delayed(client, valid):
-            release.wait(2)
+            release.wait(HOLD_S)
             if valid():
                 sent()
             finished.set()
@@ -436,7 +438,7 @@ def test_worker_timeout_invalidates_a_late_native_proposal(monkeypatch):
             assert controls.status == "timeout"
             assert await controls._call(lambda *_: sent(), .1) is None
             release.set()
-            assert await asyncio.to_thread(finished.wait, 1)
+            assert await asyncio.to_thread(finished.wait, HANG_S)
             sent.assert_not_called()
         finally:
             release.set()

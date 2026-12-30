@@ -233,7 +233,7 @@ if sys.platform == "darwin":
     }
 
 _PREFIX_STRIP_RE = re.compile(
-    r"^(?:(?:hey\s+)?(?:openskydive|opensky|canopy)[,，\s]+|(?:please|can you|could you|ok|okay|alright|好[的]?|行|嗯|啊|呃|哦|唉|那个|那|现在|帮我|请帮我|麻烦|请|给我|去)[,，\s]*)+",
+    r"^(?:(?:hey\s+)?(?:openskydive|opensky|canopy)[,，\s]+|(?:please|can you|could you|ok|okay|alright|好[的]?|行|嗯|啊|呃|哦|唉|那个|那|现在|帮我|请帮我|麻烦|请|给我|去|(?:um+|uh+|erm*|hmm+|well|so)\b)[,，\s]*)+",
     re.I,
 )
 _SUFFIX_STRIP_RE = re.compile(r"(?:[,，\s]*(?:please|一下|吧|呀))?\s*[.!?。！？]*$", re.I)

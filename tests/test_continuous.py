@@ -36,6 +36,8 @@ from openskydive.server import create_app
 from openskydive.store import Store
 from openskydive.ui_elements import Control, ControlSnapshot
 
+from time_limits import HANG_S, HOLD_S
+
 
 class ProbeRuntime:
     """Exercise the real prefill mailbox and decoder scheduling without torch."""
@@ -67,7 +69,7 @@ class ProbeRuntime:
         self.prefilling.set()
         if self.fail:
             raise RuntimeError("unavailable")
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + HOLD_S
         while self.hold_prefill.is_set() and time.monotonic() < deadline:
             time.sleep(0.005)
         self.frames.append((jpeg, pcm))
@@ -89,7 +91,7 @@ class ProbeRuntime:
             self.observations.append(kwargs.get("observation", ""))
             self.guidance.append(kwargs.get("user_messages", []))
             self.decoding.set()
-            deadline = time.monotonic() + 4
+            deadline = time.monotonic() + HOLD_S
             while self.hold.is_set() and time.monotonic() < deadline:
                 if cancel_event.wait(0.005):
                     raise TurnCancelledError
@@ -131,7 +133,7 @@ async def frame(client, color="white"):
     return seq, jpeg
 
 
-async def wait_until(condition, seconds=3):
+async def wait_until(condition, seconds=HANG_S):
     async def wait():
         while not condition():
             await asyncio.sleep(0.005)
@@ -146,13 +148,13 @@ async def progress(client, stage="prefill", **fields):
             if e["stage"] == stage and all(e.get(k) == v for k, v in fields.items()):
                 return e
 
-    return await asyncio.wait_for(wait(), 3)
+    return await asyncio.wait_for(wait(), HANG_S)
 
 
 async def drain(client, until="turn.completed"):
     events = []
     while True:
-        e = await client.next_event(timeout=3)
+        e = await client.next_event(timeout=HANG_S)
         assert e, events
         events.append(e)
         if e["type"] == until:
@@ -171,7 +173,7 @@ def test_idle_session_closes_cleanly_without_cancelling_a_pending_receive(profil
                 mode="step" if profile == "step" else "realtime", audio=False,
             )
             socket = client._ws
-            await asyncio.wait_for(client.close(), 3)
+            await asyncio.wait_for(client.close(), HANG_S)
             assert socket.closed and socket.close_code == 1000
             assert client._reader_task is None and not client.session_id
             await wait_until(lambda: not gateway.sessions)
@@ -404,7 +406,7 @@ async def receive_type(ws, kind):
             if msg["type"] == kind:
                 return msg
 
-    return await asyncio.wait_for(get(), 3)
+    return await asyncio.wait_for(get(), HANG_S)
 
 
 @pytest.mark.parametrize("url,advertised,expected", [
@@ -539,7 +541,7 @@ def test_keyboard_location_query_checks_client_ownership_before_capture(title, o
             runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "white"))
             probe.reply = {"action": {"type": "annotate", "shape": "circle", "x": 310, "y": 976}}
             task = "找一下任务栏的 sublime text 在哪"
-            result = await asyncio.wait_for(engine.run_task(task), 4)
+            result = await asyncio.wait_for(engine.run_task(task), HANG_S)
             if reason:
                 assert result["status"] == "error"
                 error, = [e["data"] for e in result["events"] if e["type"] == "error"]
@@ -574,7 +576,7 @@ def test_loopback_read_only_command_works_with_focused_hud_but_never_clicks(poli
             assert not engine._suspend_capture()
             assert (await http.get("/api/frame.jpg")).status == 403
             probe.hold.clear()
-            result = await asyncio.wait_for(task, 4)
+            result = await asyncio.wait_for(task, HANG_S)
             assert result["status"] == "done" and len(probe.goals) == 1
             # The model proposed a click. The client must downgrade it to a marker.
             assert [call.args[0].type for call in runtime.execute.await_args_list] == ["annotate"]
@@ -595,7 +597,7 @@ def test_read_only_hud_exception_does_not_grant_other_access(case):
             if case == "external":
                 engine.settings.gateway_url = "wss://example.invalid/gateway/v1/ws"
             command = "Click Chrome" if case == "control" else "Where is Chrome?"
-            result = await asyncio.wait_for(engine.run_task(command, source="voice" if case == "voice" else "text"), 3)
+            result = await asyncio.wait_for(engine.run_task(command, source="voice" if case == "voice" else "text"), HANG_S)
             assert any(e["data"].get("reason") == "client_window" for e in result["events"])
             assert not probe.goals and not probe.frames
             runtime.capture.assert_not_awaited()
@@ -611,7 +613,7 @@ def test_continuous_drawing_cannot_send_an_unstable_capture():
         async with deployment() as (url, probe, _), daemon(url, "off", takeover_guard=False) as (engine, _, _):
             runtime = engine.runtime
             runtime.capture = AsyncMock(side_effect=DisplayUnavailable(client_moving=True))
-            result = await asyncio.wait_for(engine.run_task("Draw a flower"), 4)
+            result = await asyncio.wait_for(engine.run_task("Draw a flower"), HANG_S)
             assert result["status"] == "error" and not probe.frames and not probe.goals
             errors = [e["data"]["code"] for e in result["events"] if e["type"] == "error"]
             assert errors == ["client_obscured"]
@@ -634,7 +636,7 @@ def test_continuous_capture_discards_frame_when_settings_take_focus():
                 return Image.new("RGB", runtime.size, "white")
 
             runtime.capture = changed
-            result = await asyncio.wait_for(engine.run_task("Show me where the clock is"), 4)
+            result = await asyncio.wait_for(engine.run_task("Show me where the clock is"), HANG_S)
             assert result["status"] == "error" and not probe.frames and not probe.goals
             runtime.execute.assert_not_awaited()
 
@@ -696,7 +698,7 @@ def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native)
                 # Hold the first turn for longer than one background frame interval.
                 await asyncio.sleep(0.32)
                 probe.hold.clear()
-                result = await asyncio.wait_for(task, 6)
+                result = await asyncio.wait_for(task, HANG_S)
                 assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
                 assert "24 points" in probe.observations[1]
                 # The local preview independently subscribes to desktop frames.
@@ -721,7 +723,7 @@ def test_continuous_drawing_receives_fresh_pixels_and_normalized_strokes(native)
                     assert (center[1] < 120) == (index >= 2)
                     assert image.getpixel((5, 5))[0] < 50
             assert runtime.capture.return_value.getpixel((640, 400)) == desktop
-            assert runtime.overlay_snapshot()["expires_at_epoch"]
+            assert all(item["kept"] for item in runtime.overlay_snapshot()["items"])
 
     asyncio.run(run())
 
@@ -751,7 +753,7 @@ def test_continuous_excluded_shell_uses_live_pixels_under_translucent_ink():
                 return frame
 
             runtime.capture = capture
-            result = await asyncio.wait_for(engine.run_task("Draw a red circle in the center"), 6)
+            result = await asyncio.wait_for(engine.run_task("Draw a red circle in the center"), HANG_S)
             assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
             assert len(probe.goals) == 2
             with Image.open(io.BytesIO(probe.goals[0][2])) as first:
@@ -792,7 +794,7 @@ def test_continuous_mark_requires_the_target_to_be_visible_in_the_original_obser
             runtime.capture = AsyncMock(side_effect=lambda: first if not probe.goals else Image.new("RGB", runtime.size))
             runtime._shell_windows = _ShellWindows
             runtime.input_obscured = RealRuntime.input_obscured.__get__(runtime)
-            result = await asyncio.wait_for(engine.run_task("Draw a circle in the center"), 6)
+            result = await asyncio.wait_for(engine.run_task("Draw a circle in the center"), HANG_S)
             assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
             assert "was covered" in probe.observations[1]
             assert runtime.execute.await_count == 1
@@ -824,7 +826,7 @@ def test_continuous_compact_uses_the_negotiated_eight_mark_limit(tmp_path):
             engine._recordings_dir = tmp_path
             runtime = engine.runtime
             runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
-            result = await asyncio.wait_for(engine.run_task("Draw eight circles"), 6)
+            result = await asyncio.wait_for(engine.run_task("Draw eight circles"), HANG_S)
             assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
             assert len(probe.goals) == 2
             sent = [call.args[0] for call in runtime.execute.await_args_list]
@@ -865,7 +867,7 @@ def test_continuous_preserves_opaque_layers_without_forcing_a_redraw_after_done(
             runtime = engine.runtime
             runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
             runtime.execute = AsyncMock(wraps=runtime.execute)
-            result = await asyncio.wait_for(engine.run_task("Draw a badge"), 6)
+            result = await asyncio.wait_for(engine.run_task("Draw a badge"), HANG_S)
             assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
             assert len(probe.goals) == 1
             sent = [call.args[0] for call in runtime.execute.await_args_list]
@@ -907,7 +909,7 @@ def test_continuous_repair_is_bounded_and_commits_only_the_validated_group(case)
             runtime = engine.runtime
             runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
             runtime.execute = AsyncMock(wraps=runtime.execute)
-            result = await asyncio.wait_for(engine.run_task("Draw a shape with two rings"), 6)
+            result = await asyncio.wait_for(engine.run_task("Draw a shape with two rings"), HANG_S)
             assert len(probe.goals) == 3, [e["data"] for e in result["events"] if e["type"] == "error"]
             text = probe.observations[-1]
             assert "Completed 1 drawing action" in text and "at most 3 commands" in text
@@ -954,7 +956,7 @@ def test_continuous_compact_group_uses_one_observation_and_rejects_mixed_input(c
         ) as (engine, _, _):
             runtime = engine.runtime
             runtime.capture = AsyncMock(return_value=Image.new("RGB", runtime.size, "blue"))
-            result = await asyncio.wait_for(engine.run_task("Draw two colored marks"), 6)
+            result = await asyncio.wait_for(engine.run_task("Draw two colored marks"), HANG_S)
             if case in {"mixed", "early_done"}:
                 runtime.execute.assert_not_awaited()
                 assert result["status"] != "done"
@@ -1106,7 +1108,7 @@ def test_stream_asr_credentials_isolation_and_late_results():
                 await state(ws, "speaking", utterance="second")
                 await state(ws, "listening")
                 await ws.send_json({"type": "stop"})
-                await audio.receive(timeout=3)
+                await audio.receive(timeout=HANG_S)
                 await ws.send_json(dict(command, utterance="second"))
                 assert "Expired" in (await receive_type(ws, "error"))["message"]
                 await wait_until(lambda: not gw.sessions)
@@ -1144,17 +1146,17 @@ def test_continuous_step_abstention_is_handled_as_regular_question():
             await wait_until(lambda: probe.frames)
             task = asyncio.create_task(engine.run_task("Select report.txt", source="voice"))
             try:
-                await wait_until(lambda: engine.state == "waiting_user", 4)
+                await wait_until(lambda: engine.state == "waiting_user")
                 session_id = engine.session.id
                 assert engine.stop_reason is None
                 assert probe.goals and probe.goals[0][:2] == ("Select report.txt", b"")
                 assert engine.runtime.execute.await_count == 0
                 await engine.stop("user")
-                result = await asyncio.wait_for(task, 4)
+                result = await asyncio.wait_for(task, HANG_S)
             finally:
                 if not task.done():
                     await engine.stop("user")
-                    await asyncio.wait_for(task, 4)
+                    await asyncio.wait_for(task, HANG_S)
             assert engine.session.id == session_id
             assert result["stop_reason"] == "user"
             assert engine.runtime.execute.await_count == 0
@@ -1347,7 +1349,7 @@ def test_continuous_hints_belong_to_requested_frames_and_retries_only(case):
             if case == "cancel":
                 await engine.stop()
             probe.hold.clear()
-            result = await asyncio.wait_for(task, 6)
+            result = await asyncio.wait_for(task, HANG_S)
             controls.activate.assert_not_awaited()
             trace = [e["data"] for e in result["events"] if e["type"] == "model_proposal"]
             assert [d["planner"] for d in trace] == ([] if case == "cancel" else ["continuous"])
@@ -1452,7 +1454,7 @@ def test_cancelled_microphone_stop_still_drains_the_detached_transport():
             client.close_session = delayed_close
             handler = asyncio.create_task(engine.stop("microphone_closed"))
             try:
-                await asyncio.wait_for(closing.wait(), 3)
+                await asyncio.wait_for(closing.wait(), HANG_S)
                 assert engine._continuous is None
                 # The HUD can go away before its last idle message returns.
                 handler.cancel()
@@ -1463,7 +1465,7 @@ def test_cancelled_microphone_stop_still_drains_the_detached_transport():
                 release.set()
                 with pytest.raises(asyncio.CancelledError):
                     await handler
-                await asyncio.wait_for(shutdown, 3)
+                await asyncio.wait_for(shutdown, HANG_S)
                 assert http.closed and client._http is None and client._reader_task is None
                 assert not gw.sessions
             finally:
@@ -1516,7 +1518,7 @@ def test_continuous_rejection_ends_goal_before_another_turn():
             rid = engine.status()["confirmation"]["request_id"]
             probe.reply = {"action": {"type": "done", "text": "Unexpected second turn"}}
             await ws.send_json({"type": "confirm", "request_id": rid, "approved": False})
-            result = await asyncio.wait_for(task, 5)
+            result = await asyncio.wait_for(task, HANG_S)
             assert result["status"] == "stopped" and len(probe.goals) == 1
             assert engine.stop_reason == "action_declined"
             assert not engine.resolve_confirmation(True, rid)
@@ -1561,7 +1563,7 @@ def test_continuous_recoverable_protocol_error_keeps_session_alive():
             await client._send_json({
                 "type": "turn.request", "session_id": sid, "turn_id": "t_bad", "obs_seq": 999, "step": 1,
             })
-            err = await client.next_event(timeout=3)
+            err = await client.next_event(timeout=HANG_S)
             assert err["type"] == "error" and err["error"]["code"] == "stale_observation"
             assert sid in gw.sessions and not gw.sessions[sid].closed
             seq2, _ = await frame(client, "blue")
@@ -1604,7 +1606,7 @@ def test_continuous_speech_interrupt_steers_same_session_without_goal_clear(text
             await ws.send_json({
                 "type": "task", "source": "voice", "revision": 0, "utterance": "steer1", "text": text,
             })
-            result = await asyncio.wait_for(task, 5)
+            result = await asyncio.wait_for(task, HANG_S)
             assert result["status"] == "done"
             assert result["session_id"] == orig_sid
             assert len(probe.goals) >= 2
@@ -1652,7 +1654,7 @@ class _LiveContentionRuntime(_LocalOmniRuntime):
         self.prefill_calls.append((id(state), jpeg, pcm))
         if (jpeg, pcm) in self.hold_prefill:
             self.prefill_entered.set()
-            assert self.release_prefill.wait(4), "timed out waiting to release held prefill"
+            assert self.release_prefill.wait(HOLD_S), "timed out waiting to release held prefill"
         return self._probe.prefill_media(state, jpeg, pcm, previous, visual=visual, speech=speech, prior=prior)
 
     def _generate_live(self, state, task, screen_size, jpeg, previous, pcm, history_lines,
@@ -1662,7 +1664,7 @@ class _LiveContentionRuntime(_LocalOmniRuntime):
         self.calls.append((id(state), task, pcm, jpeg, previous))
         if (jpeg, pcm) in self.hold_decode:
             self.decode_entered.set()
-            deadline = time.monotonic() + 4
+            deadline = time.monotonic() + HOLD_S
             while not self.release_decode.is_set() and time.monotonic() < deadline:
                 if cancel is not None and cancel.is_set():
                     raise TurnCancelledError()
@@ -1758,7 +1760,7 @@ def test_two_native_sessions_cancel_active_and_waiting_with_matching_sequences()
                 await a.request_turn(obs_seq=seq_a, step=1, turn_id="same", include_prev=False)
                 await wait_until(probe.decode_entered.is_set)
                 await b.request_turn(obs_seq=seq_b, step=1, turn_id="same", include_prev=False)
-                assert (await b.next_event(timeout=3))["type"] == "turn.started"
+                assert (await b.next_event(timeout=HANG_S))["type"] == "turn.started"
                 await wait_until(probe.waiting.is_set)
 
                 live_seq_a, fa_live = await frame(a, "cyan")
@@ -1784,7 +1786,7 @@ def test_two_native_sessions_cancel_active_and_waiting_with_matching_sequences()
                 await b.request_turn(obs_seq=seq_b2, step=1, turn_id="same-2", include_prev=False)
                 await wait_until(probe.decode_entered.is_set)
                 await a.request_turn(obs_seq=seq_a2, step=1, turn_id="same-2", include_prev=False)
-                assert (await a.next_event(timeout=3))["type"] == "turn.started"
+                assert (await a.next_event(timeout=HANG_S))["type"] == "turn.started"
                 await wait_until(probe.waiting.is_set)
 
                 await a.cancel_turn("same-2")
@@ -1833,7 +1835,7 @@ def test_disconnect_during_decode_and_prefill_preserves_surviving_native_session
                 await a.request_turn(obs_seq=seq_a, step=1, turn_id="same", include_prev=False)
                 await wait_until(probe.decode_entered.is_set)
                 await b.request_turn(obs_seq=seq_b, step=1, turn_id="same", include_prev=False)
-                assert (await b.next_event(timeout=3))["type"] == "turn.started"
+                assert (await b.next_event(timeout=HANG_S))["type"] == "turn.started"
                 await wait_until(probe.waiting.is_set)
                 await _expect_rate_limited(url)
 

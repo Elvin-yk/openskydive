@@ -98,6 +98,7 @@ last available slot for `done` after the marks. The client checks delivery
 locally. To inspect the result first, stop after the marks and decide on
 `done` or further work from the next observation. Send `ask` alone. Keep
 application inputs, erasing and canvas operations out of drawing groups.
+Only the direct tool can [change a finished drawing](#changing-a-finished-drawing).
 For direct tool calling, `draw.actions` can contain up to 40 commands
 within the remaining task budget. The client validates the entire composition
 before execution and observes delivery between local groups of eight.
@@ -131,6 +132,24 @@ The fixtures check encoding only and contain no training media or
 model quality measurements. Run `python -m pytest tests/test_provider_ink.py`
 from a matching checkout. The desktop, gateway and model profile must
 agree on their exact identifiers before reconnecting.
+
+### Changing a finished drawing
+
+When the user asks for a change to a finished drawing, the prompt lists its
+marks by number in paint order. The direct `draw` tool then accepts three
+optional fields and needs at least one of them. These fields exist only
+inside this tool. They are not part of the canonical actions.
+
+```json
+{"remove":[2],"change":[{"marks":[1],"fill":"#ff3300","scale":1.2,"dx":40}],"actions":[{"type":"ink","tool":"pen","points":[[560,430],[600,450],[640,430]],"color":"#663300","width":6}]}
+```
+
+`remove` erases marks. `change` accepts `color`, `fill`, `width`, `scale`,
+`dx` and `dy` for the listed marks, with distances in screenshot pixels.
+`actions` adds marks, which take the place of removed ones in paint order.
+One call holds the whole change, so the client adds `done` itself. Send
+`ask` alone when the request is unclear. An unknown number, field or value
+rejects the call and leaves the drawing as it was.
 
 ### Reviewed drawing examples
 
@@ -275,7 +294,8 @@ as private. Keep samples from one session in the same data split.
   scene state. The default overlay material is `glass_brush` (deterministic
   frosted-glass diffusion + translucent body + dry-brush bristles + specular
   filament + grain around the exact semantic core geometry, with glass sheen
-  panels); `OPENSKYDIVE_OVERLAY_STYLE=classic` / `style: "classic"` in
+  panels). An item with `sketch` belongs to a free sketch and shows only the
+  requested paint. `OPENSKYDIVE_OVERLAY_STYLE=classic` / `style: "classic"` in
   `renderSnapshot` restores the original flat rendering. Pointer actions emit
   `auto_overlay` visuals (`click`/`double_click`/`right_click`/`middle_click`/
   `drag`/`scroll`/`move`); `move` carries pre-dispatch `from_x/from_y` and

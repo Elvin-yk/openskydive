@@ -47,6 +47,8 @@ export interface OverlayItem {
   emphasized?: boolean;
   active?: boolean;
   closed?: boolean;
+  /** Part of a free sketch: show only the requested paint, without a dark edge or frost. */
+  sketch?: boolean;
   speed?: number | null;
   created_at?: number;
   expires_at?: number | null;
@@ -1553,7 +1555,8 @@ function renderAnnotationItem(
   scale: number,
   style: OverlayRenderStyle = DEFAULT_OVERLAY_STYLE,
 ): void {
-  const glass = style === "glass_brush";
+  const sketch = item.sketch === true;
+  const glass = style === "glass_brush" && !sketch;
   const seed = itemSeed(item);
   const rawShape = typeof item.shape === "string" && item.shape ? item.shape : "circle";
   const shape = rawShape === "box" ? "rect" : rawShape;
@@ -1564,7 +1567,7 @@ function renderAnnotationItem(
   const widthRaw = asNumber(item.width);
   // Explicit alpha is a single wash. Opaque halos and layered frost would
   // change it even when the requested color is fully transparent.
-  const solid = ((stroke ?? color)?.a ?? 255) === 255;
+  const solid = !sketch && ((stroke ?? color)?.a ?? 255) === 255;
 
   if (shape === "circle") {
     const { cx, cy, r } = circleCanvas(item, mapper);
@@ -1782,7 +1785,7 @@ function renderAnnotationItem(
         mapper.y(asNumber(item.y) ?? 0),
         text,
         border,
-        { fontSizePx, fontName: item.font, bold: true, scale, glass, seed },
+        { fontSizePx, fontName: item.font, bold: true, scale, glass: style === "glass_brush", seed },
       );
     }
   } else if (shape === "platter") {
@@ -1815,7 +1818,7 @@ function renderAnnotationItem(
         fontName: item.font,
         bold,
         scale,
-        glass,
+        glass: style === "glass_brush",
         seed: seed ^ 0x51ed270b,
       });
     }
@@ -1833,7 +1836,7 @@ function renderInkItem(
   const color = parseColor(item.color, ACCENT);
   const lineWidth = scaledWidth(mapper, asNumber(item.width), DEFAULT_PEN_WIDTH);
   if (style === "glass_brush" && color.a === 255) {
-    drawGlassBrushPath(ctx, points, color, lineWidth, itemSeed(item));
+    if (item.sketch !== true) drawGlassBrushPath(ctx, points, color, lineWidth, itemSeed(item));
     // Mirror the pen lift in OverlayEngine. A closed loop has no tip.
     const first = points[0], last = points[points.length - 1];
     if (points.length > 2 && (item.width ?? DEFAULT_PEN_WIDTH) >= 4 &&

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from .actions import Action, rescale_action_to_screen
 from .compact_v2 import encode_action_compact_v2
 from .protocol import ProtocolError
@@ -10,6 +12,22 @@ from .protocol.client_v2 import MAX_ACTIONS_LIMIT
 
 
 MAX_DRAWING_ACTIONS = MAX_ACTIONS_LIMIT
+
+
+@dataclass(frozen=True)
+class MarkChange:
+    """One change to marks of a finished drawing. Marks count from one in paint order, none means all."""
+
+    marks: tuple[int, ...] = ()
+    remove: bool = False
+    scale: float = 1.0
+    dx: float = 0.0
+    dy: float = 0.0
+    # Where to put the marks on the screen, 0 for left or top and 1 for right or bottom.
+    place: tuple[float | None, float | None] = (None, None)
+    color: str | None = None
+    fill: str | None = None
+    width: float | None = None
 
 # Keep repair hints independent of exception text, model output and user content.
 DRAWING_REPAIRS = {
@@ -109,6 +127,39 @@ def drawing_history(
     return commands
 
 
+def numbered_marks(
+    items: list[tuple[dict, tuple[float, float, float, float] | None]],
+    screen_size: tuple[int, int], frame_size: tuple[int, int],
+) -> list[str]:
+    """Describe the marks of a finished drawing in paint order, in image pixels.
+
+    Each one is given by its place and paint. Never echo the words in a caption.
+    """
+    sx, sy = frame_size[0] / screen_size[0], frame_size[1] / screen_size[1]
+    lines = []
+    for number, (item, box) in enumerate(items, start=1):
+        kind = "curve" if item["kind"] == "ink" else item.get("shape") or item["kind"]
+        parts = [f"{number}. {kind}"]
+        if box:
+            left, top, right, bottom = box
+            parts.append(f"from {round(left * sx)},{round(top * sy)} to {round(right * sx)},{round(bottom * sy)}")
+        points = item.get("points") or []
+        if points:
+            # A curve is stored as many samples. A few of them show its course.
+            step = max(1, (len(points) - 1) // 6)
+            course = [*points[:-1:step], points[-1]]
+            parts.append("through " + " ".join(f"{round(x * sx)},{round(y * sy)}" for x, y in course))
+        for key in ("fill", "stroke", "color"):
+            if item.get(key):
+                parts.append(f"{key}={item[key]}")
+        if item.get("width"):
+            parts.append(f"width={round(item['width'])}")
+        if item.get("text"):
+            parts.append("with a caption")
+        lines.append(" ".join(parts))
+    return lines
+
+
 def mark_anchor(action: Action) -> tuple[int, int] | None:
     """Locate the intended mark in native screen pixels, independent of its encoding."""
     if action.type not in {"ink", "annotate"}:
@@ -161,6 +212,18 @@ COMPACT_DRAWING_GUIDE = (
     "fill=#RRGGBBAA and optionally stroke=#RRGGBB. Options use bare name=value without brackets.\n"
     "For captions use label X Y TEXT. For a pointer use annotate arrow X1 Y1 X2 Y2. "
     "Use ask TEXT to clarify or done TEXT to finish."
+)
+
+
+EDIT_GUIDE = (
+    "You are changing a drawing that is finished. Its marks are numbered in paint order below. "
+    "Make only the requested change and leave every other mark alone. Never draw again what stays.\n"
+    "remove lists the numbers of marks to erase. change lists marks to repaint, resize or move: color is the line, "
+    "fill is the interior, scale 1.5 enlarges them around their common center, and dx and dy move them in pixels. "
+    "actions draws new marks. A new mark takes the place of a removed one in paint order, and otherwise lies on top. "
+    "To redraw a part, remove its marks and draw the new ones.\n"
+    "Send the whole change in one call. If the request is not about this drawing or you cannot tell what is meant, "
+    "send ask alone and change nothing."
 )
 
 
@@ -218,6 +281,18 @@ def drawing_note(meta: dict, *, tool_capacity: int | None = None) -> str:
     """Report only the current task's delivered marks, with no desktop metadata."""
     if meta.get("drawing") is not True:
         return ""
+    if marks := meta.get("drawing_edit"):
+        parts = [EDIT_GUIDE]
+        if name := meta.get("drawing_name"):
+            parts.append(f"The drawing was made for this request: {name}")
+        parts.extend(["Marks of the drawing:", *marks])
+        if meta.get("drawing_feedback") == "obscured_mark":
+            parts.append(OBSCURED_MARK)
+        if repair := drawing_repair(meta):
+            parts.append("The last proposal was rejected and nothing was changed. " + repair)
+        parts.append(f"Draw at most {tool_capacity or drawing_action_limit(meta)} new marks. "
+                     f"Use at most {drawing_point_limit(meta)} points in one stroke.")
+        return "\n".join(parts)
     count = meta.get("drawing_marks", 0)
     # A native speech turn has no transcript for the client to classify.
     targets = meta.get("drawing_targets")
@@ -228,6 +303,9 @@ def drawing_note(meta: dict, *, tool_capacity: int | None = None) -> str:
         parts.append(f"Completed {count} drawing action{'s' if count != 1 else ''}. Continue from the visible marks.")
     else:
         parts.append("Use the desktop as a reference. Check existing marks before adding new ones.")
+    if meta.get("earlier_drawing") is True:
+        parts.append("The screen also shows a finished drawing from an earlier request. It does not complete this one. "
+                     "Unless the user refers to it, leave it alone and draw in free space beside it.")
     if meta.get("drawing_feedback") == "obscured_mark":
         parts.append(OBSCURED_MARK)
     repair = drawing_repair(meta)

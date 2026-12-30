@@ -436,6 +436,8 @@ def create_app(
             "status": engine.status(),
             "settings": public_settings(),
             "runtime": _public_runtime_info(runtime),
+            # A window that reconnects redraws what is still on the screen.
+            "overlay": runtime.overlay_snapshot(),
             "session": session_payload,
             "sessions": store.list_sessions(24),
             "memories": store.list_memories(60),
@@ -1206,6 +1208,8 @@ def create_app(
                 if not ok:
                     client.enqueue({"type": "error", "message": "Could not steer the active task.", "code": "busy"})
                 return
+            # A client may answer the idle state before the last task has put its files away.
+            await engine.settle()
             try:
                 engine.start_task(text, source=source)
             except BusyError as exc:

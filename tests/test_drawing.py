@@ -16,7 +16,7 @@ from openskydive.actions import Action
 from openskydive.agent import AgentEngine
 from openskydive.backends.overlay_engine import OverlayEngine
 from openskydive.backends.virtual import VirtualRuntime
-from openskydive.client.scope import TaskScope
+from openskydive.client.scope import TaskScope, clear_drawing_requested
 from openskydive.config import Settings
 from openskydive.drawing import (
     COMPACT_DRAWING_GUIDE, DRAWING_GUIDE, SKETCH_GUIDE, TARGET_GUIDE, drawing_action_limit,
@@ -24,6 +24,8 @@ from openskydive.drawing import (
 )
 from openskydive.providers.base import ActionEnvelopeError, PlanContext, Provider, ProviderError
 from openskydive.store import Store
+
+from time_limits import HANG_S
 
 
 @pytest.mark.parametrize("task", [
@@ -60,6 +62,32 @@ def test_marking_visible_targets_uses_the_desktop(task):
     for initial in (TaskScope(), TaskScope().restrict("画一朵花")):
         scope = initial.restrict(task)
         assert scope.read_only and not scope.drawing
+
+
+@pytest.mark.parametrize("task", [
+    "在屏幕上画一只猫", "圈出保存按钮", "把这个按钮圈起来", "设置按钮在哪里", "不要点击，告诉我保存在哪", "只标注，不要操作",
+    "打开记事本", "Draw a cat", "Circle the save button", "Point an arrow at the Wi-Fi icon", "Where is the save button?",
+    "Open Notepad",
+])
+def test_spoken_hesitation_never_changes_what_a_request_permits(task):
+    openings = ("um, ", "Uh ", "well, ", "Okay so ") if task.isascii() else ("嗯，", "呃 ", "那个，", "嗯那个，", "好的，")
+    for initial in (TaskScope(), TaskScope().restrict("画一朵花"), TaskScope().restrict("圈出设置按钮")):
+        typed = initial.restrict(task)
+        for opening in openings:
+            assert initial.restrict(opening + task) == typed, opening
+    # The model still receives the user's own words.
+    assert TaskScope().restrict("嗯，" + task).planning_text("嗯，" + task) == "嗯，" + task
+
+
+@pytest.mark.parametrize("task", ["把这个按钮圈起来", "圈住保存按钮", "Point an arrow at the Wi-Fi icon"])
+def test_everyday_requests_to_mark_a_control_stay_read_only(task):
+    scope = TaskScope().restrict(task)
+    assert scope.read_only and scope.single_location and not scope.drawing
+
+
+@pytest.mark.parametrize("task", ["那个画是谁的", "那个画图软件在哪下载", "umbrella drawing app", "Welcome screen settings"])
+def test_a_word_that_only_looks_like_a_hesitation_is_kept(task):
+    assert not TaskScope().restrict(task).drawing
 
 
 def test_drawing_corrections_preserve_the_canvas_until_a_change_of_intent():
@@ -102,6 +130,118 @@ def test_drawing_frame_contains_only_held_marks_on_desktop():
     assert engine.drawing_frame(desktop) is desktop
     assert [it["expires_at"] for it in engine.snapshot(now=33)["items"]] == [34, 34]
     assert not engine.snapshot(now=35)["items"]
+
+
+def test_finished_drawing_outlives_a_later_timeout_until_cleared():
+    desktop = Image.new("RGB", (320, 200), "#103755")
+    engine = OverlayEngine((320, 200))
+
+    def mark(y):
+        stroke = Action(type="ink", tool="pen", color="#ff0000", width=8, points=[[10, y], [200, y]])
+        assert engine.apply(stroke, ttl_ms=4000, now=1).ok
+
+    engine.begin_drawing()
+    mark(40)
+    engine.finish_drawing(None, now=2)
+    assert [item["kept"] for item in engine.snapshot(now=9000)["items"]] == [True]
+
+    # The next task sees the drawing without owning it.
+    engine.begin_drawing()
+    mark(120)
+    assert engine.earlier_drawing() and len(engine.drawing_ids()) == 1
+    view = engine.drawing_frame(desktop)
+    assert view.getpixel((100, 40))[0] > 200 and view.getpixel((100, 120))[0] > 200
+    # A shared capture already shows it.
+    shared = desktop.copy()
+    shared.info["_client_overlay_visible"] = True
+    assert engine.drawing_frame(shared).getpixel((100, 40)) == (16, 55, 85)
+    engine.finish_drawing(4000, now=9000)
+    assert len(engine.snapshot(now=9003)["items"]) == 2
+    assert [item["points"][0][1] for item in engine.snapshot(now=9005)["items"]] == [40]
+
+    # A failed follow-up holds the same marks but cannot expire them.
+    engine.finish_drawing(None)
+    engine.begin_drawing()
+    engine.finish_drawing(4000, now=9100)
+    assert [item["expires_at"] for item in engine.snapshot(now=9999)["items"]] == [None]
+    engine.clear()
+    assert not engine.snapshot()["items"] and not engine.earlier_drawing()
+    engine.begin_drawing()
+    assert engine.drawing_frame(desktop) is desktop
+
+
+@pytest.mark.parametrize("text,clears", [
+    ("清除", True), ("嗯，清除。", True), ("擦掉它", True), ("清除屏幕上的画", True), ("把画都清掉吧", True),
+    ("删掉这幅画", True), ("把這幅畫擦掉", True), ("Clear", True), ("please clear it", True),
+    ("Remove the drawing from the screen", True), ("wipe the sketch off the screen", True),
+    ("删除", False), ("把全部删掉", False), ("清除缓存", False), ("清除搜索框", False), ("擦掉太阳", False),
+    ("不要画了", False), ("delete it", False), ("clear the search box", False), ("Clear my calendar", False),
+])
+def test_short_clear_requests(text, clears):
+    assert clear_drawing_requested(text) is clears
+
+
+def test_finished_drawing_stays_through_other_tasks_until_the_user_clears_it():
+    async def run():
+        sun = dict(type="annotate", shape="circle", x=400, y=300, radius=30, fill="#ff0000")
+        cloud = dict(type="annotate", shape="circle", x=700, y=300, radius=30, fill="#0000ff")
+        done = dict(type="done", text="Complete")
+        model = DrawingScript(done, [sun, done], done, [cloud, done], cloud, dict(type="click", x=1, y=1), dict(type="click", x=1, y=1))
+        runtime, store = CleanCapture(), Store(":memory:")
+        settings = Settings(monitor="off", takeover_guard=False, local_fast_commands=False, step_delay_ms=0,
+                            ui_settle=False, annotate_ttl_ms=500)
+        engine = AgentEngine(settings, runtime, store, provider=model)
+
+        def shown():
+            items = runtime.overlay_snapshot()["items"]
+            assert all(item["sketch"] for item in items)
+            return [(item["x"], item.get("kept", False)) for item in items]
+
+        try:
+            # Without a drawing on the screen a bare "clear" belongs to the application.
+            await engine.run_task("清除")
+            assert len(model.frames) == 1
+            assert (await engine.run_task("画一个太阳"))["status"] == "done"
+            await asyncio.sleep(0.6)
+            assert shown() == [(400, True)]
+            await engine.run_task("What is on the desktop?")
+            assert shown() == [(400, True)]
+            # A follow-up still works after an unrelated task.
+            assert (await engine.run_task("给刚才的太阳加上一朵云"))["status"] == "done"
+            assert model.frames[-1].drawing and model.frames[-1].metadata["earlier_drawing"]
+            assert shown() == [(400, True), (700, True)]
+            # A failed drawing leaves nothing of its own behind.
+            assert (await engine.run_task("画两朵云"))["status"] == "error"
+            await asyncio.sleep(0.6)
+            assert shown() == [(400, True), (700, True)]
+            count = len(model.frames)
+            assert (await engine.run_task("清除"))["status"] == "done"
+            assert not shown() and len(model.frames) == count
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
+
+
+def test_marks_on_several_targets_still_expire():
+    async def run():
+        marks = [dict(type="annotate", shape="circle", x=x, y=300, radius=20) for x in (400, 700)]
+        runtime, store = CleanCapture(), Store(":memory:")
+        model = DrawingScript([*marks, dict(type="done", text="Complete")], *([dict(type="done", text="Complete")] * 3))
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False), runtime, store, provider=model)
+        try:
+            assert (await engine.run_task("请圈出Notes和Files图标"))["status"] == "done"
+            snapshot = runtime.overlay_snapshot()
+            assert len(snapshot["items"]) == 2 and snapshot["expires_at_epoch"]
+            assert not any(item.get("kept") or item.get("sketch") for item in snapshot["items"])
+        finally:
+            await engine.close()
+            runtime.close()
+            store.close()
+
+    asyncio.run(run())
 
 
 def test_drawing_rules_are_shared_across_units_and_do_not_prescribe_a_subject():
@@ -232,7 +372,7 @@ def test_first_sketch_frame_clears_a_centered_orb_without_moving_other_windows(c
         engine = AgentEngine(settings, runtime, store, provider=model, broadcaster=receive)
         try:
             task = "Highlight both icons" if case == "icons" else "Draw a circle"
-            result = await asyncio.wait_for(engine.run_task(task), 5)
+            result = await asyncio.wait_for(engine.run_task(task), HANG_S)
             assert moved == ([{"x": 640, "y": 400}] if case in {"sketch", "cancel", "unresponsive"} else [])
             if case == "cancel":
                 assert not model.frames and result["status"] != "done"
@@ -466,7 +606,9 @@ def test_drawing_allows_equivalent_ellipses_and_repainting_and_resumes():
             assert (await engine.run_task("给刚才的花加两片叶子"))["status"] == "done"
             assert model.frames[4].drawing and model.frames[4].screen.getpixel((400, 300)) == (0, 0, 255)
             assert (await engine.run_task("Draw a new picture"))["status"] == "done"
-            assert model.frames[6].screen.getpixel((400, 300)) == (16, 215, 85)
+            # The finished flower is still on the screen, so the next drawing can avoid it.
+            assert model.frames[6].metadata["earlier_drawing"] and not model.frames[4].metadata.get("earlier_drawing")
+            assert model.frames[6].screen.getpixel((400, 300)) == (0, 0, 255)
         finally:
             await engine.close()
             runtime.close()
@@ -580,7 +722,7 @@ def test_repeated_strokes_across_observations_still_consume_steps():
         settings = Settings(monitor="off", local_fast_commands=False, step_delay_ms=0, ui_settle=False, max_steps=5)
         engine = AgentEngine(settings, runtime, store, provider=model)
         try:
-            result = await asyncio.wait_for(engine.run_task("Draw a sketch"), 6)
+            result = await asyncio.wait_for(engine.run_task("Draw a sketch"), HANG_S)
             assert result["status"] != "done"
             assert runtime.execute.await_count == len(model.frames) == settings.max_steps
             assert [f.metadata["drawing_action_limit"] for f in model.frames] == [5, 4, 3, 2, 1]
@@ -657,7 +799,7 @@ def test_correction_during_drawing_group_discards_remaining_marks():
 
         engine.broadcaster = correct
         try:
-            result = await asyncio.wait_for(engine.run_task("画两个圆"), 5)
+            result = await asyncio.wait_for(engine.run_task("画两个圆"), HANG_S)
             assert result["status"] == "done"
             runtime.execute.assert_awaited_once()
             assert model.frames[1].corrections
@@ -686,7 +828,7 @@ def test_clear_annotation_command_cancels_pending_marks_and_stays_local():
 
         engine.broadcaster = clear
         try:
-            result = await asyncio.wait_for(engine.run_task("画两个圆"), 4)
+            result = await asyncio.wait_for(engine.run_task("画两个圆"), HANG_S)
             assert result["status"] == "stopped" and not engine.status()["drawing"]
             runtime.execute.assert_awaited_once()
             assert not runtime.overlay_snapshot()["items"]
@@ -711,7 +853,7 @@ def test_drawing_rejects_an_inconsistent_overlay_without_desktop_fallback():
         runtime.execute = AsyncMock(wraps=runtime.execute)
         engine = AgentEngine(Settings(provider="mock", monitor="off", takeover_guard=False), runtime, store)
         try:
-            result = await asyncio.wait_for(engine.run_task("Draw a sunflower"), 4)
+            result = await asyncio.wait_for(engine.run_task("Draw a sunflower"), HANG_S)
             assert result["status"] == "error"
             assert any(e["data"].get("code") == "display_unavailable" for e in result["events"])
             runtime.capture.assert_not_awaited()
@@ -812,7 +954,7 @@ def test_invalid_pixel_mark_retries_the_missing_group_with_fresh_receipts(fmt, f
             runtime.execute = AsyncMock(wraps=runtime.execute)
             engine = AgentEngine(settings, runtime, store)
             try:
-                result = await asyncio.wait_for(engine.run_task("Draw three rings"), 6)
+                result = await asyncio.wait_for(engine.run_task("Draw three rings"), HANG_S)
                 assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
                 assert len(calls) == 3
                 assert [call.args[0].x for call in runtime.execute.await_args_list] == [100, 300, 400]
@@ -993,7 +1135,7 @@ def test_direct_drawing_retries_and_checks_the_latest_image(format):
                 engine._warm_frame = Image.new("RGB", runtime.size, "#1388cc")
                 engine._warm_frame_at = time.monotonic()
                 engine._warm_frame_window_id = engine._foreground_id()
-                result = await asyncio.wait_for(engine.run_task("画一朵花。", source="voice"), 8)
+                result = await asyncio.wait_for(engine.run_task("画一朵花。", source="voice"), HANG_S)
                 assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
                 assert runtime.capture.await_count == 5
                 assert engine._warm_frame is None
@@ -1018,7 +1160,8 @@ def test_direct_drawing_retries_and_checks_the_latest_image(format):
                     [False, False], [False, False], [True, False], [True, False], [True, True],
                 ]
                 snapshots = [e["data"] for e in result["events"] if e["type"] == "overlay_snapshot"]
-                assert snapshots[0]["has_persistent"] and snapshots[-1]["expires_at_epoch"]
+                assert snapshots[0]["has_persistent"] and snapshots[-1]["has_persistent"]
+                assert all(item["kept"] for item in snapshots[-1]["snapshot"]["items"])
                 assert len(snapshots[-1]["snapshot"]["items"]) == 3
             finally:
                 await engine.close()
@@ -1092,7 +1235,7 @@ def test_ellipse_reaches_the_next_screenshot_as_one_native_mark(format):
             runtime.execute = AsyncMock(wraps=runtime.execute)
             engine = AgentEngine(settings, runtime, store)
             try:
-                result = await asyncio.wait_for(engine.run_task("桌面画个竖着的椭圆", source="voice"), 8)
+                result = await asyncio.wait_for(engine.run_task("桌面画个竖着的椭圆", source="voice"), HANG_S)
                 assert result["status"] == "done"
                 assert runtime.execute.await_count == 1
                 assert len(captures) == 2 and min(captures[0]) > 195
@@ -1334,12 +1477,12 @@ def test_drawing_reobserves_shapes_and_returns_marks_to_timed_expiry_on_stop():
         engine.broadcaster = observe
         try:
             engine.start_task("Draw two rings")
-            await asyncio.wait_for(asked.wait(), 4)
+            await asyncio.wait_for(asked.wait(), HANG_S)
             snapshot = runtime.overlay_snapshot()
             assert snapshot["has_persistent"] and len(snapshot["items"]) == 2
             # The JSON text field is an explicit caption, separate from Compact options.
             assert snapshot["items"][0]["text"] == "[color=red]"
-            await asyncio.wait_for(engine.stop("user"), 3)
+            await asyncio.wait_for(engine.stop("user"), HANG_S)
             assert engine.session.status == "stopped"
             assert runtime.overlay_snapshot()["expires_at_epoch"]
         finally:
@@ -1380,7 +1523,7 @@ def test_mid_task_switches_drop_old_images_and_release_drawing_marks():
 
         engine.broadcaster = respond
         try:
-            result = await asyncio.wait_for(engine.run_task("Describe the desktop"), 5)
+            result = await asyncio.wait_for(engine.run_task("Describe the desktop"), HANG_S)
             assert result["status"] == "done"
             assert [event["data"]["drawing"] for event in result["events"]
                     if event["type"] == "observation"] == [False, True, True, False]
@@ -1430,13 +1573,13 @@ def test_drawing_exit_stops_locally_and_next_task_sees_the_desktop():
         engine.broadcaster = observe
         try:
             engine.start_task("进入画画模式")
-            await asyncio.wait_for(asked.wait(), 4)
+            await asyncio.wait_for(asked.wait(), HANG_S)
             assert engine.status()["drawing"]
             assert await engine.send_message("退出画画模式", source="voice")
             assert engine.session.status == "stopped" and not engine.active
             assert not engine.status()["drawing"]
             runtime.capture.assert_awaited_once()
-            result = await asyncio.wait_for(engine.run_task("Describe the desktop"), 4)
+            result = await asyncio.wait_for(engine.run_task("Describe the desktop"), HANG_S)
             assert result["status"] == "done"
             assert runtime.capture.await_count == 2
         finally:
@@ -1465,7 +1608,7 @@ def test_drawing_refuses_app_launch_and_empty_completion(kind, expected):
         runtime.execute = AsyncMock(wraps=runtime.execute)
         engine = AgentEngine(settings, runtime, store, provider=Script())
         try:
-            result = await asyncio.wait_for(engine.run_task("Draw a flower"), 5)
+            result = await asyncio.wait_for(engine.run_task("Draw a flower"), HANG_S)
             errors = [e["data"]["code"] for e in result["events"] if e["type"] == "error"]
             assert expected in errors
             runtime.execute.assert_not_awaited()

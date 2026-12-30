@@ -20,6 +20,7 @@ from openskydive.protocol import RATE_LIMITED, ProtocolError
 from openskydive.store import Store
 
 from controller_fixture import Script
+from time_limits import HANG_S
 
 
 @pytest.mark.parametrize("name", ["max_sessions", "max_audio_requests"])
@@ -89,19 +90,19 @@ def test_opening_and_detached_adapters_count_once_and_resume_keeps_the_same_slot
             adapter.open = AsyncMock(side_effect=slow_open)
             opening = asyncio.create_task(first.create_session(task="Original"))
             try:
-                await asyncio.wait_for(started.wait(), 2)
+                await asyncio.wait_for(started.wait(), HANG_S)
                 assert (await health(server))["active_sessions"] == 1 and not gateway.sessions
                 await full(second)
             finally:
                 release.set()
-                await asyncio.wait_for(opening, 2)
+                await asyncio.wait_for(opening, HANG_S)
             await first._close_transport()
             await full(second)
             assert (await first.reconnect_and_resume())["type"] == "welcome.resume"
             assert adapter.open.await_count == 1
             await first.close_session()
             await first.ping()
-            while (await first.next_event(timeout=2))["type"] != "pong":
+            while (await first.next_event(timeout=HANG_S))["type"] != "pong":
                 pass
             assert (await health(server))["active_sessions"] == 0
             await second.create_session(task="Accepted after explicit close")
@@ -139,7 +140,7 @@ def test_busy_gateway_cannot_capture_a_screen_or_fall_back_to_another_action_sou
             settings = Settings(local_fast_commands=False, monitor="off", memory_enabled=False)
             engine = AgentEngine(settings, runtime, store, gateway_client=second)
             try:
-                result = await asyncio.wait_for(engine.run_task("Inspect the toolbar"), 4)
+                result = await asyncio.wait_for(engine.run_task("Inspect the toolbar"), HANG_S)
                 assert result["status"] == "error" and result["steps"] == 0
                 assert [e["data"]["code"] for e in result["events"] if e["type"] == "error"] == [RATE_LIMITED]
                 assert list(gateway.sessions) == [first.session_id]
@@ -160,7 +161,7 @@ def test_speech_pool_rejects_before_work_and_does_not_consume_policy_capacity():
             upload = server.make_url("/gateway/v1/audio/transcriptions")
             headers = {"Authorization": "Bearer local"}
             async with http.ws_connect(stream, headers=headers) as ws:
-                assert (await ws.receive_json(timeout=2))["type"] == "ready"
+                assert (await ws.receive_json(timeout=HANG_S))["type"] == "ready"
                 await first.create_session(task="Different resource")
                 status = await health(server)
                 assert status["active_audio_requests"] == status["active_sessions"] == 1
@@ -199,7 +200,7 @@ def test_request_cancellation_cannot_skip_cleanup_or_release_a_slot_prematurely(
             adapter.close = AsyncMock(side_effect=slow_close)
             closing = asyncio.create_task(gateway._close_session(session, notify=False))
             try:
-                await asyncio.wait_for(started.wait(), 2)
+                await asyncio.wait_for(started.wait(), HANG_S)
                 closing.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await closing
@@ -207,7 +208,7 @@ def test_request_cancellation_cannot_skip_cleanup_or_release_a_slot_prematurely(
                 await full(second)
             finally:
                 release.set()
-                await asyncio.wait_for(gateway._close_session(session, notify=False), 2)
+                await asyncio.wait_for(gateway._close_session(session, notify=False), HANG_S)
             adapter.close.assert_awaited_once()
             assert session.writer_task.done() and session.adapter_session is None
             assert not session.event_buffer and gateway.active_sessions == 0
