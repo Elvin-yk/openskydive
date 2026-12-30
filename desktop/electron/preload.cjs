@@ -42,7 +42,13 @@ contextBridge.exposeInMainWorld("skydiveShell", {
   minimizeSettings: () => ipcRenderer.send("settings:minimize"),
   minimizeHud: () => ipcRenderer.send("hud:minimize"),
   releaseFocus: () => ipcRenderer.send("hud:release-focus"),
-  setKeyboardApproval: (id) => ipcRenderer.send("hud:keyboard-approval", id),
+  setKeyboardApproval: (id, shortcuts) => ipcRenderer.send("hud:keyboard-approval", id, shortcuts),
+  editApproval: (id) => ipcRenderer.send("hud:edit-approval", id),
+  onApprovalShortcut: (cb) => {
+    const fn = (_e, id, action) => cb(id, action);
+    ipcRenderer.on("hud:approval-shortcut", fn);
+    return () => ipcRenderer.removeListener("hud:approval-shortcut", fn);
+  },
   yieldFocus: (review = false, approvalId) => ipcRenderer.invoke("hud:yield-focus", review === true, approvalId),
   togglePin: () => ipcRenderer.send("hud:toggle-pin"),
   openInspector: () => ipcRenderer.send("hud:open-inspector"),

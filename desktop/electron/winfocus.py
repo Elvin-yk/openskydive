@@ -1,4 +1,4 @@
-"""Return a stable external HWND and PID without reading a title or generating input."""
+"""Check Windows focus and approval shortcut release without generating input."""
 
 import ctypes
 import json
@@ -21,8 +21,25 @@ u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
 u.AttachThreadInput.restype = wintypes.BOOL
 u.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 u.GetClassNameW.restype = ctypes.c_int
+u.GetAsyncKeyState.argtypes = [ctypes.c_int]
+u.GetAsyncKeyState.restype = ctypes.c_short
 k.GetCurrentThreadId.restype = wintypes.DWORD
 SHELL_CLASSES = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW", "#32768"}
+# Ctrl, Shift, Y, N, Alt, left Windows, right Windows.
+APPROVAL_KEYS = (0x11, 0x10, ord("Y"), ord("N"), 0x12, 0x5B, 0x5C)
+
+
+def released():
+    """Wait briefly for the approval chord and modifiers to be up."""
+    deadline = time.monotonic() + 1.0
+    try:
+        while time.monotonic() < deadline:
+            if not any(u.GetAsyncKeyState(key) & 0x8000 for key in APPROVAL_KEYS):
+                return True
+            time.sleep(0.02)
+    except (OSError, ctypes.ArgumentError):
+        return False
+    return False
 
 
 def owner(hwnd):
@@ -87,13 +104,16 @@ def handoff(shell_pid, hud, target=None):
 
 
 def main(args):
+    if args == ["released"]:
+        print(json.dumps(released()))
+        return
     if len(args) == 2 and args[0] == "active":
         result = external(u.GetForegroundWindow(), int(args[1]))
     elif len(args) in (3, 5) and args[0] == "handoff":
         target = (int(args[3]), int(args[4])) if len(args) == 5 else None
         result = handoff(int(args[1]), int(args[2]), target)
     else:
-        raise SystemExit("usage: winfocus.py active <shell-pid> | handoff <shell-pid> <hud> [<hwnd> <pid>]")
+        raise SystemExit("usage: winfocus.py released | active <shell-pid> | handoff <shell-pid> <hud> [<hwnd> <pid>]")
     print(json.dumps({"hwnd": result[0], "pid": result[1]} if result else None))
 
 

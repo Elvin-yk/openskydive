@@ -453,10 +453,14 @@ and continues watching physical events. Windows button polling excludes
 buttons the controller holds. The physical input hook and other buttons
 can still signal a takeover.
 
-For [Windows keyboard approvals](decisions/2026-12-30-windows-keyboard-approval-focus.md),
-the shell returns focus before sending approval. A failed handoff leaves
-the prompt open. The controller rechecks the original target before
-dispatch. A cancelled input records the reason separately from a user stop.
+On a real Windows desktop, [confirmation buttons](decisions/2026-12-30-nonactivating-windows-approvals.md)
+leave the foreground application active. Temporary approval shortcuts
+belong to one visible request. The shell waits for the keys to be released
+before allowing an action. Explicitly focusing the orb still uses the
+[keyboard handoff](decisions/2026-12-30-windows-keyboard-approval-focus.md).
+A failed handoff leaves the prompt open. The controller rechecks the
+original target before dispatch. A cancelled input records the reason
+separately from a user stop.
 
 Policy prompts describe the command grammar and coordinate space without a worked click from a desktop fixture. The shared Compact prompt is used at serving time and when building new training examples. Restart the worker after editing it so the cached system prefix matches the prompt. See [D044](DECISIONS.md#d044--2026-12-17--remove-worked-desktop-answers-from-policy-prompts).
 

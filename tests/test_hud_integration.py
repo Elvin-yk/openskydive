@@ -1738,6 +1738,95 @@ def test_quiet_interruption_can_stop_but_never_open_an_utterance_or_approve(mode
     asyncio.run(scenario())
 
 
+def test_unfocused_hud_shortcuts_only_resolve_the_current_request_once():
+    from unittest.mock import Mock
+
+    async def scenario():
+        async with hud(policy="strict") as test:
+            page = test.page
+            test.engine.resolve_confirmation = Mock(wraps=test.engine.resolve_confirmation)
+            await page.evaluate("""() => {
+                document.hasFocus = () => false;
+                window.skydiveShell.onApprovalShortcut = listener => {
+                    rig.shortcut = listener;
+                    return () => { delete rig.shortcut; };
+                };
+                window.skydiveShell.setKeyboardApproval = (id, shortcuts) => {
+                    rig.approval = id;
+                    rig.shortcuts = shortcuts;
+                };
+            }""")
+            prefix = "⇧⌘" if sys.platform == "darwin" else "Ctrl+Shift+"
+            previous = None
+            for word, action in (("draft", "deny"), ("rain", "allow")):
+                task = asyncio.create_task(test.engine.run_task(f'Type "{word}"'))
+                await test.approve.wait_for()
+                assert await page.evaluate("rig.shortcuts && typeof rig.shortcut === 'function'")
+                request_id = test.engine.status()["confirmation"]["request_id"]
+                assert await page.evaluate("rig.approval") == request_id
+                await page.evaluate("rig.shortcut(rig.approval, 'ready')")
+                await test.approve.filter(has_text=prefix + "Y").wait_for()
+                await test.decline.filter(has_text=prefix + "N").wait_for()
+                await page.keyboard.press("y")
+                await page.keyboard.press("n")
+                await page.evaluate("""([previous, action]) => {
+                    const { shortcut, approval } = rig;
+                    if (previous) shortcut(previous, 'deny');
+                    shortcut(approval, action);
+                    shortcut(approval, action);
+                }""", [previous, action])
+                result = await asyncio.wait_for(task, HANG_S)
+                await page.wait_for_function("rig.approval === null")
+                if action == "deny":
+                    assert result["status"] == "stopped" and not test.desktop.notes_text
+                previous = request_id
+            assert test.desktop.notes_text == "rain"
+            assert await page.evaluate("rig.sent") == ["confirm", "confirm"]
+            assert test.engine.resolve_confirmation.call_args.kwargs["hud_hotkey"] is True
+
+            # If global registration fails, typing in the orb still edits the command.
+            await page.evaluate("delete document.hasFocus")
+            task = asyncio.create_task(test.engine.run_task('Type "more"'))
+            await test.decline.wait_for()
+            await page.evaluate("rig.shortcut(rig.approval, 'unavailable')")
+            await test.draft.press("y")
+            await test.draft.press("n")
+            assert await test.draft.input_value() == "yn"
+            assert await page.evaluate("rig.sent") == ["confirm", "confirm"]
+            await page.evaluate("rig.focusInput()")
+            await page.wait_for_function("document.activeElement.matches('.cbtn.deny')")
+            await page.keyboard.press("n")
+            assert (await asyncio.wait_for(task, HANG_S))["status"] == "stopped"
+            assert test.desktop.notes_text == "rain"
+
+    asyncio.run(scenario())
+
+
+def test_dictation_and_spoken_replacement_never_bind_global_approval():
+    async def scenario():
+        async with hud(policy="strict") as test:
+            page = test.page
+            await page.evaluate("""() => {
+                window.skydiveShell.setKeyboardApproval = (id, enabled) => { rig.binding = [id, enabled]; };
+                window.skydiveShell.editApproval = id => { rig.edit = id; };
+                window.skydiveShell.onApprovalShortcut = () => { rig.listening = true; };
+            }""")
+            for category in ("voice_text", "voice_replace"):
+                await test.engine._emit("confirm_request", {
+                    "request_id": category, "category": category, "action": {"type": "type", "text": "rain"},
+                    "voice_text": "rain", "operation": "replace", "describe": "Replace text", "reason": "Check",
+                })
+                await page.wait_for_function("id => rig.binding?.[0] === id", arg=category)
+                assert await page.evaluate("!rig.binding[1] && !rig.listening")
+                if category == "voice_text":
+                    await test.review.click()
+                    assert await page.evaluate("rig.edit") == category
+                await page.keyboard.press("y")
+                assert not await page.evaluate("rig.sent.includes('confirm')")
+
+    asyncio.run(scenario())
+
+
 def test_keyboard_approval_waits_for_handoff_and_retries_only_on_user_click(monkeypatch):
     from openskydive.agent import AgentEngine
 

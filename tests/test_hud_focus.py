@@ -11,7 +11,18 @@ import pytest
 
 
 @pytest.fixture
-def shell(monkeypatch):
+def clock():
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    return SimpleNamespace(monotonic=lambda: now, sleep=sleep)
+
+
+@pytest.fixture
+def shell(monkeypatch, clock):
     user = Mock()
     kernel = Mock()
     owners = {44: 12, 88: 41, 99: 23}
@@ -39,11 +50,47 @@ def shell(monkeypatch):
     monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=user, kernel32=kernel), raising=False)
     helper = Path(__file__).parents[1] / "desktop" / "electron" / "winfocus.py"
     namespace = runpy.run_path(str(helper))
-    namespace["handoff"].__globals__["time"] = SimpleNamespace(sleep=Mock())
+    namespace["handoff"].__globals__["time"] = clock
     yield SimpleNamespace(user=user, owners=owners, main=namespace["main"], handoff=namespace["handoff"])
     user.ShowWindow.assert_not_called()
     user.BringWindowToTop.assert_not_called()
     user.GetWindowTextW.assert_not_called()
+
+
+def test_released_waits_for_all_keys_and_ignores_prior_presses(shell, clock, capsys):
+    def state(key):
+        if key == ord("Y") and clock.monotonic() < 0.2:
+            return -32768
+        if key == 0x11 and clock.monotonic() < 0.1:
+            return -32767
+        return 1
+
+    shell.user.GetAsyncKeyState.side_effect = state
+    shell.main(["released"])
+    assert json.loads(capsys.readouterr().out) is True
+    assert 0.2 <= clock.monotonic() < 0.25
+    assert {name for name, _, _ in shell.user.method_calls} == {"GetAsyncKeyState"}
+    assert {args[0] for args, _ in shell.user.GetAsyncKeyState.call_args_list} == {
+        0x11, 0x10, ord("Y"), ord("N"), 0x12, 0x5B, 0x5C,
+    }
+
+
+@pytest.mark.parametrize("held", [0x11, 0x10, ord("Y"), ord("N"), 0x12, 0x5B, 0x5C])
+def test_released_times_out_when_any_approval_key_is_held(shell, clock, capsys, held):
+    shell.user.GetAsyncKeyState.side_effect = lambda key: -32768 if key == held else 0
+    shell.main(["released"])
+    assert json.loads(capsys.readouterr().out) is False
+    assert 1.0 <= clock.monotonic() < 1.05
+    assert {name for name, _, _ in shell.user.method_calls} == {"GetAsyncKeyState"}
+
+
+def test_released_fails_closed_on_probe_error_and_rejects_extra_arguments(shell, capsys):
+    shell.user.GetAsyncKeyState.side_effect = OSError("probe failed")
+    shell.main(["released"])
+    assert json.loads(capsys.readouterr().out) is False
+    with pytest.raises(SystemExit):
+        shell.main(["released", "Y"])
+    assert {name for name, _, _ in shell.user.method_calls} == {"GetAsyncKeyState"}
 
 
 def test_focus_only_restores_from_the_foreground_hud_and_drops_titles(shell, capsys):

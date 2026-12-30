@@ -75,6 +75,8 @@ A standalone launch such as “open the browser” can use L0 when enabled. A re
 
 Open the HUD history to check the selected planner and its first proposed action for each task or correction. A local shortcut shows L0. The next entries identify a rejected target, a request for approval or an attempted action. A proposal alone cannot establish that an application received input.
 
+On a real Windows desktop, click **Allow** or **Deny** without leaving the current application. When the buttons show shortcuts, press **Ctrl+Shift+Y** to allow or **Ctrl+Shift+N** to deny, then release the keys. The shortcuts apply only to that prompt. If another app has reserved either shortcut, use the buttons or press **Ctrl+Shift+Space** to focus a decision button before pressing **Y** or **N**. Dictation review and replacing all text still require separate confirmation.
+
 Ask for a picture, such as “draw a sun”, to sketch on the screen. When the task finishes, drag a stroke to move the whole drawing. Hover over a stroke and click **×** in the upper right to remove just that drawing. Say or type “undo” within a minute to reverse the move or removal. To clear all drawings, say or type “clear”, or choose **Clear drawings from the screen** in the tray or orb menu. Marks that point at controls still disappear after a few seconds.
 
 Ask for a translation, summary or explanation to display the answer as plain text on a transparent background. You can combine this with a desktop action, for example “Open the document and summarize it.” Routine tasks such as opening an app, clicking or pressing a key leave their completion messages in the orb's history.

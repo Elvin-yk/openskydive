@@ -116,6 +116,7 @@ let isQuitting = false;
 let orbAnchor = null; // { right, bottom } in screen DIP coordinates
 let keyboardTarget = null;
 let keyboardApproval = null;
+let approvalKeys = null;
 let reviewTarget = null;
 let focusPending = false;
 
@@ -757,18 +758,17 @@ function createHudWindow(baseUrl) {
 
   hudWin.loadURL(`${baseUrl}/hud.html`);
   if (process.platform === "win32" && RUN_MODE === "real") {
-    // WM_MOUSEACTIVATE arrives before a click gives the orb focus. A voice
-    // task has no shortcut activation from which to remember the caller.
-    hudWin.hookWindowMessage(0x0021, () => {
-      if (keyboardApproval && !focusPending && !hudWin.isFocused()) {
-        keyboardTarget = windowsActiveWindow();
-      }
-    });
+    hudWin.on("show", syncApprovalKeys);
+    hudWin.on("hide", clearApprovalKeys);
+    hudWin.on("blur", syncApprovalKeys);
+    hudWin.webContents.on("did-start-loading", () => setKeyboardApproval(null));
+    hudWin.webContents.on("render-process-gone", () => setKeyboardApproval(null));
   }
   hudWin.on("blur", () => { keyboardTarget = null; });
   hudWin.on("show", refreshTrayMenu);
   hudWin.on("hide", refreshTrayMenu);
   hudWin.on("closed", () => {
+    clearApprovalKeys();
     keyboardApproval = keyboardTarget = reviewTarget = null;
     hudWin = null;
   });
@@ -1022,7 +1022,7 @@ async function windowsYield(win, target) {
   }
 }
 
-function showAndFocusInput() {
+function showAndFocusInput(focusControl = true) {
   if (process.platform === "win32" && (!hudWin || hudWin.isDestroyed() || !hudWin.isFocused())) {
     keyboardTarget = windowsActiveWindow();
   }
@@ -1030,9 +1030,16 @@ function showAndFocusInput() {
     if (uiBaseUrl) createHudWindow(uiBaseUrl);
   }
   if (hudWin && !hudWin.isDestroyed()) {
-    hudWin.show();
+    if (keyboardApproval) {
+      if (!hudWin.isVisible()) hudWin.showInactive();
+      clearApprovalKeys();
+      hudWin.setFocusable(true);
+      hudWin.webContents.send("hud:approval-shortcut", keyboardApproval.id, "unavailable");
+    } else {
+      hudWin.show();
+    }
     hudWin.focus();
-    hudWin.webContents.send("hud:focus-input");
+    if (focusControl) hudWin.webContents.send("hud:focus-input");
   }
 }
 
@@ -1311,6 +1318,65 @@ function createSystemTray() {
 }
 
 // ------------------------------------------------------------------ Global Shortcuts & IPC
+function clearApprovalKeys() {
+  if (!approvalKeys) return;
+  for (const key of approvalKeys.registered) globalShortcut.unregister(key);
+  approvalKeys = null;
+}
+
+function setKeyboardApproval(id, shortcuts) {
+  if (!id && !keyboardApproval) return;
+  if (keyboardApproval && keyboardApproval.id !== id) keyboardTarget = null;
+  keyboardApproval = id ? { id, shortcuts } : null;
+  if (!keyboardApproval && hudWin && !hudWin.isDestroyed()) hudWin.setFocusable(true);
+  syncApprovalKeys();
+}
+
+function syncApprovalKeys() {
+  clearApprovalKeys();
+  const win = hudWin;
+  if (!keyboardApproval || !win || win.isDestroyed()) return;
+  // A button click must not activate the orb. Explicitly opening the input
+  // re-enables focus until the user returns to the target application.
+  win.setFocusable(win.isFocused());
+  if (!win.isVisible() || win.isFocused() || !keyboardApproval.shortcuts) return;
+  const { id } = keyboardApproval;
+  const send = (action) => win.webContents.send("hud:approval-shortcut", id, action);
+  // Identity also invalidates callbacks from before a hide/show of the same request.
+  const binding = approvalKeys = { registered: [], checking: false };
+  const active = () => binding === approvalKeys && win.isVisible() && !win.isFocused();
+  const decide = async (allow) => {
+    if (!active()) return;
+    if (!allow) {
+      clearApprovalKeys();
+      send("deny");
+      return;
+    }
+    if (binding.checking || focusPending) return;
+    binding.checking = true;
+    // globalShortcut fires on key-down. Do not send modified input to the target.
+    const released = await new Promise((resolve) => {
+      execFile(resolvePythonExecutable(), [path.join(__dirname, "winfocus.py"), "released"],
+        { encoding: "utf8", timeout: 2000, windowsHide: true },
+        (error, output) => resolve(!error && output?.trim() === "true"));
+    }).catch(() => false);
+    if (!active()) return;
+    binding.checking = false;
+    if (!released) clearApprovalKeys();
+    send(released ? "allow" : "held");
+  };
+  try {
+    for (const [key, allow] of [["Control+Shift+Y", true], ["Control+Shift+N", false]]) {
+      if (!globalShortcut.register(key, () => decide(allow))) break;
+      binding.registered.push(key);
+    }
+  } catch {
+    // A failed registration leaves both buttons available.
+  }
+  if (binding.registered.length !== 2) clearApprovalKeys();
+  send(approvalKeys ? "ready" : "unavailable");
+}
+
 function registerShortcuts() {
   globalShortcut.register("CommandOrControl+Shift+Space", () => {
     if (!hudWin || hudWin.isDestroyed()) return;
@@ -1441,7 +1507,8 @@ function setupIpc() {
         ...globalKey("Space"),
         click: () => {
           if (hudWin && !hudWin.isDestroyed()) {
-            hudWin.focus();
+            if (keyboardApproval) showAndFocusInput(false);
+            else hudWin.focus();
             hudWin.webContents.send("hud:toggle-input");
           }
         },
@@ -1566,20 +1633,26 @@ function setupIpc() {
     if (hudWin && !hudWin.isDestroyed()) hudWin.hide();
   });
 
-  ipcMain.on("hud:keyboard-approval", (event, id) => {
+  ipcMain.on("hud:keyboard-approval", (event, id, shortcuts) => {
+    if (process.platform !== "win32" || RUN_MODE !== "real") return;
     if (!hudWin || hudWin.isDestroyed() || event.sender !== hudWin.webContents) return;
-    if (keyboardApproval && keyboardApproval !== id) keyboardTarget = null;
-    keyboardApproval = typeof id === "string" && id ? id : null;
+    setKeyboardApproval(typeof id === "string" && id ? id : null, shortcuts === true);
+  });
+
+  ipcMain.on("hud:edit-approval", (event, id) => {
+    if (keyboardApproval && id === keyboardApproval.id && hudWin && event.sender === hudWin.webContents) {
+      showAndFocusInput(false);
+    }
   });
 
   // A button in the HUD can itself become the active typing target. Yield
   // focus before dispatching task text, corrections or an approved input.
   ipcMain.handle("hud:yield-focus", async (event, review = false, approvalId) => {
     const win = hudWin;
-    if (focusPending || !win || win.isDestroyed() || event.sender !== win.webContents) return false;
+    if (focusPending || approvalKeys?.checking || !win || win.isDestroyed() || event.sender !== win.webContents) return false;
     const windows = process.platform === "win32";
     const approving = windows && RUN_MODE === "real" && Boolean(approvalId);
-    if (approving && approvalId !== keyboardApproval) return false;
+    if (approving && approvalId !== keyboardApproval?.id) return false;
     const target = windows && (review ? reviewTarget : win.isFocused() && keyboardTarget);
     if (!review) reviewTarget = null;
     focusPending = true;
@@ -1607,7 +1680,7 @@ function setupIpc() {
       if (win.isFocused()) await releaseHud();
       if (win.isFocused() || (settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible())) return false;
       keyboardTarget = null;
-      if (approving && (!active || approvalId !== keyboardApproval)) return false;
+      if (approving && (!active || approvalId !== keyboardApproval?.id)) return false;
       reviewTarget = review || approving ? null : active;
       return true;
     } finally {

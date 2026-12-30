@@ -951,6 +951,7 @@ def create_app(
             return False
         return engine.resolve_confirmation(
             approved, body.get("request_id"), hud_click=hud and body.get("hud_click") is True,
+            hud_hotkey=hud and body.get("hud_hotkey") is True,
             alternative=body.get("alternative", ""), voice_text=body.get("voice_text"),
         )
 

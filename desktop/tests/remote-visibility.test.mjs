@@ -24,6 +24,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     webContents = Object.assign(new EventEmitter(), { send: noop, setWindowOpenHandler: noop });
     visible = false;
     focused = false;
+    focusable = true;
     protected = false;
     constructor(options) { super(); this.options = options; }
     removeMenu = noop;
@@ -36,10 +37,10 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     isVisible = () => this.visible;
     isMinimized = () => false;
     isFocused = () => this.focused;
-    hookWindowMessage = (message, handler) => this.on(String(message), handler);
+    setFocusable = (value) => { this.focusable = value; };
     getNativeWindowHandle = () => Buffer.from([27, 0, 0, 0, 0, 0, 0, 0]);
     blur = () => { this.focused = false; this.emit("blur"); };
-    focus = () => { this.focused = true; };
+    focus = () => { this.focused = this.focusable; };
     show = () => { this.visible = true; };
     showInactive = () => { this.visible = true; this.emit("show"); };
     hide = () => { this.focused = this.visible = false; this.emit("hide"); };
@@ -51,7 +52,16 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
   const menus = [];
   const errors = [];
   const tray = { menu: null };
+  const shortcuts = new Map();
   const electron = {
+    globalShortcut: {
+      register(key, handler) {
+        if (shortcuts.has(key)) return false;
+        shortcuts.set(key, handler);
+        return true;
+      },
+      unregister: key => shortcuts.delete(key),
+    },
     Tray: class { setToolTip = (tip) => { tray.tip = tip; }; on = noop; setContextMenu = () => { tray.menu = menus.at(-1); }; },
     dialog: { showErrorBox: (_title, message) => errors.push(message) },
     Menu: { buildFromTemplate: (template) => { menus.push(template); return { popup: noop }; } },
@@ -113,7 +123,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     onSnapshot: noop, onStatusPatch: noop, onConfirmRequest: noop,
   });
   const event = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
-  return { windows, ipcMain, client, event, timeline, env, menus, errors, screen: electron.screen, tray };
+  return { windows, ipcMain, client, event, timeline, env, menus, errors, screen: electron.screen, tray, shortcuts };
 }
 
 test("focus handoff restores a recorded target best-effort and never blocks desktop submits", async () => {
@@ -146,7 +156,7 @@ test("focus handoff restores a recorded target best-effort and never blocks desk
   assert.equal(windows.hudWin.isFocused(), false);
 })
 
-test("voice shortcut approval returns focus to the app behind the mouse click", async () => {
+test("approval buttons cannot activate the orb, and only an explicit edit restores focus", async () => {
   const calls = [];
   const { windows, ipcMain } = desktop(null, null, { focus(args) {
     calls.push([...args]);
@@ -156,17 +166,109 @@ test("voice shortcut approval returns focus to the app behind the mouse click", 
   const win = windows.hudWin;
   const event = { sender: win.webContents };
   windows.triggerVoiceInput();
-  win.emit("33"); // WM_MOUSEACTIVATE outside a confirmation does no work.
-  assert.deepEqual(calls, []);
   ipcMain.emit("hud:keyboard-approval", event, "key1");
-  win.emit("33");
+  assert.equal(win.focusable, false);
   win.focus();
-  assert.equal(await ipcMain["hud:yield-focus"](event, false, "key1"), true);
-  assert.deepEqual(calls, [["active", "77"], ["handoff", "77", "27", "80", "42"]]);
   assert.equal(win.isFocused(), false);
+  assert.equal(await ipcMain["hud:yield-focus"](event, false, "key1"), true);
+  assert.deepEqual(calls, [["handoff", "77", "27"]]);
+  ipcMain.emit("hud:edit-approval", event, "stale");
+  assert.equal(win.isFocused(), false);
+  ipcMain.emit("hud:edit-approval", event, "key1");
+  assert.equal(win.isFocused(), true);
+  win.blur();
+  assert.equal(win.focusable, false);
   ipcMain.emit("hud:keyboard-approval", event, null);
-  win.emit("33");
+  assert.equal(win.focusable, true);
   assert.equal(calls.length, 2);
+});
+
+const allowKey = "Control+Shift+Y";
+const denyKey = "Control+Shift+N";
+
+function approvalFixture(focus) {
+  const { windows, ipcMain, shortcuts } = desktop(null, null, { focus });
+  const win = windows.hudWin;
+  const messages = [];
+  win.webContents.send = (type, ...args) => {
+    if (type === "hud:approval-shortcut") messages.push(args);
+  };
+  const prompt = (id, enabled = true, sender = win.webContents) =>
+    ipcMain.emit("hud:keyboard-approval", { sender }, id, enabled);
+  return { windows, win, shortcuts, messages, prompt, ipcMain };
+}
+
+test("global decisions only apply to the visible prompt and wait for key release", async () => {
+  let release;
+  const { win, windows, shortcuts, messages, prompt, ipcMain } = approvalFixture(args => {
+    assert.deepEqual([...args], ["released"]);
+    return new Promise(resolve => { release = resolve; });
+  });
+  prompt("forged", true, windows.overlayWin.webContents);
+  assert.equal(win.focusable, true);
+  assert.equal(shortcuts.size, 0);
+  prompt("first");
+  assert.deepEqual([...shortcuts.keys()], [allowKey, denyKey]);
+  const stale = shortcuts.get(allowKey);
+  const first = stale();
+  await stale(); // auto-repeat during the same key press
+  assert.equal(await ipcMain["hud:yield-focus"]({ sender: win.webContents }, false, "first"), false);
+  assert.deepEqual(messages, [["first", "ready"]]);
+  prompt("second");
+  release(true);
+  await first;
+  await stale();
+  assert.deepEqual(messages, [["first", "ready"], ["second", "ready"]]);
+  const second = shortcuts.get(allowKey)();
+  release(true);
+  await second;
+  assert.deepEqual(messages.at(-1), ["second", "allow"]);
+  prompt(null);
+  assert.equal(shortcuts.size, 0);
+  assert.ok(win.focusable && !win.focused);
+});
+
+test("denial or hiding the orb cancels any approval still waiting for release", async () => {
+  for (const cancel of ["deny", "hide", "focus", "reload", "crash", "closed"]) {
+    let release;
+    const { win, windows, shortcuts, messages, prompt } = approvalFixture(([command]) =>
+      command === "released" ? new Promise(resolve => { release = resolve; }) : null);
+    prompt("a");
+    const pending = shortcuts.get(allowKey)();
+    if (cancel === "deny") await shortcuts.get(denyKey)();
+    if (cancel === "hide") win.hide();
+    if (cancel === "focus") windows.showAndFocusInput();
+    if (cancel === "reload") win.webContents.emit("did-start-loading");
+    if (cancel === "crash") win.webContents.emit("render-process-gone");
+    if (cancel === "closed") win.emit("closed");
+    assert.equal(shortcuts.size, 0);
+    if (cancel === "hide") win.showInactive();
+    if (cancel === "focus") win.blur();
+    if (cancel === "hide" || cancel === "focus") assert.equal(shortcuts.size, 2);
+    release(true);
+    await pending;
+    assert.equal(messages.some(([, action]) => action === "allow"), false);
+    if (cancel === "deny") assert.deepEqual(messages.at(-1), ["a", "deny"]);
+  }
+});
+
+test("unavailable shortcuts, held keys and spoken replacement leave only the buttons", async () => {
+  const { shortcuts, messages, prompt, win } = approvalFixture(() => false);
+  shortcuts.set(denyKey, noop);
+  prompt("a");
+  assert.deepEqual([...shortcuts], [[denyKey, noop]]);
+  assert.deepEqual(messages.at(-1), ["a", "unavailable"]);
+  assert.equal(win.focusable, false);
+  shortcuts.delete(denyKey);
+  prompt("b");
+  await shortcuts.get(allowKey)();
+  assert.deepEqual(messages.at(-1), ["b", "held"]);
+  assert.equal(shortcuts.size, 0);
+  prompt("replace", false);
+  assert.equal(shortcuts.size, 0);
+  assert.equal(win.focusable, false);
+  prompt(null);
+  assert.ok(win.focusable && !win.focused);
 });
 
 test("a failed, changed or superseded shortcut handoff cannot approve the action", async () => {

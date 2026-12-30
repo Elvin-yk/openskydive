@@ -67,14 +67,15 @@ export function HudApp() {
   const [status, setStatus] = useState<DaemonStatus | null>(null);
   const [settings, setSettings] = useState<ClientSettings | null>(null);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const pendingConfirmation = useRef<string | null>(null);
+  const [shortcutReady, setShortcutReady] = useState(false);
   const keyboardApproval = confirmReq?.action?.type === "key" || confirmReq?.action?.type === "key_down"
     ? confirmReq.request_id : null;
-  useLayoutEffect(() => {
-    window.skydiveShell?.setKeyboardApproval?.(keyboardApproval);
-  }, [keyboardApproval]);
   const [reviewText, setReviewText] = useState("");
   const reviewing = confirmReq?.category === "voice_text";
   const replacing = confirmReq?.category === "voice_replace";
+  const approvalId = confirmReq?.request_id;
+  const allowShortcuts = !reviewing && !replacing;
   const [latestNotice, setLatestNotice] = useState<TimelineItem | null>(null);
   const [history, setHistory] = useState<TimelineItem[]>([]);
   const [showHistory, setShowHistory] = useState(false);
@@ -306,6 +307,8 @@ export function HudApp() {
   }, []);
   const stopAll = useCallback((reason: string) => {
     cancelNarration();
+    pendingConfirmation.current = null;
+    setConfirmReq(null);
     invalidateCapture();
     if (!clientRef.current?.stopManually(reason)) {
       setExpanded(true);
@@ -377,19 +380,54 @@ export function HudApp() {
     }
   }, []);
 
-  const approve = useCallback((id: string, hudClick = false, reviewed?: string) => {
+  const decide = useCallback((id: string, approved: boolean, source: "click" | "hotkey" | "local", reviewed?: string) => {
+    if (pendingConfirmation.current !== id) return;
+    if (clientRef.current?.resolveConfirmation(approved, id, source === "click", undefined, reviewed, source === "hotkey")) {
+      pendingConfirmation.current = null;
+    } else {
+      setDispatchError(t("Your confirmation wasn't delivered. Wait for the connection to return, then check the action again."));
+    }
+  }, []);
+
+  const approve = useCallback((id: string, source: "click" | "hotkey" | "local" = "local", reviewed?: string) => {
+    if (pendingConfirmation.current !== id) return;
     void withTargetFocus(() => {
-      if (!clientRef.current?.resolveConfirmation(true, id, hudClick, undefined, reviewed)) {
-        setDispatchError(t("Your confirmation wasn't delivered. Wait for the connection to return, then check the action again."));
-      }
+      decide(id, true, source, reviewed);
     }, reviewed !== undefined, false, keyboardApproval === id ? id : undefined);
-  }, [withTargetFocus, keyboardApproval]);
+  }, [withTargetFocus, keyboardApproval, decide]);
+
+  useLayoutEffect(() => {
+    setShortcutReady(false);
+    if (!approvalId) return;
+    const shell = window.skydiveShell;
+    const off = allowShortcuts && shell?.onApprovalShortcut?.((id, action) => {
+      if (id !== approvalId || id !== pendingConfirmation.current) return;
+      if (action === "allow") approve(id, "hotkey");
+      else if (action === "deny") {
+        setShortcutReady(false);
+        decide(id, false, "hotkey");
+      } else {
+        setShortcutReady(action === "ready");
+        if (action === "held") setDispatchError(t("No action taken. Release the keys and use the buttons."));
+      }
+    });
+    shell?.setKeyboardApproval?.(approvalId, allowShortcuts);
+    return () => {
+      if (off) off();
+      shell?.setKeyboardApproval?.(null, false);
+    };
+  }, [approvalId, allowShortcuts, approve, decide]);
 
   const chooseTargetOption = (requestId: string, option: ConfirmAlternative, hudClick: boolean) => {
     const choose = () => {
+      if (pendingConfirmation.current !== requestId) return;
       if (!clientRef.current?.resolveConfirmation(false, requestId, hudClick, option)) {
         setDispatchError(t("Your choice wasn't delivered. Check the connection and try again."));
-      } else if (option === "clarify") {
+        return;
+      }
+      pendingConfirmation.current = null;
+      if (option === "clarify") {
+        window.skydiveShell?.editApproval?.(requestId);
         inputRef.current?.focus();
       }
     };
@@ -1113,6 +1151,7 @@ export function HudApp() {
               setDispatchError(t("Connection lost. Check the task again once it returns."));
             }
             setStatus(null);
+            pendingConfirmation.current = null;
             setConfirmReq(null);
           }
         },
@@ -1188,6 +1227,7 @@ export function HudApp() {
           setStatus((prev) => (prev ? { ...prev, ...patch } : prev));
         },
         onConfirmRequest: (req) => {
+          pendingConfirmation.current = req?.request_id ?? null;
           setConfirmReq(req);
           setReviewText(req?.category === "voice_text" ? req.voice_text ?? "" : "");
           if (req) {
@@ -1308,18 +1348,17 @@ export function HudApp() {
 
     init();
 
-    const offFocus = window.skydiveShell?.onFocusInput(() => {
+    const focusInput = () => {
       setExpanded(true);
-      // Let the existing keyboard shortcut reach an approval without a mouse takeover.
-      window.setTimeout(() => (reviewRef.current ?? rejectRef.current ?? inputRef.current)?.focus(), 60);
-    });
+      // Never redirect typing to a new prompt that arrived while the input opened.
+      const decision = reviewRef.current ?? rejectRef.current;
+      if (decision) decision.focus();
+      else window.setTimeout(() => inputRef.current?.focus(), 60);
+    };
+    const offFocus = window.skydiveShell?.onFocusInput(focusInput);
     const offToggleInput = window.skydiveShell?.onToggleInput(() => {
-      if (expandedRef.current) {
-        collapsePopover();
-      } else {
-        setExpanded(true);
-        window.setTimeout(() => (reviewRef.current ?? inputRef.current)?.focus(), 60);
-      }
+      if (expandedRef.current && !pendingConfirmation.current) collapsePopover();
+      else focusInput();
     });
     const offToggleVoice = window.skydiveShell?.onToggleVoice(() => {
       void toggleVoice();
@@ -1397,19 +1436,19 @@ export function HudApp() {
           (isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey) && /^Digit[1-3]$/.test(ev.code)) {
         ev.preventDefault();
         void changePolicy(POLICIES[Number(ev.code.slice(-1)) - 1].id);
-      } else if (confirmReq && confirmReq.category !== "voice_text" && !ev.repeat && !ev.isComposing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && document.activeElement !== inputRef.current) {
+      } else if (confirmReq && confirmReq.category !== "voice_text" && document.hasFocus() && !ev.repeat &&
+          !ev.isComposing && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey &&
+          (document.activeElement === rejectRef.current || document.activeElement === approveRef.current)) {
         if (ev.key.toLowerCase() === "y") {
-          if (confirmReq.category === "voice_replace" && document.activeElement !== rejectRef.current &&
-              document.activeElement !== approveRef.current) return;
           approve(confirmReq.request_id);
         } else if (ev.key.toLowerCase() === "n") {
-          clientRef.current?.resolveConfirmation(false, confirmReq.request_id);
+          decide(confirmReq.request_id, false, "local");
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmReq, approve, changePolicy, collapsePopover, policyOpen, stopAll]);
+  }, [confirmReq, approve, decide, changePolicy, collapsePopover, policyOpen, stopAll]);
 
   // Pointer drag vs click handling on the floating orb.
   const onOrbPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -1741,6 +1780,7 @@ export function HudApp() {
               {reviewing && (
                 <>
                   <textarea ref={reviewRef} autoFocus className="review-value" rows={2} aria-label={t("Dictated text")} autoComplete="off" spellCheck={false}
+                    onPointerDown={() => window.skydiveShell?.editApproval?.(confirmReq.request_id)}
                     value={reviewText} onChange={event => setReviewText(event.currentTarget.value)} />
                   <div className="review-tools" role="group" aria-label={t("Adjust capitalization")}>
                     <button type="button" onClick={() => setReviewText(reviewText.replace(/^[a-z]/, c => c.toUpperCase()))}>{t("Sentence case")}</button>
@@ -1771,18 +1811,20 @@ export function HudApp() {
                   )}
                 </div>}
               {settings?.takeover_guard && !reviewing && (
-                <div className="confirm-reason">
-                  {t("Keep the mouse still after you allow this. By keyboard, press {keys}, then Y or N.", { keys: shortcut(t("Space")) })}
-                </div>
+                <div className="confirm-reason">{t("Keep the mouse still after you allow this.")}</div>
+              )}
+              {!reviewing && !shortcutReady && (
+                <div className="confirm-reason">{t("To use Y or N, focus the orb with {keys}.", { keys: shortcut(t("Space")) })}</div>
               )}
               <div className="confirm-btns">
                 <button
                   ref={rejectRef}
                   type="button"
                   className="cbtn deny"
-                  onClick={() => clientRef.current?.resolveConfirmation(false, confirmReq.request_id)}
+                  onClick={() => decide(confirmReq.request_id, false, "local")}
                 >
-                  {reviewing ? t("Cancel") : t("Deny (N)")}
+                  {reviewing ? t("Cancel") : t("Deny")}
+                  {shortcutReady && <kbd>{shortcut("N")}</kbd>}
                 </button>
                 <button
                   ref={approveRef}
@@ -1791,10 +1833,11 @@ export function HudApp() {
                   disabled={reviewing && !validVoiceText(reviewText)}
                   onClick={(event) => {
                     if (replacing && event.detail > 1) return;
-                    approve(confirmReq.request_id, event.isTrusted && event.detail > 0, reviewing ? reviewText : undefined);
+                    approve(confirmReq.request_id, event.isTrusted && event.detail > 0 ? "click" : "local", reviewing ? reviewText : undefined);
                   }}
                 >
-                  {reviewing ? t("Use this text") : replacing ? t("Replace all text (Y)") : t("Allow (Y)")}
+                  {reviewing ? t("Use this text") : replacing ? t("Replace all text") : t("Allow")}
+                  {shortcutReady && <kbd>{shortcut("Y")}</kbd>}
                 </button>
               </div>
             </div>
@@ -1897,6 +1940,7 @@ export function HudApp() {
               ref={inputRef}
               className="pill-input"
               value={input}
+              onPointerDown={() => { if (approvalId) window.skydiveShell?.editApproval?.(approvalId); }}
               onFocus={() => setPolicyOpen(false)}
               onChange={(e) => {
                 cancelClosingSpeech();

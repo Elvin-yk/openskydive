@@ -272,7 +272,10 @@ def test_gateway_correction_while_sending_frame_never_requests_that_frame():
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])
-@pytest.mark.parametrize("case", ["approve", "later_move", "ordinary_click", "no_evidence", "replaced"])
+@pytest.mark.parametrize("case", [
+    "approve", "later_move", "ordinary_click", "no_evidence", "replaced",
+    "hotkey", "hotkey_takeover", "hotkey_conflict",
+])
 def test_pointer_approval_does_not_swallow_a_takeover(transport, case):
     async def scenario():
         plan = Script([CLICK], [DONE])
@@ -291,9 +294,13 @@ def test_pointer_approval_does_not_swallow_a_takeover(transport, case):
             async def approve(ev):
                 nonlocal seq
                 if ev["type"] == "confirm_request":
-                    seq = 17
+                    if case != "hotkey":
+                        seq = 17
                     assert not engine.resolve_confirmation(True, "stale", hud_click=True)
-                    assert engine.resolve_confirmation(True, ev["data"]["request_id"], hud_click=case != "ordinary_click")
+                    assert engine.resolve_confirmation(
+                        True, ev["data"]["request_id"], hud_hotkey=case.startswith("hotkey"),
+                        hud_click=case not in {"ordinary_click", "hotkey", "hotkey_takeover"},
+                    )
                     if case == "later_move":
                         seq += 1
                     if case == "replaced":
@@ -304,8 +311,8 @@ def test_pointer_approval_does_not_swallow_a_takeover(transport, case):
 
             engine.broadcaster = approve
             result = await asyncio.wait_for(engine.run_task("Click the control"), HANG_S)
-            assert bool(pauses) == (case in {"later_move", "no_evidence"})
-            assert rt.execute.await_count == int(case in {"approve", "ordinary_click", "replaced"})
+            assert bool(pauses) == (case in {"later_move", "no_evidence", "hotkey_takeover", "hotkey_conflict"})
+            assert rt.execute.await_count == int(case in {"approve", "ordinary_click", "replaced", "hotkey"})
             if case == "approve":
                 assert result["status"] == "done"
 

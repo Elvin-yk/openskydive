@@ -337,6 +337,7 @@ button:focus-visible, .review-value:focus-visible { outline: 2px solid var(--acc
   font-weight: 600;
 }
 .cbtn.deny { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.cbtn kbd { margin-left: 6px; font-family: inherit; font-size: 11px; font-weight: 500; opacity: 0.85; white-space: nowrap; }
 .cbtn.deny:hover { background: var(--surface-hover); }
 .cbtn.allow { background: var(--solid); color: var(--on-solid); }
 .cbtn.allow:hover:not(:disabled) { opacity: 0.86; }

@@ -1186,7 +1186,7 @@ class AgentEngine:
                 and tiers[0].get("category") == "strict")
 
     def resolve_confirmation(self, approved: bool, request_id: str | None = None, *, hud_click: bool = False,
-                             alternative: str = "", voice_text: str | None = None) -> bool:
+                             hud_hotkey: bool = False, alternative: str = "", voice_text: str | None = None) -> bool:
         if type(approved) is not bool or self._confirm_future is None or self._confirm_future.done():
             return False
         if request_id is not None and (not isinstance(request_id, str) or request_id != self._confirm_id):
@@ -1196,8 +1196,8 @@ class AgentEngine:
             or self._pending_confirm_payload.get("request_id") != request_id
         ):
             return False
-        if (approved or alternative) and request_id and self._confirmation_presses is not None:
-            # Refresh mouse baseline after any resolved confirmation (including web console clicks).
+        # A global shortcut needs no mouse input. Preserve any concurrent takeover.
+        if not hud_hotkey and (approved or alternative) and request_id and self._confirmation_presses is not None:
             seq = (
                 self.runtime.approval_click_seq(self._confirmation_presses)
                 if hud_click

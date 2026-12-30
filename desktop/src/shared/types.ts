@@ -68,7 +68,9 @@ export interface SkydiveShellBridge {
   minimizeSettings: () => void;
   minimizeHud: () => void;
   releaseFocus: () => void;
-  setKeyboardApproval?: (id: string | null) => void;
+  setKeyboardApproval?: (id: string | null, shortcuts: boolean) => void;
+  editApproval?: (id: string) => void;
+  onApprovalShortcut?: (cb: (id: string, action: "ready" | "unavailable" | "allow" | "deny" | "held") => void) => () => void;
   yieldFocus?: (review?: boolean, approvalId?: string) => Promise<boolean>;
   togglePin: () => void;
   openInspector: () => void;

@@ -427,11 +427,13 @@ export class DaemonClient {
     this.send({ type: "resume" });
   }
 
-  resolveConfirmation(approved: boolean, requestId: string, hudClick = false, alternative?: ConfirmAlternative, voiceText?: string): boolean {
+  resolveConfirmation(approved: boolean, requestId: string, hudClick = false, alternative?: ConfirmAlternative,
+    voiceText?: string, hudHotkey = false): boolean {
     if (alternative && (approved || !requestId)) return false;
     if (voiceText !== undefined && (!approved || !requestId || !validVoiceText(voiceText))) return false;
     return this.send({
       type: "confirm", approved, request_id: requestId, ...(hudClick && { hud_click: true }),
+      ...(hudHotkey && { hud_hotkey: true }),
       ...(alternative && { alternative }),
       ...(voiceText !== undefined && { voice_text: voiceText }),
     });
