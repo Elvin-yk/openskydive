@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+from contextlib import aclosing
 import hashlib
 from io import BytesIO
 import json
@@ -28,7 +29,9 @@ from openskydive.providers.openai_compat import OpenAICompatProvider
 from openskydive.store import Store
 from openskydive.websocket import websocket_session
 
-from .realtime_actions import POLICY, ActionCall, action_tools
+from .realtime_actions import MAX_HOLD_MS, POLICY, ActionCall, action_tools
+from .realtime_feedback import Feedback
+from .realtime_focus import Focus
 from .realtime_progress import VisualProgress
 from .realtime_strategy import REVIEW, Strategy
 
@@ -96,6 +99,13 @@ class EpisodeFlash(OpenAICompatProvider):
         return not self._fast_reason
 
     async def review_progress(self, ctx):
+        if isinstance(self.strategy, Focus) and ctx.vision_only and not self.runtime.ended:
+            trigger = self.strategy.prepare(ctx, self.runtime.remaining_s, self.requests,
+                                            MAX_REQUESTS - self.requests)
+            if not trigger:
+                return False
+            await self.verify_completion(ctx, "", trigger=trigger)
+            return True
         if not self._direct_compact or not ctx.vision_only or self.runtime.ended:
             return False
         self.progress.sync(ctx, self._compact_guidance(ctx))
@@ -174,13 +184,16 @@ class EpisodeFlash(OpenAICompatProvider):
             # Isolate the reviewer from the actor's claim, prior reasoning and
             # earlier assessments. Only client-selected labels go back.
             self.progress.sync(ctx, self._compact_guidance(ctx))
-            current = image_data_url(ctx.screen, max_width=DIRECT_FRAME_MAX_WIDTH, quality=72, subsampling=2)
-            frames = [{"type": "image_url", "image_url": {"url": current, "detail": "high"}}]
             prompt = self.progress.review_prompt()
-            if self.strategy:
-                self.strategy.sync(ctx)
-                prompt += REVIEW
-                frames = self.strategy.review_frames(frames[0])
+            if isinstance(self.strategy, Focus):
+                frames = self.strategy.review_blocks(ctx, self.runtime.remaining_s)
+            else:
+                current = image_data_url(ctx.screen, max_width=DIRECT_FRAME_MAX_WIDTH, quality=72, subsampling=2)
+                frames = [{"type": "image_url", "image_url": {"url": current, "detail": "high"}}]
+                if self.strategy:
+                    self.strategy.sync(ctx)
+                    prompt += REVIEW
+                    frames = self.strategy.review_frames(frames[0])
             response = await self._request_visual_review({
                 "model": self.model, "stream": False, "temperature": 0.1,
                 "max_tokens": 2048, "response_format": {"type": "json_object"},
@@ -190,12 +203,22 @@ class EpisodeFlash(OpenAICompatProvider):
                 ]}],
             })
             data = response[0] if response else None
-            if self.strategy and data and data.get("outcome_verified") is not True:
+            if isinstance(self.strategy, Focus):
+                data = self.strategy.assess(data or {})
+            elif self.strategy and data and data.get("outcome_verified") is not True:
                 data = dict(data, task_completed=False)
             passed = self.progress.accept(data, ctx.step)
+            if isinstance(self.strategy, Focus):
+                # Incomplete reports cannot provide reliable labels to the next turn.
+                if passed is None:
+                    self.strategy.evidence.clear()
+                else:
+                    log("evidence", trigger=trigger, frames=len(self.strategy.review_images), **self.strategy.evidence)
             if passed is not None and response[0].get("urgent") is True:
                 self.progress.urgent_until = self.requests + 5
-            self.progress.redirect(ctx, trigger)
+            # A correction resets the actor's history, not the controller's loop guard.
+            start = self.strategy.start if isinstance(self.strategy, Feedback) else 0
+            self.progress.redirect(ctx, trigger, start=start)
             if passed is None:
                 result = (True, "verifier_skipped", "")
             else:
@@ -241,6 +264,9 @@ class EpisodeFlash(OpenAICompatProvider):
         except (ActionEnvelopeError, ReadOnlyViolation):
             raise
         except ProviderError as exc:
+            if isinstance(tool, ActionCall) and isinstance(self.strategy, Feedback):
+                self.strategy.record_rejection(ctx, tool.validation_stage)
+                log("invalid_action", number=self.requests, stage=tool.validation_stage)
             raise ActionEnvelopeError("invalid_step") from exc
 
     def _build_tool_messages(self, ctx):
@@ -271,11 +297,32 @@ class SplitFlash(EpisodeFlash):
             raise ValueError("Split actions require vision-only tool calling.")
         super().__init__(settings, runtime)
         self.strategy = strategy
+        if isinstance(strategy, Focus):
+            self.progress = strategy.progress
         self._action_tools = action_tools(runtime.size, runtime.allowed)
         self._corrections = ()
 
     def _new_desktop_call(self, ctx):
-        return ActionCall(ctx.pixel_frame, self._action_tools)
+        return ActionCall(ctx.pixel_frame, self._action_tools, page_keys=isinstance(self.strategy, Feedback))
+
+    async def stream_raw(self, ctx):
+        # Direct buffers a single complete validated tool response. Bound the
+        # entire wait for it, including the time before HTTP headers arrive.
+        async with aclosing(super().stream_raw(ctx)) as stream:
+            if not isinstance(self.strategy, Feedback):
+                async for chunk in stream:
+                    yield chunk
+                return
+            limit = self.strategy.request_timeout
+            try:
+                chunk = await asyncio.wait_for(anext(stream), limit)
+            except asyncio.TimeoutError as exc:
+                self._pending_payload = None
+                log("request_deadline", number=self.requests, seconds=limit)
+                # The Direct controller alone can retry, on a fresh frame
+                # and only if no input has been dispatched for this turn.
+                raise ProviderError("Action response expired.", retryable=True) from exc
+            yield chunk
 
     def _build_tool_messages(self, ctx):
         if not ctx.vision_only or ctx.drawing or ctx.pixel_frame != self.runtime.size:
@@ -285,29 +332,38 @@ class SplitFlash(EpisodeFlash):
             self._corrections = tuple(ctx.corrections)
         self.progress.sync(ctx, self._corrections)
         pending_call = self._last_tool_call_id
+        if isinstance(self.strategy, Feedback) and len(ctx.history) != self._last_history_len + 1:
+            pending_call = None
         # Direct binds call IDs to real execution receipts and retains whole
         # turns, including reasoning, within its existing history limits.
         messages = super()._build_tool_messages(ctx)
         messages[0] = {"role": "system", "content": (
-            POLICY + " Use exactly one of the supplied tools per screenshot. No preamble or parallel calls. "
+            getattr(self.strategy, "policy", POLICY)
+            + " Use exactly one of the supplied tools per screenshot. No preamble or parallel calls. "
             + ctx.instructions
         )}
         lines = [f"Task: {ctx.task}", ctx.pixel_instruction]
         if ctx.corrections:
             lines.extend(["Latest user corrections take priority:", *ctx.corrections])
+        task = []
+        if isinstance(self.strategy, Feedback):
+            task = [{"type": "text", "text": "\n".join(lines)}]
+            lines = []
         if ctx.metadata.get("retry_envelope"):
             lines.append("The last proposal was rejected before execution. Recheck the new image and call one tool.")
         if ctx.metadata.get("show_last_pointer_marker") and ctx.metadata.get("last_pointer_xy"):
             lines.append("The red crosshair marks the previous pointer position.")
         if self.runtime.elapsed_since_input is not None:
             lines.append(f"Time since last input at capture: {self.runtime.elapsed_since_input:.2f} s.")
-        if note := self.progress.prompt(ctx.step):
+        restate = not isinstance(self.strategy, Focus) or self.strategy.restate_requirements
+        if note := self.progress.prompt(ctx.step, restate_focus=restate):
             lines.append(note)
         parts = messages[-1]["content"]
         # Replace the generic desktop/steps instructions, including repair
         # text. Preserve only the screenshot and this observation's clock.
-        messages[-1]["content"] = [{"type": "text", "text": "\n".join(lines)},
-                                  *(p for p in parts if p["type"] == "image_url")]
+        if lines:
+            task.append({"type": "text", "text": "\n".join(lines)})
+        messages[-1]["content"] = [*task, *(p for p in parts if p["type"] == "image_url")]
         self._add_clock(messages)
         if self.strategy:
             self._action_tools = self.strategy.tools(self.runtime.size, self.runtime.allowed, ctx.task)
@@ -315,14 +371,16 @@ class SplitFlash(EpisodeFlash):
         return messages
 
     def _tool_payload(self, messages, **options):
-        options["thinking_enabled"] = self.strategy is None or self.strategy.keys is None
+        options["thinking_enabled"] = self.strategy is None or self.strategy.think
+        if isinstance(self.strategy, Feedback):
+            messages = self.strategy.for_request(messages)
         payload = super()._tool_payload(messages, **options)
         payload.update(tools=self._action_tools, max_tokens=2048)
         return payload
 
     def _headers(self):
         payload = self._pending_payload or {}
-        expected = "low" if not self.strategy or self.strategy.keys is None else None
+        expected = "low" if not self.strategy or self.strategy.think else None
         if payload.get("tools") != self._action_tools or payload.get("reasoning_effort") != expected:
             raise ProviderError("Unexpected split tools or thinking policy.")
         return super()._headers()
@@ -334,8 +392,25 @@ class SplitFlash(EpisodeFlash):
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError, ProviderError) as exc:
             # Never log exception text, request bodies or fragments from the stream.
+            detail = {}
+            if isinstance(self.strategy, Feedback) and isinstance(exc, ProviderError):
+                # Only an explicit EOF before the terminal event qualifies
+                # as a lost response. An unknown diagnostic fails closed.
+                detail["category"] = {
+                    "Incomplete desktop response stream.": "eof",
+                    "The provider interrupted the desktop response.": "service",
+                    "Incomplete or rejected desktop response.": "finish",
+                    "Invalid UTF-8 in response stream.": "encoding",
+                    "Invalid or changing desktop tool call ID.": "call_id",
+                    "Missing desktop tool call.": "missing_call",
+                    "Invalid JSON in desktop response.": "json",
+                }.get(str(exc), "other")
             log("response_error", number=self.requests,
-                stage="protocol" if isinstance(exc, ProviderError) else "transport")
+                stage="protocol" if isinstance(exc, ProviderError) else "transport", **detail)
+            if detail.get("category") == "eof":
+                # Discard the entire response, including any complete-looking
+                # tool prefix. Only Direct can retry on a new observation.
+                raise ProviderError("Action stream ended prematurely.", retryable=True) from exc
             raise
         if call is None:
             raise ActionEnvelopeError("missing_action")
@@ -389,7 +464,9 @@ def tide_action(action: Action, size: tuple[int, int]) -> dict:
         params["text"] = action.text
     elif kind == "key":
         params["key"] = canonicalize_key_chord(action.keys)
-        if action.hold_ms:
+        if action.hold_ms is not None:
+            if type(action.hold_ms) is not int or not 1 <= action.hold_ms <= MAX_HOLD_MS:
+                raise ValueError("Unsupported Tide key duration.")
             kind = "hold_key"
             params["duration"] = action.hold_ms / 1000
     else:
@@ -407,7 +484,7 @@ class TideRuntime(Runtime):
         "wait", "noop", "ask", "done",
     })
 
-    def __init__(self, sheet: dict, call):
+    def __init__(self, sheet: dict, call, *, prepare_frame=None):
         if (sheet["protocol_version"] != VERSION or sheet["rules"] != "turn_based"
                 or sheet["clock"] != "wall" or sheet["observation"] != "screenshot"
                 or sheet["ended_by"] != "referee" or "max_cost_usd" in sheet or "tempo" in sheet):
@@ -416,6 +493,8 @@ class TideRuntime(Runtime):
         self.seat = sheet["seat_id"]
         self.allowed = set(sheet["action_types"])
         self.call = call
+        self.prepare_frame = prepare_frame
+        self.after_wait = None
         self.pending: tuple[str, str] | None = None
         self.ack: str | None = None
         self.decisions: set[str] = set()
@@ -436,10 +515,17 @@ class TideRuntime(Runtime):
         decision, frame = self.pending
         self.pending = None  # even an ambiguous response must never dispatch twice
         action_id = f"osk-{decision}"
-        result = await self.call("/act", {
-            "seat_id": self.seat, "action_id": action_id, "action": action,
-            "basis_frame_id": frame, "decision_id": decision,
-        })
+        try:
+            result = await self.call("/act", {
+                "seat_id": self.seat, "action_id": action_id, "action": action,
+                "basis_frame_id": frame, "decision_id": decision,
+            })
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as exc:
+            # The server may have consumed this input. Never replay it.
+            stage = "timeout" if isinstance(exc, asyncio.TimeoutError) else (
+                "response" if isinstance(exc, (aiohttp.ContentTypeError, ValueError)) else "transport")
+            log("dispatch_error", stage=stage)
+            raise
         if result["kind"] == "ended":
             self.ended = True
             return "ended"
@@ -453,6 +539,21 @@ class TideRuntime(Runtime):
         return receipt["execution"]["status"]
 
     async def capture(self) -> Image.Image:
+        # A model-selected wait can request passive sampling of a quiet
+        # screen. Every skipped observation still has a normal no_action
+        # receipt. Never reuse a frame, replay input or defer a correction.
+        watch, self.after_wait = self.after_wait, None
+        deadline = time.monotonic() + watch[0] if watch else 0
+        samples = 0
+        while True:
+            frame, corrected = await self._next_frame()
+            samples += 1
+            if (not watch or corrected or samples >= 8 or time.monotonic() >= deadline
+                    or self.remaining_s is None or self.remaining_s <= 5 or not watch[1](frame)):
+                return frame
+            log("passive_frame", remaining_s=self.remaining_s)
+
+    async def _next_frame(self):
         # AgentEngine sleeps locally for wait. Settle that decision without a second wait.
         # This also retires an unused frame before format recovery or a correction.
         if self.ended:
@@ -487,7 +588,7 @@ class TideRuntime(Runtime):
         for message in packet.get("user_messages", []):
             if not self.engine or not await self.engine.send_message(message["text"]):
                 raise ValueError("Could not apply task revision.")
-        return frame
+        return (self.prepare_frame(frame) if self.prepare_frame else frame), bool(packet.get("user_messages"))
 
     async def execute(self, action: Action, **kwargs) -> ActionResult:
         try:
@@ -506,11 +607,13 @@ class TideRuntime(Runtime):
         return ActionResult(status == "applied", status)
 
 
-async def play(sheet: dict, call, notices, settings: Settings, *, split_low=False, adaptive=False) -> None:
-    runtime = TideRuntime(sheet, call)
-    split = split_low or adaptive
-    provider = (SplitFlash(settings, runtime, strategy=Strategy(sheet.get("keys")) if adaptive else None)
-                if split else EpisodeFlash(settings, runtime))
+async def play(sheet: dict, call, notices, settings: Settings, *, split_low=False, adaptive=False, focus=False) -> None:
+    split = split_low or adaptive or focus
+    policy = Feedback if focus == "feedback" else Focus if focus else Strategy if adaptive else None
+    strategy = policy(sheet.get("keys")) if policy else None
+    preprocess = strategy.page_frame if isinstance(strategy, Feedback) else None
+    runtime = TideRuntime(sheet, call, prepare_frame=preprocess)
+    provider = SplitFlash(settings, runtime, strategy=strategy) if split else EpisodeFlash(settings, runtime)
     store = Store(":memory:")
     inputs = (runtime.allowed & runtime.SUPPORTED_ACTIONS) | {"wait"}
     if "hold_key" in runtime.allowed:
@@ -532,11 +635,12 @@ async def play(sheet: dict, call, notices, settings: Settings, *, split_low=Fals
             "Time left describes the outer session. In-app deadlines take priority. "
             "A successful input receipt does not prove the requested outcome."
         )
-    if "hold_key" in runtime.allowed:
+    keys = strategy.keys if isinstance(strategy, Feedback) else sheet.get("keys")
+    if "hold_key" in runtime.allowed and (keys is None or keys):
         settings.custom_instructions += (" For a timed press use press_key with hold_ms." if split else
                                          " For a timed press use key with hold_ms.")
-    if sheet.get("keys"):
-        settings.custom_instructions += " Available keys: " + ", ".join(sheet["keys"])
+    if keys and runtime.allowed.intersection({"key", "hold_key"}):
+        settings.custom_instructions += " Available keys: " + ", ".join(keys)
 
     error_code = None
 
@@ -546,7 +650,11 @@ async def play(sheet: dict, call, notices, settings: Settings, *, split_low=Fals
         if kind in {"confirm_request", "ask"}:
             await engine.stop(kind)
         elif kind in {"action", "done"}:
-            log(kind, action=data.get("action", {}).get("type"), ok=data.get("ok"),
+            action = data.get("action", {}).get("type")
+            if (kind == "action" and action == "wait" and data.get("ok") is True
+                    and isinstance(strategy, Feedback) and strategy.watching):
+                runtime.after_wait = (strategy.watch_seconds, strategy.quiet_frame)
+            log(kind, action=action, ok=data.get("ok"),
                 elapsed_ms=round((time.monotonic() - observed) * 1000, 1),
                 execution_ms=data.get("latency_ms", 0))
         elif kind == "observation":
@@ -592,17 +700,20 @@ async def play(sheet: dict, call, notices, settings: Settings, *, split_low=Fals
         store.close()
 
 
-async def run(address: str, token: str, *, split_low=False, adaptive=False) -> None:
+async def run(address: str, token: str, *, split_low=False, adaptive=False, focus=False) -> None:
     if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", address):
         raise ValueError("Use Tide's numeric loopback address.")
     settings = flash_settings()
-    if split_low or adaptive:
+    if split_low or adaptive or focus:
         settings.openai_tool_calling = True
     headers = {"Authorization": f"Bearer {token}", "Realtime-Protocol-Version": VERSION}
     async with websocket_session(timeout=aiohttp.ClientTimeout(total=45)) as session:
         async def call(path, body=None):
-            async with session.request("GET" if body is None else "POST", address + path,
-                                       json=body, headers=headers, allow_redirects=False) as response:
+            # A slow model turn can outlive the local server's keep-alive.
+            # Use a fresh loopback connection for each non-idempotent reply.
+            # The notices socket and remote model pool are independent.
+            async with session.request("GET" if body is None else "POST", address + path, json=body,
+                                       headers={**headers, "Connection": "close"}, allow_redirects=False) as response:
                 if response.status != 200:
                     if path == "/act":
                         log("dispatch_error", http_status=response.status)
@@ -611,7 +722,7 @@ async def run(address: str, token: str, *, split_low=False, adaptive=False) -> N
 
         sheet = await call("/sheet")
         async with session.ws_connect(address + "/notices", headers=headers) as notices:
-            await asyncio.wait_for(play(sheet, call, notices, settings, split_low=split_low, adaptive=adaptive),
+            await asyncio.wait_for(play(sheet, call, notices, settings, split_low=split_low, adaptive=adaptive, focus=focus),
                                    sheet["time_limit_s"] + 60)
 
 
@@ -621,11 +732,13 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--split-low", action="store_true", help="Use the experimental split-action Low card.")
     mode.add_argument("--adaptive", action="store_true", help="Use the adaptive split-action benchmark card.")
+    mode.add_argument("--focus", nargs="?", const="checkpoints", choices=("checkpoints", "feedback"),
+                      help="Use short history with periodic checks or local visual feedback.")
     parser.add_argument("--env", required=True)
     parser.add_argument("--token", required=True)
     args = parser.parse_args()
     logging.disable(logging.CRITICAL)  # keep raw service diagnostics out of Tide's agent.log
     try:
-        asyncio.run(run(args.env, args.token, split_low=args.split_low, adaptive=args.adaptive))
+        asyncio.run(run(args.env, args.token, split_low=args.split_low, adaptive=args.adaptive, focus=args.focus))
     except Exception as exc:
         raise SystemExit(f"Episode failed: {type(exc).__name__}") from None

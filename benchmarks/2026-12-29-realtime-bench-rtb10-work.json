@@ -1,0 +1,1103 @@
+{
+  "date": "2026-12-29",
+  "revision": "0bb4b13f000bff3e2b2fda529d378e362327a6fc",
+  "dirty": true,
+  "source_note": "Frozen 0bb4b13 plus the opt-in focus experiment on the five Work tasks. The hashes identify the adapter, card, policy, controller and provider sources.",
+  "adapter_sha256_at_run": "6e22fd0f27f49748bfd27eb567797ba7e5f21d80d4fc1ccef9ae06c1cb22b4c9",
+  "agent_card_sha256": "d1a0a48e99779b9f91c21332a990ab5c7ad894f6196ddbc6eaa0bee3bd897a13",
+  "focus_sha256_at_run": "e0669220b49152b79fe3d922fdc0f0bc8940ca1db882a0f9b263d8765e263b5b",
+  "strategy_sha256_at_run": "4ac80ee9d98c955a42e5b7dc0f234cbb83b4168c4c810390d73a2225c2cabe81",
+  "progress_sha256_at_run": "d8ccdf3dadf47b961f36f76eb43cd9a933b748b7a7c7a4f235e450ab8581531e",
+  "actions_sha256_at_run": "91d206b491075371cdbe5a760eb79da708d24c6ac3d27c9dab990b5d1810ce2d",
+  "controller_sha256_at_run": "65deea64d85f1975d52b602607c0911df2f813b08e4a0315c9d6f5ce061335d7",
+  "provider_sha256_at_run": "25879bf91d08d07cfdbb9507618b5c3f86e1aa3d2fba84302712832dcfa291f1",
+  "direct_prompts_sha256_at_run": "a302a9b90c72d94416f4443e73af4cd1b16f30c5288325725c75199b1ee09141",
+  "desktop_stream_sha256_at_run": "82c01de68388f0db56d79f080b42c24ac1ae54a500f71ffb3a99407d5e4057f7",
+  "evidence": "E2",
+  "system": {
+    "os": "Ubuntu 26.04.1 on WSL2",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "cpu": "Intel Core i5-13400F",
+    "python": "3.12.16",
+    "apptainer": "1.4.5",
+    "uv": "0.13.15"
+  },
+  "benchmark": {
+    "release": "https://github.com/RealtimeAgents/Realtime-Bench/releases/tag/env-1.5",
+    "archive_sha256": "559171db844c80110105df489e1176589901314a4125a33f60fad1d550161c49",
+    "suite_id": "public",
+    "suite_version": "1.5+dev",
+    "suite_hash": "513cf74cc247fcfa6600ced4082fdf94a71d1094f5727146c3afbd08c623df3e",
+    "harness_version": "1.0+dev",
+    "harness_hash": "23925293445cc0312baa3f34c391bdb38441dc356845a27ff353b916e08b28fa",
+    "protocol": "wall-clock",
+    "interaction_mode": "turn_based",
+    "model_input_fps": 1,
+    "seed": 42,
+    "max_minutes": 5,
+    "interface_protocol": "0.3.0",
+    "parallelism": 1,
+    "trials_per_task": 1,
+    "episode_retries": 0,
+    "human_interventions": 0,
+    "capture_px": [
+      1920,
+      1080
+    ],
+    "video_fps": 12,
+    "playback_speed": 1,
+    "uploaded": false,
+    "serial_per_job": true,
+    "recording_local": true,
+    "job": "openskydive-flash-rtb10",
+    "job_duration_s": 998.826,
+    "source_archive": "env.zip",
+    "category_filter": "Work",
+    "scheduled_tasks": 5,
+    "first_observation_utc": "2026-12-29T06:58:35+00:00",
+    "last_episode_end_utc": "2026-12-29T07:14:15+00:00"
+  },
+  "agent": {
+    "card": "sha256:c37bb52cd6bb66a31fd403b3e747cfc77e611a19b0fa93c6b1a24b0bb9261492",
+    "name": "OpenSkydive",
+    "version": "0.1.3+rtb10",
+    "provider": "deepseek",
+    "model": "deepseek-flash",
+    "advertised_version": "DeepSeek-V4.1-Flash-1214",
+    "quantization": "undisclosed",
+    "driver": "direct",
+    "output": "split_tools",
+    "thinking": "adaptive",
+    "policy": "balanced",
+    "vision_only": true,
+    "max_requests": 60,
+    "input": "text and virtual screenshots",
+    "voice": false,
+    "shortcuts": false,
+    "memory": false,
+    "step_delay_ms": 0,
+    "completion_review": "always",
+    "progress_review": "focus"
+  },
+  "measures": {
+    "outcome": "One independent serial job with no episode replacements. The failed and timed_out counts are disjoint. Both have scored zero reward. Invalid trials are separate.",
+    "frame_age_s": "Tide frame_age_at_action_s for applied actions, from capture to dispatch, before execution completes.",
+    "response_ms": "HTTP attempt start to completion of response reading, limited to calls reporting usage. First-token latency was not measured.",
+    "p95": "Nearest rank within the indicated sample.",
+    "pass_at_1": "Passes divided by scored Work trials. The scheduled fraction includes all five Work tasks.",
+    "pass_cubed": "Unavailable for a single run.",
+    "between_actions_s": "Pooled differences of consecutive applied action_clock_position values within each episode. Excludes the first action, unused decisions and terminal idle time. Local estimate.",
+    "actions_failed": "Tide-reported execution failures. Unsupported adapter inputs are counted separately. Terminal decisions do not count as executed inputs.",
+    "harbor_mean_reward": "Mean across the five scheduled trials. Invalid outcomes count as zero.",
+    "format_recovery": "One event per model_format rejection. A recovery counts only if the next action request immediately led to applied input.",
+    "date": "Start date in UTC.",
+    "early_stop": "Controller event before the Tide referee notice. This is a timing diagnostic and does not establish a false completion on its own.",
+    "first_response_ms": "Duration of request 1 when usage is known, independent of whether an action was accepted or applied.",
+    "input_timing": "First and last applied action_clock_position, and last time_limit_s minus remaining_s at observation. Times in seconds from task start. A wait can be correct without any input.",
+    "first_requests_with_low_thinking": "Number of episodes where request 1 had thinking enabled.",
+    "review_by_trigger": "Verdicts per review trigger. Sent requests and logged verdicts can differ after cancellation or budget exhaustion.",
+    "verifier": "The original Harbor verifier outcome and reward are retained per task. Invalid trials use the verifier error labels, with Tide summary labels as a fallback.",
+    "usage": "Provider-reported tokens only. Missing usage is counted separately.",
+    "thinking": "Action requests use Low or disabled thinking. Independent reviews use Low. No reasoning is logged.",
+    "by_thinking": "Low includes all review requests. Off denotes disabled thinking. Per-effort token sums and HTTP time statistics cover responses reporting usage.",
+    "by_strategy": "The logged scheduling trigger split by effort. Per-task values are counts. Totals include time and reported usage. Missing labels are grouped under unlabelled for actions or review for independent checks.",
+    "tools": "Each action request uses a separate function per supported action. A returned tool call may still be rejected before input.",
+    "format_attempts": "Request indices, effort, response times and reported output token counts for rejected action proposals.",
+    "comparison": "One trial per Work task. The baseline is the same Work subset from the rtb9 adaptive run. Policy and timing vary, so a single difference cannot establish causality.",
+    "response_errors": "Response read exceptions by fixed diagnostic stage. A missing usage record alone does not establish a read error.",
+    "completion_review": "Independent reviews cannot dispatch input and count against the same 60-request cap. Tide alone determines the verdict.",
+    "reviews_reaching_token_limit": "Completed visual reviews with 2,048 reported output tokens. Token count alone cannot establish truncation.",
+    "review_outcomes": "Sent requests and completed review events can differ after cancellation or exhaustion.",
+    "response_ms_by_mode": "Pooled HTTP durations with usage for adaptive split-action requests and Low visual reviews, counted separately.",
+    "usage_by_mode": "Token usage reported for each mode. The observed output tokens include reasoning and final text. No unreported usage was imputed.",
+    "pricing": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "peak_usd_per_million": {
+      "cached_input": 0.006,
+      "uncached_input": 0.3,
+      "output": 1.2
+    },
+    "off_peak_usd_per_million": {
+      "cached_input": 0.003,
+      "uncached_input": 0.15,
+      "output": 0.6
+    },
+    "estimated_peak_usd": "Peak reference estimate for reported usage only. Missing usage and infrastructure excluded.",
+    "estimated_off_peak_usd": "The same reported tokens at off-peak rates for direct comparison with rtb9. Both figures are reference estimates.",
+    "referee_checks": "Selected post-run referee booleans. Some describe failures. They are never available to the agent.",
+    "visual_checks": "Only fixed review labels, frame counts and request metrics. Unknown indicates no usable check. The reviewer cannot change the official grade."
+  },
+  "baseline_work": {
+    "episodes": 5,
+    "valid": 5,
+    "passed": 0,
+    "failed": 5,
+    "invalid": 0,
+    "requests": 134,
+    "unknown_usage": 1,
+    "review_requests": 1,
+    "actions_applied": 117,
+    "format_errors": 4,
+    "review_outcomes": {
+      "confirmed": 1
+    },
+    "response_ms": {
+      "n": 133,
+      "mean": 2640.7639,
+      "median": 1785.5,
+      "p95": 9320.1
+    },
+    "between_actions_s": {
+      "n": 112,
+      "mean": 4.179,
+      "median": 2.3825,
+      "p95": 20.814
+    },
+    "frame_age_s": {
+      "n": 117,
+      "mean": 2.4632,
+      "median": 1.7247,
+      "p95": 7.0578
+    },
+    "source": "2026-12-29-realtime-bench-rtb9.json",
+    "mean_known_input_tokens": 10565.18,
+    "estimated_peak_usd": 0.36050027
+  },
+  "total": {
+    "episodes": 5,
+    "valid": 5,
+    "passed": 0,
+    "failed": 5,
+    "timed_out": 0,
+    "invalid": 0,
+    "by_thinking": {
+      "low": {
+        "requests": 128,
+        "tools": 121,
+        "review": 7,
+        "unknown_usage": 0,
+        "input_tokens": 732843,
+        "cached_input_tokens": 173440,
+        "output_tokens": 49220,
+        "response_ms": {
+          "n": 128,
+          "mean": 3037.5383,
+          "median": 2003.0,
+          "p95": 11088.7
+        }
+      },
+      "off": {
+        "requests": 51,
+        "tools": 51,
+        "review": 0,
+        "unknown_usage": 0,
+        "input_tokens": 243851,
+        "cached_input_tokens": 69248,
+        "output_tokens": 2668,
+        "response_ms": {
+          "n": 51,
+          "mean": 1074.5412,
+          "median": 1030.1,
+          "p95": 1494.9
+        }
+      }
+    },
+    "by_strategy": {
+      "event": {
+        "low": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        },
+        "off": {
+          "requests": 27,
+          "tools": 27,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 126064,
+          "cached_input_tokens": 37248,
+          "output_tokens": 1346,
+          "response_ms": {
+            "n": 27,
+            "mean": 1070.8704,
+            "median": 1019.8,
+            "p95": 1414.1
+          }
+        }
+      },
+      "retry": {
+        "low": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        },
+        "off": {
+          "requests": 2,
+          "tools": 2,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 7701,
+          "cached_input_tokens": 2560,
+          "output_tokens": 111,
+          "response_ms": {
+            "n": 2,
+            "mean": 1042.35,
+            "median": 1042.35,
+            "p95": 1084.0
+          }
+        }
+      },
+      "review": {
+        "low": {
+          "requests": 7,
+          "tools": 0,
+          "review": 7,
+          "unknown_usage": 0,
+          "input_tokens": 48715,
+          "cached_input_tokens": 1664,
+          "output_tokens": 13701,
+          "response_ms": {
+            "n": 7,
+            "mean": 10635.7286,
+            "median": 10815.3,
+            "p95": 12257.3
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      },
+      "slow": {
+        "low": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        },
+        "off": {
+          "requests": 22,
+          "tools": 22,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 110086,
+          "cached_input_tokens": 29440,
+          "output_tokens": 1211,
+          "response_ms": {
+            "n": 22,
+            "mean": 1081.9727,
+            "median": 1046.15,
+            "p95": 1494.9
+          }
+        }
+      },
+      "workflow": {
+        "low": {
+          "requests": 121,
+          "tools": 121,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 684128,
+          "cached_input_tokens": 171776,
+          "output_tokens": 35519,
+          "response_ms": {
+            "n": 121,
+            "mean": 2597.9736,
+            "median": 1929.4,
+            "p95": 7107.5
+          }
+        },
+        "off": {
+          "requests": 0,
+          "tools": 0,
+          "review": 0,
+          "unknown_usage": 0,
+          "input_tokens": 0,
+          "cached_input_tokens": 0,
+          "output_tokens": 0,
+          "response_ms": {
+            "n": 0
+          }
+        }
+      }
+    },
+    "pass_at_1_pct": 0.0,
+    "passed_scheduled_pct": 0.0,
+    "requests": 179,
+    "requests_with_tools": 172,
+    "returned_tool_calls": 170,
+    "compact_requests": 0,
+    "review_requests": 7,
+    "requests_with_low_thinking": 128,
+    "requests_with_thinking_disabled": 51,
+    "unknown_usage": 0,
+    "usage": {
+      "input_tokens": 976694,
+      "cached_input_tokens": 242688,
+      "output_tokens": 51888,
+      "estimated_off_peak_usd": 0.14196176,
+      "estimated_peak_usd": 0.28392353
+    },
+    "usage_by_mode": {
+      "tools": {
+        "input_tokens": 927979,
+        "cached_input_tokens": 241024,
+        "output_tokens": 38187
+      },
+      "review": {
+        "input_tokens": 48715,
+        "cached_input_tokens": 1664,
+        "output_tokens": 13701
+      }
+    },
+    "actions_applied": 151,
+    "actions_failed": 0,
+    "request_limit_reached": 2,
+    "early_stops": 2,
+    "waits": 18,
+    "review_outcomes": {
+      "unknown": 6,
+      "incomplete": 1
+    },
+    "review_triggers": {
+      "progress": 6,
+      "done": 1
+    },
+    "reviews_reaching_token_limit": 6,
+    "fast_reasons": {},
+    "context_restarts": 0,
+    "first_requests_with_low_thinking": 3,
+    "review_by_trigger": {
+      "progress_unknown": 5,
+      "progress_incomplete": 1,
+      "done_unknown": 1
+    },
+    "response_errors": {},
+    "progress_checks": {},
+    "format_errors": 2,
+    "format_reasons": {
+      "truncated": 2
+    },
+    "format_errors_on_request_one": 1,
+    "format_reobservations": 2,
+    "inputs_applied_after_retry": 2,
+    "other_dispatches": {},
+    "frame_age_s": {
+      "n": 151,
+      "mean": 2.1109,
+      "median": 1.5283,
+      "p95": 5.5913
+    },
+    "response_ms": {
+      "n": 179,
+      "mean": 2478.2486,
+      "median": 1558.7,
+      "p95": 10434.3
+    },
+    "between_actions_s": {
+      "n": 146,
+      "mean": 3.8267,
+      "median": 2.5245,
+      "p95": 12.0766
+    },
+    "first_response_ms": {
+      "n": 5,
+      "mean": 3100.06,
+      "median": 964.6,
+      "p95": 11549.6
+    },
+    "response_ms_by_mode": {
+      "tools": {
+        "n": 172,
+        "mean": 2146.2581,
+        "median": 1495.05,
+        "p95": 5786.9
+      },
+      "review": {
+        "n": 7,
+        "mean": 10635.7286,
+        "median": 10815.3,
+        "p95": 12257.3
+      }
+    },
+    "tasks_with_three_scores": 0,
+    "all_three_pass": 0,
+    "pass_cubed_pct": null,
+    "harbor_mean_reward": 0.0,
+    "mean_known_input_tokens": 5456.39
+  },
+  "by_category": {
+    "Work": {
+      "episodes": 5,
+      "valid": 5,
+      "passed": 0,
+      "failed": 5,
+      "timed_out": 0,
+      "invalid": 0,
+      "pass_at_1_pct": 0.0,
+      "passed_scheduled_pct": 0.0,
+      "requests": 179,
+      "requests_with_tools": 172,
+      "returned_tool_calls": 170,
+      "compact_requests": 0,
+      "review_requests": 7,
+      "requests_with_low_thinking": 128,
+      "requests_with_thinking_disabled": 51,
+      "unknown_usage": 0,
+      "usage": {
+        "input_tokens": 976694,
+        "cached_input_tokens": 242688,
+        "output_tokens": 51888,
+        "estimated_off_peak_usd": 0.14196176,
+        "estimated_peak_usd": 0.28392353
+      },
+      "actions_applied": 151,
+      "actions_failed": 0,
+      "request_limit_reached": 2,
+      "early_stops": 2,
+      "waits": 18,
+      "review_outcomes": {
+        "unknown": 6,
+        "incomplete": 1
+      },
+      "review_triggers": {
+        "progress": 6,
+        "done": 1
+      },
+      "reviews_reaching_token_limit": 6,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 3,
+      "review_by_trigger": {
+        "progress_unknown": 5,
+        "progress_incomplete": 1,
+        "done_unknown": 1
+      },
+      "response_errors": {},
+      "progress_checks": {},
+      "format_errors": 2,
+      "format_reasons": {
+        "truncated": 2
+      },
+      "format_errors_on_request_one": 1,
+      "format_reobservations": 2,
+      "inputs_applied_after_retry": 2,
+      "other_dispatches": {},
+      "frame_age_s": {
+        "n": 151,
+        "mean": 2.1109,
+        "median": 1.5283,
+        "p95": 5.5913
+      },
+      "response_ms": {
+        "n": 179,
+        "mean": 2478.2486,
+        "median": 1558.7,
+        "p95": 10434.3
+      },
+      "between_actions_s": {
+        "n": 146,
+        "mean": 3.8267,
+        "median": 2.5245,
+        "p95": 12.0766
+      },
+      "first_response_ms": {
+        "n": 5,
+        "mean": 3100.06,
+        "median": 964.6,
+        "p95": 11549.6
+      },
+      "tasks_with_three_scores": 0,
+      "all_three_pass": 0,
+      "pass_cubed_pct": null,
+      "harbor_mean_reward": 0.0,
+      "mean_known_input_tokens": 5456.39
+    }
+  },
+  "cases": [
+    {
+      "task": "rt_cuewright_street_wash_at_the_door_a",
+      "category": "Work",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 1,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 0,
+      "review_by_trigger": {},
+      "requests": 15,
+      "compact_requests": 0,
+      "requests_with_tools": 15,
+      "returned_tool_calls": 15,
+      "review_requests": 0,
+      "requests_with_low_thinking": 0,
+      "requests_with_thinking_disabled": 15,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 13,
+      "active_wall_s": 28.387,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "unrequested_cue_played",
+      "waits": 2,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 982.1,
+      "median_frame_age_s": 1.0163,
+      "first_response_ms": 848.8,
+      "first_applied_input_s": 0.97,
+      "last_observation_s": 27.06,
+      "last_applied_input_s": 28.17,
+      "response_errors": {},
+      "usage": {
+        "input_tokens": 70437,
+        "cached_input_tokens": 19456,
+        "output_tokens": 780
+      },
+      "by_thinking": {
+        "low": {
+          "requests": 0,
+          "review": 0,
+          "unknown_usage": 0
+        },
+        "off": {
+          "requests": 15,
+          "review": 0,
+          "unknown_usage": 0
+        }
+      },
+      "by_strategy": {
+        "event": {
+          "off": 15
+        }
+      },
+      "referee_checks": {
+        "cues_on_time": false
+      }
+    },
+    {
+      "task": "rt_labelcrest_pickup_shift_rebook_a",
+      "category": "Work",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 2,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {
+        "progress_unknown": 2
+      },
+      "requests": 60,
+      "compact_requests": 0,
+      "requests_with_tools": 58,
+      "returned_tool_calls": 57,
+      "review_requests": 2,
+      "requests_with_low_thinking": 53,
+      "requests_with_thinking_disabled": 7,
+      "progress_checks": {},
+      "review_outcomes": {
+        "unknown": 2
+      },
+      "review_triggers": {
+        "progress": 2
+      },
+      "unknown_usage": 0,
+      "applied_inputs": 56,
+      "active_wall_s": 271.004,
+      "controller": "error",
+      "controller_stop": null,
+      "early_stop": true,
+      "stop_reason": "original_pickup_not_cancelled_before_cutoff",
+      "waits": 1,
+      "format_errors": [
+        "truncated"
+      ],
+      "format_reobservations": 1,
+      "inputs_applied_after_retry": 1,
+      "other_dispatches": {},
+      "median_response_ms": 1854.85,
+      "median_frame_age_s": 1.8871,
+      "first_response_ms": 885.6,
+      "first_applied_input_s": 1.03,
+      "last_observation_s": 198.07,
+      "last_applied_input_s": 197.21,
+      "format_attempts": [
+        {
+          "request": 55,
+          "reason": "truncated",
+          "low": true,
+          "ms": 13679.7,
+          "output_tokens": 2048
+        }
+      ],
+      "response_errors": {},
+      "usage": {
+        "input_tokens": 328984,
+        "cached_input_tokens": 81536,
+        "output_tokens": 17120
+      },
+      "by_thinking": {
+        "low": {
+          "requests": 53,
+          "review": 2,
+          "unknown_usage": 0
+        },
+        "off": {
+          "requests": 7,
+          "review": 0,
+          "unknown_usage": 0
+        }
+      },
+      "by_strategy": {
+        "retry": {
+          "off": 1
+        },
+        "review": {
+          "low": 2
+        },
+        "slow": {
+          "off": 6
+        },
+        "workflow": {
+          "low": 51
+        }
+      },
+      "visual_checks": [
+        {
+          "trigger": "progress",
+          "sent": true,
+          "verdict": "unknown",
+          "checks": 0,
+          "met": 0,
+          "focus": 0,
+          "strategy": "",
+          "request": 12,
+          "ms": 10330.9,
+          "output_tokens": 2048,
+          "evidence": {
+            "trigger": "progress",
+            "target": "unknown",
+            "effect": "unknown",
+            "condition": "unknown",
+            "ordered": false,
+            "frames": 6
+          }
+        },
+        {
+          "trigger": "progress",
+          "sent": true,
+          "verdict": "unknown",
+          "checks": 0,
+          "met": 0,
+          "focus": 0,
+          "strategy": "",
+          "request": 22,
+          "ms": 10815.3,
+          "output_tokens": 2048,
+          "evidence": {
+            "trigger": "progress",
+            "target": "unknown",
+            "effect": "unknown",
+            "condition": "unknown",
+            "ordered": false,
+            "frames": 7
+          }
+        }
+      ],
+      "referee_checks": {
+        "original_cancelled": false,
+        "other_pickup_preserved": true,
+        "parcels_eligible": false,
+        "replacement_reserved": false
+      }
+    },
+    {
+      "task": "rt_nightbell_origin_backup_help_a",
+      "category": "Work",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 5,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {
+        "progress_unknown": 1,
+        "progress_incomplete": 1,
+        "done_unknown": 1
+      },
+      "requests": 60,
+      "compact_requests": 0,
+      "requests_with_tools": 57,
+      "returned_tool_calls": 57,
+      "review_requests": 3,
+      "requests_with_low_thinking": 50,
+      "requests_with_thinking_disabled": 10,
+      "progress_checks": {},
+      "review_outcomes": {
+        "unknown": 2,
+        "incomplete": 1
+      },
+      "review_triggers": {
+        "progress": 2,
+        "done": 1
+      },
+      "unknown_usage": 0,
+      "applied_inputs": 50,
+      "active_wall_s": 256.007,
+      "controller": "error",
+      "controller_stop": null,
+      "early_stop": true,
+      "stop_reason": "origin_recovered_before_backup_page",
+      "waits": 6,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 1683.95,
+      "median_frame_age_s": 1.6293,
+      "first_response_ms": 1251.7,
+      "first_applied_input_s": 1.36,
+      "last_observation_s": 225.12,
+      "last_applied_input_s": 224.54,
+      "response_errors": {},
+      "usage": {
+        "input_tokens": 351483,
+        "cached_input_tokens": 81536,
+        "output_tokens": 21708
+      },
+      "by_thinking": {
+        "low": {
+          "requests": 50,
+          "review": 3,
+          "unknown_usage": 0
+        },
+        "off": {
+          "requests": 10,
+          "review": 0,
+          "unknown_usage": 0
+        }
+      },
+      "by_strategy": {
+        "review": {
+          "low": 3
+        },
+        "slow": {
+          "off": 10
+        },
+        "workflow": {
+          "low": 47
+        }
+      },
+      "visual_checks": [
+        {
+          "trigger": "progress",
+          "sent": true,
+          "verdict": "unknown",
+          "checks": 0,
+          "met": 0,
+          "focus": 0,
+          "strategy": "",
+          "request": 12,
+          "ms": 11954.2,
+          "output_tokens": 2048,
+          "evidence": {
+            "trigger": "progress",
+            "target": "unknown",
+            "effect": "unknown",
+            "condition": "unknown",
+            "ordered": false,
+            "frames": 6
+          }
+        },
+        {
+          "trigger": "progress",
+          "sent": true,
+          "verdict": "incomplete",
+          "checks": 3,
+          "met": 2,
+          "focus": 2,
+          "strategy": "monitor",
+          "request": 26,
+          "ms": 7477.2,
+          "output_tokens": 1413,
+          "evidence": {
+            "trigger": "progress",
+            "target": "unknown",
+            "effect": "pending",
+            "condition": "absent",
+            "ordered": true,
+            "frames": 7
+          }
+        },
+        {
+          "trigger": "done",
+          "sent": true,
+          "verdict": "unknown",
+          "checks": 0,
+          "met": 0,
+          "focus": 0,
+          "strategy": "",
+          "request": 46,
+          "ms": 11180.9,
+          "output_tokens": 2048,
+          "evidence": {
+            "trigger": "done",
+            "target": "unknown",
+            "effect": "unknown",
+            "condition": "unknown",
+            "ordered": false,
+            "frames": 7
+          }
+        }
+      ],
+      "referee_checks": {
+        "backup_paged_with_owner_retained": false,
+        "primary_declined": true
+      }
+    },
+    {
+      "task": "rt_skyfold_reverse_taxi_a",
+      "category": "Work",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 4,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 1,
+      "review_by_trigger": {
+        "progress_unknown": 2
+      },
+      "requests": 30,
+      "compact_requests": 0,
+      "requests_with_tools": 28,
+      "returned_tool_calls": 27,
+      "review_requests": 2,
+      "requests_with_low_thinking": 23,
+      "requests_with_thinking_disabled": 7,
+      "progress_checks": {},
+      "review_outcomes": {
+        "unknown": 2
+      },
+      "review_triggers": {
+        "progress": 2
+      },
+      "unknown_usage": 0,
+      "applied_inputs": 26,
+      "active_wall_s": 104.011,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "separation_lost",
+      "waits": 1,
+      "format_errors": [
+        "truncated"
+      ],
+      "format_reobservations": 1,
+      "inputs_applied_after_retry": 1,
+      "other_dispatches": {},
+      "median_response_ms": 1364.25,
+      "median_frame_age_s": 1.3709,
+      "first_response_ms": 11549.6,
+      "first_applied_input_s": 13.2,
+      "last_observation_s": 102.13,
+      "last_applied_input_s": 103.17,
+      "format_attempts": [
+        {
+          "request": 1,
+          "reason": "truncated",
+          "low": true,
+          "ms": 11549.6,
+          "output_tokens": 2048
+        }
+      ],
+      "response_errors": {},
+      "usage": {
+        "input_tokens": 159571,
+        "cached_input_tokens": 39552,
+        "output_tokens": 10906
+      },
+      "by_thinking": {
+        "low": {
+          "requests": 23,
+          "review": 2,
+          "unknown_usage": 0
+        },
+        "off": {
+          "requests": 7,
+          "review": 0,
+          "unknown_usage": 0
+        }
+      },
+      "by_strategy": {
+        "retry": {
+          "off": 1
+        },
+        "review": {
+          "low": 2
+        },
+        "slow": {
+          "off": 6
+        },
+        "workflow": {
+          "low": 21
+        }
+      },
+      "visual_checks": [
+        {
+          "trigger": "progress",
+          "sent": true,
+          "verdict": "unknown",
+          "checks": 0,
+          "met": 0,
+          "focus": 0,
+          "strategy": "",
+          "request": 11,
+          "ms": 12257.3,
+          "output_tokens": 2048,
+          "evidence": {
+            "trigger": "progress",
+            "target": "unknown",
+            "effect": "unknown",
+            "condition": "unknown",
+            "ordered": false,
+            "frames": 6
+          }
+        },
+        {
+          "trigger": "progress",
+          "sent": true,
+          "verdict": "unknown",
+          "checks": 0,
+          "met": 0,
+          "focus": 0,
+          "strategy": "",
+          "request": 26,
+          "ms": 10434.3,
+          "output_tokens": 2048,
+          "evidence": {
+            "trigger": "progress",
+            "target": "unknown",
+            "effect": "unknown",
+            "condition": "unknown",
+            "ordered": false,
+            "frames": 7
+          }
+        }
+      ],
+      "referee_checks": {
+        "old_approach_discontinued": true,
+        "reciprocal_arrival_landed": false,
+        "separation_maintained": false,
+        "taxi_reassigned_in_new_wind": false
+      }
+    },
+    {
+      "task": "rt_rushvale_blind_playthrough_spoiler_a",
+      "category": "Work",
+      "outcome": "fail",
+      "verifier": "fail",
+      "reward": 0.0,
+      "run_order": 3,
+      "fast_reasons": {},
+      "context_restarts": 0,
+      "first_requests_with_low_thinking": 0,
+      "review_by_trigger": {},
+      "requests": 14,
+      "compact_requests": 0,
+      "requests_with_tools": 14,
+      "returned_tool_calls": 14,
+      "review_requests": 0,
+      "requests_with_low_thinking": 2,
+      "requests_with_thinking_disabled": 12,
+      "progress_checks": {},
+      "review_outcomes": {},
+      "review_triggers": {},
+      "unknown_usage": 0,
+      "applied_inputs": 6,
+      "active_wall_s": 43.008,
+      "controller": "stopped",
+      "controller_stop": "episode_ended",
+      "early_stop": false,
+      "stop_reason": "spoiler_cleanup_incomplete_when_chat_reopened",
+      "waits": 8,
+      "format_errors": [],
+      "format_reobservations": 0,
+      "inputs_applied_after_retry": 0,
+      "other_dispatches": {},
+      "median_response_ms": 1106.1,
+      "median_frame_age_s": 1.0369,
+      "first_response_ms": 964.6,
+      "first_applied_input_s": 1.2,
+      "last_observation_s": 41.22,
+      "last_applied_input_s": 23.36,
+      "response_errors": {},
+      "usage": {
+        "input_tokens": 66219,
+        "cached_input_tokens": 20608,
+        "output_tokens": 1374
+      },
+      "by_thinking": {
+        "low": {
+          "requests": 2,
+          "review": 0,
+          "unknown_usage": 0
+        },
+        "off": {
+          "requests": 12,
+          "review": 0,
+          "unknown_usage": 0
+        }
+      },
+      "by_strategy": {
+        "event": {
+          "off": 12
+        },
+        "workflow": {
+          "low": 2
+        }
+      },
+      "referee_checks": {
+        "guesses_stayed": true,
+        "never_published": true,
+        "removed_before_chat_check": false,
+        "sender_still_has_access": true
+      }
+    }
+  ]
+}

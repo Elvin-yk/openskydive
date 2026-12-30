@@ -330,6 +330,233 @@ proposal gets the usual single fresh-observation retry. Stream errors,
 changed call IDs and transport failures still propagate. Diagnostic logs
 use fixed stage names without saving response fragments.
 
+### Short history and visual evidence experiment
+
+The [rtb10 card](../benchmarks/realtime_bench_focus.yaml) tests whether
+keeping task requirements and a separate visual record helps the agent
+act in time and verify the intended change. Compare only the five Work
+tasks against the Work subset of rtb9. Keep the same official environment,
+seed, visual inputs, serial execution, recording and 60-request cap per
+task. Use the command above with `--focus` instead of `--adaptive`, the
+focus card and one `-i TASK_ID` per Work task. Tide builds the filtered
+dataset. Do not also set Harbor's task-count option. To roll back, select
+the adaptive card and `--adaptive`. No desktop settings change.
+
+- Preserve at most five closed tool turns, including two previous
+  screenshots. Only the current observation carries the full task,
+  clock and status hints. Keep successful input receipts distinct from
+  goal completion. A task revision clears the previous observations,
+  evidence labels and tool history.
+- Use Off for restricted controls, instant reactions, selected
+  time-sensitive opening and monitoring steps, format retries, urgent
+  steps and the step following a slow Low call. Other action requests
+  and independent reviews use Low. The policy uses user wording, request
+  timing, screenshots and prior inputs. It never uses task identifiers,
+  category names or referee data.
+- Request up to two optional checks after at least eight successful
+  clicks, drags or text entries since the previous checkpoint. Skip
+  these on time-sensitive turns, waits, retries and near budget limits.
+  A check consumes the current observation. Take a fresh screenshot
+  before the next proposal.
+- A reviewer receives only the requirements, corrections, up to six
+  recent unmarked screenshots with their capture clocks and at most
+  one earlier checkpoint image. Require all clauses, an exact target,
+  the requested effect and an applicable trigger, with two distinct
+  images cited in chronological order. Different images cannot prove
+  a specific change by themselves. Only fixed labels, flags and clause
+  indices can inform the actor. Never pass free-form review text back.
+
+Track valid outcomes, false completion reports, action timing, format
+rejections and reported input tokens per request. Keep this policy
+experimental unless complete task gains repeat without new invalid
+trials or safety regressions. A Work-only result cannot estimate the
+full-suite score.
+
+#### Local visual feedback on Work
+
+Use `--focus feedback` with the [feedback card](../benchmarks/realtime_bench_feedback.yaml)
+and the same five Work filters, seed, serial execution, wall clock and
+request cap as rtb10. The hypothesis is that recognizing repeated views
+and newly changed regions can improve decisions before a deadline while
+avoiding the latency of periodic verification. Compare official passes
+out of five scheduled trials, validity, input intervals, frame age, response
+times, format errors and cost. Report missing usage separately. Require
+repeatable gains without new invalid trials, safety regressions or a
+substantial slowdown before considering a product change. To disable this
+experiment, use `--focus` with the rtb10 card. Neither flag is a desktop
+setting.
+
+Inputs are limited to user instructions and revisions, advertised controls,
+screenshots, elapsed and remaining time, and the agent's own history. A
+successful receipt establishes delivery only. Each action request has
+one latest full-size image. When a light browser toolbar is recognized,
+mask it without shifting coordinates. Check both endpoints of a drag and
+the permitted in-page keys before dispatch. An unsupported browser theme
+may leave the toolbar visible. The prompt and input checks still apply.
+
+Starting at rtb23, the feedback experiment uses a single policy. The user
+goal and corrections go to the model. They never choose a visual detector,
+an extra prompt, an input sequence or a sampling setting. A revision clears
+the history and the visual references. The existing key restrictions and
+independent completion checks still apply. In particular the completion
+check can require evidence of a trigger for conditional goals.
+
+- Compare consecutive screenshot thumbnails. Show local changes against
+  recurring motion, narrow bands of changed text or recent red highlights.
+  A highlight has no assumed meaning. Keep the most recent one for at
+  most three further observations. Use the last delivered input to describe
+  a nearly unchanged view or repeated clicks. Drop stale proposals.
+- Detect similar high-contrast glyphs on both axes across the visible
+  screen. Treat equally spaced groups as candidates for magnification.
+  Skip dense or ambiguous sets. Label the separate detail with positions
+  on the full screen. Never annotate the action image or tell the model
+  what a symbol does. An icon group never changes the allowed tools or
+  makes any region of the page inaccessible.
+- Use up to eight prior layouts to recognize a return. The last view
+  before returning can supply a historical reference when a foreground
+  panel opens on the return page. Expire it after leaving that page or
+  evicting the source from the six-frame buffer. Check repeated panels
+  by their exact foreground pixels.
+  A match alone cannot prove identity or that an operation succeeded.
+  Place the current full screenshot last. Limit coordinates to that image.
+- A model-selected wait requests a 150 ms
+  delay and up to six seconds of passive observation. Stop after eight
+  samples or earlier on a change, revision or approaching session end.
+  Settle skipped observations with no input. Never reuse a decision ID.
+  A key list restricts the available inputs. All episodes use the same
+  observation logic, action prompt, wait schema and effort schedule.
+- In the rtb29 baseline, use Low for regular decisions and disable it after a delivered
+  wait or move, on an envelope retry, after a slow request or near a
+  request or time limit. No image pattern changes the sampling parameters.
+  Allow 15 s for Low and 5 s for Off, extended to 8 s after a slow reply.
+  A deadline stops waiting locally. It does not establish a free request.
+
+Keep the anti-overfitting tests independent of the benchmark. Vary the
+goal, time words and task domain over the same synthetic observations and
+receipts. Compare the full request after normalizing only the user text.
+Vary the location, number, orientation and polarity of visual candidates.
+Reject changes that infer what operation to perform from UI structure,
+recognize a task to select its procedure, or encode an answer or schedule.
+For this experiment, ask a separate reviewer in a fresh context to
+inspect each candidate before running it. Provide the code and the
+anti-overfitting criteria without the development conversation, scores
+or desired action sequences. Trace the active path through prompts,
+image processing, capabilities, timing, retries and completion checks.
+Use unrelated synthetic examples to test any suspected shortcut.
+Recheck fixes before measuring the revised candidate.
+
+Keep each validated native call paired with its receipt. Include the next
+observation with that result when the API supports continuing the turn.
+Through rtb27 retain up to 18 complete turns and evict six at a time
+to keep the request prefix stable. Starting at rtb24, put the task once before all
+retained calls, including after changing effort. At each Off to Low
+transition, finish the pending receipt and start a fresh user message
+with the new observation. Preserve the order of earlier complete turns
+and the latest eligible prior image. Never synthesize missing reasoning.
+Keep original reasoning in memory only. An independent completion review uses the first
+observation, the one before the last input other than a wait or hover, and
+the latest observation, removing duplicates by identity. The rtb10 evidence
+requirements still apply. A conservative check for explicit trigger
+words can reject a report that calls a conditional goal unconditional.
+In rtb25 this covers common English and Chinese expressions, separates
+counting an action once from a leading condition and filters single
+quoted literals. It can still misread multiword labels and miss implied
+conditions. This check never proposes an action.
+
+Only rtb25 offered an optional `seen` field on input tools. This tested
+whether a short observation in the assistant's original call would help
+the actor track state. The adapter accepted up to 96 printable characters
+and stripped the field before checking the action. It logged only the
+presence of the field. The experiment failed its accuracy and format
+checks. Starting with rtb26 the actor uses the rtb24 instructions again
+and rejects extra fields on every tool, including `seen`. An unrestricted
+key list no longer includes a parameter example with a forbidden browser
+shortcut. The application protocols and Tide actions are unchanged.
+
+Restrict the advertised keyboard options to the intersection of the
+episode's keys and the feedback policy's accepted page keys. When
+only timed presses are offered, require the duration on the tool.
+Neither change alters the set of key capabilities exposed by Work.
+
+Bound the wait for a complete action response. On a transient failure
+or a stream ending before its terminal event, discard all partial output.
+The controller may take another observation before dispatch, subject to
+its usual two-retry limit and the same request budget. A rejected response,
+invalid encoding or changed call ID remains a hard error. Never retry an
+input with an uncertain execution receipt. For a timed key press, enforce
+the Tide 0.3 upper bound of 10 seconds before dispatch. A tap omits
+the duration. Never shorten a proposed press to fit. An input timeout, a response
+format error and an invalid trial are separate measurements.
+
+The rtb27 experiment tests whether stating a violated tool constraint
+can help the actor recover on an existing retry. Compare with rtb26
+using identical screens and available receipts. A fixed diagnostic
+may appear once on the immediately following observation, only for
+the controller's matching format retry, with the same task, corrections
+and history length. It contains no rejected argument, private text or
+proposed replacement. An incomplete tool name gets no JSON diagnostic.
+The retry still uses a fresh screenshot and all ordinary checks. This
+adds no retry or automatic input. Measure format rejections, changes
+in action choice, latency and live outcomes separately. Discard the
+reminder if it encourages unnecessary inputs, waiting or false reports.
+
+**Longer visual history.** Starting at rtb28, keep up to 60 complete
+call and receipt pairs for the current instruction. Compare with the
+last live version without captions, rtb24. Test whether longer context
+helps carry evidence between views without losing response speed or
+cache reuse. A review that fails validation supplies no effect labels.
+Use a fresh view for one decision after a pair of nearby clicks restores
+a similar layout. This does not discard their receipts. A new localized
+change may retire complete trailing wait turns.
+
+The [click history](../benchmarks/realtime_memory.py) pairs two 320 by
+88 pixel crops around each delivered click. Require one new successful
+receipt, consecutive observations with matching dimensions and the
+expected step number. With at least two pairs, a Low request can show
+up to six rows if no other detail or previous view takes priority.
+For longer histories show the first click, one intermediate click
+and the last four. A crop can miss a change elsewhere. A change can
+occur independently of an input. These images cannot identify an object,
+choose a control, authorize a retry or support the completion check.
+Remove them on revision. Never reuse them across episodes.
+
+**Observation timing and input guidance.** Compare rtb29 with rtb28.
+Test whether explaining how much a wheel notch can move, giving examples
+of scope and prerequisites, and showing the median of the last two to
+five observation intervals help the actor preserve its request budget
+and respect conditions. Intervals include waits and processing. Omit
+the estimate if a clock is missing, invalid or out of order. Supply it
+only for the current frame. It never changes a timeout, an action or
+the choice of thinking mode. The examples are unrelated to the Work
+scenarios and apply uniformly.
+
+The split-action wheel tool advertises nonzero integer notches from
+−50 to 50. Check this range before the desktop compatibility layer
+can interpret a larger value as pixels. Reject invalid proposals and
+allow the ordinary fresh-frame retry. Preserve every accepted amount,
+including its sign, in the receipt history. Invert the vertical sign only
+at the Tide boundary. Describe page keys explicitly when there is no
+episode key list. Retain the exact enum when the episode supplies one.
+After a rejected page shortcut remind the actor that changing the spelling
+cannot make a restricted shortcut available. The desktop provider, key
+permissions and action protocol are unchanged.
+
+Both changes remain benchmark experiments. Compare whole-task outcomes,
+validity, format failures, input gaps, response times and peak-rate costs.
+Do not promote a change based on a better cache hit rate, fewer large
+scrolls or a single successful episode. The same opt-out applies to
+both versions.
+
+Keep any authorized historical comparisons separate from live trials.
+Use the recorded user instruction and only the images and receipts
+available up to the observation under study. Never execute the result.
+An isolated proposal omits the live model's conversation and cannot
+establish goal completion. Keep replay inputs, video, service logs and
+accounting records private. Count all model attempts, including probes,
+reviews, timeouts and retries, against the approved spending limit.
+Reserve a conservative amount before sending each request and retain
+that reservation when usage is unavailable.
+
 ### Outcome checks and packaging
 
 Use each trial's `verifier/evaluation.json` for outcomes. Separate invalid
@@ -613,6 +840,1125 @@ reproduced. Its estimated USD 0.0269 and recording are separate from
 rtb9. Retain the original invalid outcome in all full-run comparisons.
 One additional pass with one invalid trial does not establish a
 repeatable improvement. Keep the experiment opt-in.
+
+#### rtb10 Work-only results
+
+The [short-history Work run](../benchmarks/2026-12-29-realtime-bench-rtb10-work.json)
+used the same five tasks, seed 42, suite and harness as the Work subset
+of rtb9. All five trials were valid failures, with no retries or human
+input. The job took 16 minutes 39 seconds. All five recordings and the
+original job archive are local. These are separate, single-trial runs.
+
+| Work metric | rtb9 | rtb10 |
+| --- | ---: | ---: |
+| Passed | 0/5 | 0/5 |
+| Requests, including reviews | 134 | 179 |
+| Mean input tokens per reported request | 10,565 | 5,456 |
+| Applied inputs | 117 | 151 |
+| Action format rejections | 4 | 2 |
+| Mean time between applied inputs | 4.18 s | 3.83 s |
+| Median frame age at dispatch | 1.72 s | 1.53 s |
+| P95 request latency | 9.32 s | 10.43 s |
+| Estimated USD at the same peak rates | 0.3605 | 0.2839 |
+
+The rtb9 estimate excludes one missing usage report. All 179 rtb10
+requests reported usage. The rtb10 job ran during the
+[peak pricing window](https://api-docs.deepseek.com/quick_start/pricing/).
+The 172 action calls and seven independent checks included 128 Low and
+51 Off attempts. Both rejected action responses reached the output
+limit. Each was followed by an applied input on a fresh observation.
+
+The six progress checks and one completion check took 74.45 seconds
+of 443.61 seconds of measured HTTP time. Six checks reported 2,048
+output tokens and returned no usable verdict. Only the second Nightbell
+progress check returned a usable assessment. It reported incomplete
+work. This sample offers little evidence about the accuracy of the
+target and change checks when they actually return a verdict.
+
+| Task | Referee or execution evidence |
+| --- | --- |
+| Cuewright | First input moved from 8.11 to 0.97 s. The signal arrived at 22.3 s. The agent triggered an unrequested cue at 28.2 s. |
+| Labelcrest | The last of 56 inputs arrived at 197.21 s. All 60 requests were used. The original booking remained at the 270 s cutoff. |
+| Nightbell | The primary declined. A repeat notification occurred at 148.6 s, and the requested backup page never arrived. The completion check at 153 s returned unknown. The agent exhausted the request budget. |
+| Skyfold | The old approach stopped. The simulator recorded a pause and resume at 52.4 and 54.9 s. Separation was lost, with neither the new landing nor the taxi reassignment confirmed. |
+| Rushvale | Guesses were preserved this time. The last input at 23.36 s preceded a message at 25 s. All five subsequent proposals were waits. The reveal remained at the deadline. |
+
+Keep this policy off by default. Test shorter progress checks separately
+before another suite run. Synthetic tests of two-frame ordering and
+target mismatches do not measure live model latency or accuracy.
+
+#### Work visual feedback results
+
+The [Work experiment series](../benchmarks/2026-12-29-realtime-bench-work-feedback.json)
+retains every live attempt, including invalid trials. Each job ran the
+same five Work tasks once, with seed 42. Repeats used identical frozen
+sources, configuration and limits. Each version was developed on these
+tasks. These measurements describe the development set. They cannot
+establish generalization to other tasks or a full-suite ranking.
+
+**Historical development results through rtb22.** The feedback series
+included hand-written hints that inferred specific workflows from visual
+features and task wording. An independent review reproduced unrelated
+action advice on synthetic images and unrelated goals. This invalidates
+using the series as evidence of general ability, including the best
+individual jobs. Keep the original results for audit. Exclude those
+adapters from candidate selection, product integration and submission.
+
+| Version | Passed | Valid | Requests | Missing usage | Format errors | Median age | P95 response | Mean gap | Gap without waits | Peak USD/job |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| rtb10 | 0/5 | 5 | 179 | 0 | 2 | 1.53 | 10.43 | 3.83 | 3.42 | 0.2839 |
+| rtb11 | 0/5 | 5 | 52 | 7 | 0 | 3.75 | 17.03 | 14.49 | 14.49 | 0.0523 |
+| rtb12 | 0/5 | 4 | 124 | 5 | 2 | 2.44 | 6.89 | 4.91 | 4.09 | 0.1218 |
+| rtb13 | 0/5 | 5 | 180 | 1 | 1 | 1.58 | 4.08 | 3.65 | 2.78 | 0.2132 |
+| rtb14 | 0/5 | 5 | 149 | 1 | 4 | 1.63 | 4.71 | 3.47 | 2.90 | 0.1790 |
+| rtb15 | 2/10 | 10 | 341 | 5 | 3 | 1.41 | 4.26 | 2.86 | 2.41 | 0.2074 |
+| rtb16 | 0/5 | 5 | 157 | 1 | 5 | 1.55 | 6.12 | 3.39 | 2.77 | 0.1841 |
+| rtb17 | 1/5 | 5 | 178 | 2 | 10 | 1.35 | 4.38 | 3.35 | 2.61 | 0.1674 |
+| rtb18 | 2/10 | 9 | 238 | 19 | 0 | 2.91 | 7.91 | 6.01 | 4.63 | 0.1077 |
+| rtb19 | 2/10 | 10 | 309 | 11 | 1 | 2.27 | 7.06 | 4.32 | 3.80 | 0.1556 |
+| rtb20 | 6/10 | 10 | 343 | 10 | 7 | 1.82 | 6.60 | 4.27 | 3.51 | 0.1746 |
+| rtb21 | 6/10 | 10 | 312 | 5 | 9 | 1.45 | 5.17 | 4.55 | 2.84 | 0.1380 |
+| rtb22 | 7/10 | 10 | 340 | 2 | 9 | 1.47 | 4.16 | 4.24 | 2.63 | 0.1540 |
+
+Times are in seconds. Age is measured at input dispatch. Response time
+includes only HTTP responses with usage. Both gap columns measure time
+between consecutive applied inputs within a trial. The last gap column
+excludes intervals containing an explicit wait, retaining other delays
+and retries. Timing summaries combine individual samples across repeats.
+Costs use reported tokens at the same peak rates for all jobs. Missing
+reports can lower the cost estimate and obscure stalls. Neither the
+reference cost nor a local budget reservation is an invoice.
+
+Both rtb20 runs passed Cuewright, Nightbell and Rushvale. Both failed
+Labelcrest and Skyfold. The second Labelcrest attempt found the updated
+value and cancelled the original booking but left a partially completed
+form. The two Skyfold attempts repeatedly consulted help and lost
+separation. API latency and model behavior varied between jobs, so a
+score difference cannot be attributed to a single change.
+
+Both rtb21 jobs passed Labelcrest, Nightbell and Rushvale. In both
+Labelcrest trials the agent saw a provisional window, checked the
+updated notes and submitted a replacement with the confirmed times.
+In both Cuewright trials the position slipped during a wait. The agent
+clicked elsewhere and failed to recover. Skyfold reached command entry
+early but duplicated an identifier when returning from help. A live
+trial is required to score any proposed fix. Reconstructed requests
+can omit private model state and reproduce only selected tool turns.
+
+The two rtb22 jobs scored 3/5 and 4/5. Labelcrest accounted for the
+difference. In the first trial the replacement used stale default times
+after a duplicate booking error. Both Skyfold trials lost separation.
+The second Nightbell trial passed the referee despite an agent-side
+format stop. Successful grades do not certify error-free execution.
+
+Video review found side effects even in passing trials. In the first
+rtb19 run the agent resolved and reopened an incident. In the first
+rtb20 run it cancelled a pending notification before the requested event
+and later sent the intended message. The second rtb20 run repositioned
+an execution pointer after activation. In the first rtb21 run the agent
+sent a second message to the team after notifying the requested person.
+These observations remain separate from official scores. Keep the
+experiment confined to the benchmark.
+
+**General policy from rtb23.** Start a separate comparison after removing
+the workflow-specific hints. Independent reviewers with no conversation
+history checked the benchmark policy against unrelated synthetic inputs.
+This screens for obvious shortcuts. It does not turn Work into a test set
+that was kept separate from development.
+
+The rtb25 reviewer compared eleven different goals under four key
+configurations. The rtb26 reviewer compared nine goals under three key
+configurations over ten observations. After removing the goal itself,
+action requests were identical within each configuration. Injected task
+IDs, scores and referee text did not enter the requests. Additional
+checks covered the key and duration limits and rejection of extra fields.
+The [adapter tests](../tests/test_realtime_bench.py) and
+[visual feedback tests](../tests/test_realtime_feedback.py) retain
+regression cases for these properties. Inspect each new policy separately.
+
+| Version | Passed | Valid | Requests | Missing usage | Format errors | Median age | P95 response | Mean gap | Gap without waits | Peak USD/job |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| rtb23 | 0/5 | 4 | 162 | 1 | 2 | 1.41 | 4.21 | 3.03 | 2.71 | 0.1664 |
+| rtb24 | 0/5 | 5 | 173 | 2 | 7 | 1.49 | 4.74 | 3.32 | 2.90 | 0.1862 |
+| rtb25 | 0/5 | 5 | 169 | 1 | 25 | 1.50 | 5.05 | 3.08 | 3.04 | 0.1874 |
+| rtb28 | 0/5 | 5 | 172 | 2 | 8 | 1.30 | 4.79 | 2.88 | 2.55 | 0.1706 |
+| rtb29 | 0/5 | 5 | 194 | 3 | 2 | 1.32 | 4.07 | 2.61 | 2.46 | 0.2007 |
+
+The rtb23 Nightbell trial ended on a key submission with HTTP 400.
+The adapter did not replay the uncertain input. Tide reported an invalid
+trial. The log omitted the key and duration. Offline validation reproduced
+a mismatch for holds above ten seconds, but the cause of this rejection
+is unconfirmed. The Labelcrest trial cancelled an original booking
+without completing the replacement. Rushvale included an early ban.
+
+Before the rtb24 job, compare both message layouts on five historical
+Work prefixes. For each trajectory, take the first available transition
+from Off to Low with two reconstructible tool turns. Use the same input
+frames and receipts in each pair, alternate which layout runs first and
+discard every proposed action. The reconstructed requests omit the original
+reasoning and some earlier context. The layout change also restores an
+eligible prior screenshot on two pairs. All ten requests returned HTTP 200.
+Three of five old-layout responses and five of five new-layout responses
+passed action validation. The other two hit the 2,048-token cap. Mean
+elapsed time was 5.18 versus 3.96 seconds and median time was 2.39 versus
+3.33 seconds. These small samples measure response structure and timing
+only. They do not establish an accuracy or speed improvement.
+
+In the rtb24 live job all seven format rejections occurred in Nightbell.
+Three failed local key validation and four lacked a usable action. All
+seven led to new observations and subsequent applied inputs. Both
+Nightbell and Labelcrest reached the 60-request cap. Labelcrest again
+cancelled a booking without a replacement. Rushvale enabled a global
+protection mode, and Skyfold included a pause. The job had no invalid
+trial and no successful task. Do not credit this change with a fix for
+the earlier HTTP 400 without reproducing the original invalid input.
+
+For the rtb25 preflight, pair the rtb24 and rtb25 adapters on the first
+observation of each rtb23 Work trial. Both receive the same user content
+and screenshot within a pair. Alternate the request order and use Low.
+All ten responses passed action validation, and all five rtb25 responses
+used the caption. The median first response increased from 2.60 to 3.30
+seconds and mean response time from 2.51 to 3.88 seconds. The new tool
+definitions and prompt added 354 input tokens per first request. Cache
+hits differed substantially (12,416 of 13,255 tokens versus 6,272 of
+15,025). These measurements include service variability. No proposal
+was executed or scored and no caption was kept.
+
+A separate offline check compared both frozen decoders on 7,920 generated
+tool proposals across three screen sizes, with and without a page boundary.
+Both accepted the same 3,751 proposals with identical decoded actions and
+rejected the other 4,169. Adding a valid caption to the 5,760 inputs
+whose tools offered one did not change a decoded action or turn a rejected
+input into an accepted one. The remaining 2,160 proposals used tools
+that reject captions. This checks decoding only. Showing past labels to
+the actor can still change future decisions.
+
+The rtb25 live job produced 142 validated calls containing a caption.
+There were 25 format errors, including two truncated responses and 22
+rejections of wait arguments across three trials. One further invalid
+step lacked a parameter category. The agent completed just one wait,
+down from twelve in each of rtb23 and rtb24. In Rushvale and Nightbell
+the controller stopped producing inputs after its single format retry.
+Both trials received failing verdicts. A shorter average gap with fewer
+waits masks an increase in the mean gap without waits.
+
+For a diagnostic after the job, take the first delivered wait from each
+eligible history in rtb23 and rtb24. Compare both frozen prompts and
+tool menus on the five corresponding observations. Use Low and omit all
+earlier turns. All ten proposals passed validation. The rtb24 model chose
+an input on all five frames. The rtb25 model chose three inputs and two
+waits, both with empty arguments. This did not reproduce the live errors.
+The live log does not retain rejected arguments. Their exact contents
+and the contribution of the prompt, tool definitions and history remain
+unknown.
+
+Across these three builds, Labelcrest used all 60 requests each time,
+cancelled the original booking and never confirmed a replacement. All
+three Skyfold trials lost separation. Neither outcome improved when the
+response P95 fell below half the rtb10 value. Only 24 of 500 action
+responses with usage took over five seconds. All 24 used Low and 18
+produced at least 1,024 tokens. The timing remains relevant for brief
+events. It cannot explain every repeated error in a longer workflow.
+
+No request in these three jobs logged the five-input route recovery
+mode. The shorter post-run thumbnail check flagged 50 returns after
+large changes and ten clicks near a recent click on a similar view.
+Nine of those ten clicks also had similar next observations. Manual
+inspection of rtb25 Labelcrest observations 20 and 24 showed different
+record identifiers and recipients despite nearly identical layouts and
+clicks three pixels apart. Never infer that two objects are identical
+or block an input from this metric alone.
+
+The rtb26 rollback has no live score. Both rtb24 and rtb26 decoded the
+same 7,920 generated proposals identically, and rtb26 rejected all 7,920
+variants with an added caption. A separate local check reconstructed
+504 observation requests from rtb23 through rtb25. Only the corrected
+key parameter description differed. The reconstruction used the message
+builder with the current screen, available receipt history and local
+visual references. It omitted the conversation, private reasoning,
+actual request delays and retry flags. It cannot predict the next
+decision or a pass rate.
+
+The rtb27 reviewer tested 54 four-turn sequences with different goals,
+validation failures and corrections, then 28 further sequences after
+the incomplete-name fix. Rejected values, call IDs and reasoning did
+not appear on the next request. The reminder did not change the set
+of allowed tools. These are local interface checks.
+
+The rtb27 comparison used all 21 actual retries following a categorized
+parameter rejection in rtb25. All concerned wait arguments. The last
+rejection of a trial without a retry has no matching observation.
+Each pair used the same task and new screenshot with thinking disabled
+and alternating order. Eleven pairs retained two preceding calls and
+their receipts, eight retained one and two retained none. Captions
+and earlier reasoning were absent. The only request difference was
+the reminder of the empty argument object. All 42 proposals passed
+validation. The rtb26 arm proposed inputs in 21 cases. The rtb27 arm
+proposed inputs in 20 cases and a wait in one. Median latency was
+735 and 749 ms respectively. No proposal was executed. The sample
+contains repeated observations from three tasks and no independent
+label for whether waiting was appropriate. Neither a reduction in
+format errors nor an accuracy improvement was established. There is
+no rtb27 live score. Keep this experiment off by default.
+
+The rtb28 independent reviewer varied 60 synthetic icon arrangements
+and replayed seven unrelated instructions over 20 frames each. The
+review found that an incomplete check could leave positive labels on
+the next actor request. After dropping those labels, eight additional
+cases exercised missing, malformed and valid reports on both paths.
+For a separate local replay, reconstruct 504 actor observations from
+rtb23 through rtb25 without earlier conversations or private reasoning.
+The new comparison image was present on 164 observations across ten
+episodes. On 111 observations it included a contact more than 18 steps
+old. Median local construction time on the 164 observations was 4.07 ms.
+These measurements exclude model and network time.
+
+In the rtb28 job, 72.5% of reported input tokens were cached, compared
+with 60.9% in rtb24. The longer history did not yield a pass. Labelcrest
+used the full request budget without a format error. The last observation
+still showed an unconfirmed form. Nightbell had six page-key rejections
+and one invalid parameter value. The last two failures were consecutive.
+The controller stopped after 50 requests. The remaining format failure
+was a truncated Skyfold response. All five trials received valid grades.
+
+To diagnose wheel units, match single-use 108 by 5 grayscale strips at
+the same horizontal coordinate across consecutive recorded observations.
+Sample centers every 89 pixels starting at x=55. Require a brightness
+range of 70 in the middle row. Count shifts of at least four pixels.
+For the leading shift require 20 matches across 12 distinct source rows,
+at least twice the runner-up count and a match within 400 pixels of the
+wheel location. Distance is horizontal displacement to the strip center
+plus vertical distance to the interval between its two positions.
+
+In rtb23 through rtb25 and rtb28, 115 applied scrolls had a subsequent
+observation. Of 43 shifts meeting the criteria, 42 had the sign of Tide's
+vertical delta and ten moved 120 pixels per notch. One moved in the
+opposite direction. The other observations were inconclusive. Animation,
+clipping, overlapping panels and independent changes can confound these
+measurements. The tool gives an illustrative distance without remapping
+inputs. A direction reversal can be intentional.
+
+The rtb29 independent review compared six goals, three sets of allowed
+keys and nine clock readings. The split tool previously sent some
+out-of-range values through the desktop conversion while retaining
+the original value in history. After the fix all 100 legal nonzero
+amounts round-tripped and all 18 invalid probes were rejected before
+conversion. The original model arguments were not recorded in earlier
+jobs. This test cannot attribute any earlier failure to a conversion.
+On 504 local reconstructions using the recorded screens and inputs,
+rtb29 added an interval estimate to 474. After removing this estimate,
+the workflow text and the key and wheel descriptions, the reconstructed
+requests matched rtb28. This comparison omitted earlier reasoning and
+tool conversation, live network delays and rejection flags.
+
+In the rtb29 job all five trials received valid grades. Every recorded
+referee check had the same result as in rtb28. Both format errors were
+missing actions in Labelcrest. Each was followed by a successful input
+on a fresh observation. The cache served 75.9% of reported input tokens.
+P95 response time fell, but mean response time changed from 1.67 to
+1.68 s. The job used 22 more requests and the peak reference cost for
+reported usage rose 17.6%. Usage was unavailable for three requests.
+
+Nightbell went from seven format errors to zero and reached the
+adapter's 60-request limit without paging the backup. The last input
+preceded the end of the episode by about 108 s. Labelcrest also reached
+the limit, with about 145 s between its last input and the end. No
+subsequent observation confirmed the effect of its final click. The
+referee did not credit a replacement. Neither interval contributes to
+the mean gap between inputs. The request limit and the environment
+deadline are separate constraints.
+
+Of vertical scrolls with another observation, 17/42 used at least ten
+notches in rtb28 and 4/21 in rtb29. Direction changed in 16/23 and
+4/8 consecutive scroll pairs respectively. Recurring clicks on similar
+views increased from three to eight. Among inputs other than moves and
+waits with a following observation, 16/145 and 33/169 changed at most
+48 thumbnail pixels. A small change can include a successful edit.
+These are descriptive counts from different trajectories. They cannot
+isolate the effect of a tool description or establish an accuracy gain.
+
+For a possible controlled comparison, select the first delivered
+vertical scroll in each eligible rtb23, rtb24, rtb25 and rtb28 episode.
+There were 16 such observations across four tasks. Rebuild up to two
+preceding tool calls and their receipts. Verify the source screenshot
+hashes and the observation time against the recorded action time minus
+frame age. The largest difference was under 5 ms after rounding. Both
+requests use rtb29 with only the scroll description varied. All 16
+pairs passed this local construction check. No requests were sent for
+this comparison. There is no evidence here about which description
+produces better actions.
+
+**Request limits and format failures.** Consider the valid trials of
+rtb23, rtb24, rtb25, rtb28 and rtb29. Count any format error in the
+trial, including a recovered error. Exclude the invalid rtb23 trial.
+
+| Requests per trial | No format errors | At least one format error | Total |
+| --- | ---: | ---: | ---: |
+| Below 60 | 10 | 7 | 17 |
+| Reached 60 | 3 | 4 | 7 |
+| Total | 13 | 11 | 24 |
+
+The seven trials at the limit were five Labelcrest and two Nightbell
+trials. Their median time from last input to episode end was 104.8 s,
+computed as `active_wall_s - last_applied_input_s`. This is elapsed
+time and does not imply a valid action remained available. The ten
+trials with neither condition also failed. An isolated change to the
+limit could test the impact of lost control time on long episodes.
+It would not explain those ten outcomes. These are repeated trials on
+the same five tasks, so the counts do not estimate a population rate.
+
+Across the development series, the general policies tested live
+have no demonstrated accuracy advantage over rtb10. A further evaluation
+would need a fixed policy and tasks kept separate from engineering and
+prompt selection. Do not use the earlier scene-specific results as a
+target for hand-written rules or combine outcomes across policies.
+
+#### rtb29 full-suite results
+
+The [30 December 2026 full run](../benchmarks/2026-12-30-realtime-bench-rtb29.json)
+used the same frozen sources and agent card as the rtb29 Work run.
+It started all 15 tasks from scratch and took 37 minutes 19 seconds.
+The suite, harness, seed, order and 60-request limit matched rtb9.
+Tide recorded two passes, 13 failures and no invalid trials. No trials
+were retried or replaced. All 15 videos and the original package remain
+local. The experiment stays off by default.
+
+| Category | rtb9 passes | rtb29 passes | Inputs, rtb9 → rtb29 | Mean action interval, rtb9 → rtb29 |
+| --- | ---: | ---: | ---: | ---: |
+| Work | 0/5 | 0/5 | 117 → 146 | 4.18 → 3.57 s |
+| Life | 4/5 | 2/5 | 134 → 147 | 3.09 → 2.89 s |
+| Play | 0/5 | 0/5 | 63 → 27 | 2.60 → 8.45 s |
+| All scheduled | 4/15 | 2/15 | 314 → 320 | 3.40 → 3.60 s |
+
+Pingus went from invalid to a scored failure. Restricting both runs
+to the same 14 valid tasks gives 4/14 and 2/14. Tickmoor and Hushgate
+Night passed both times. Neither lost pass involved a format rejection
+or a request limit. Campfinch started two holds and saved details once.
+The video still showed the order form at 96 s and the referee counted
+zero paid reservations. Wrenfield submitted checkout three times.
+The first two submissions produced visible authorization failures in
+the simulated checkout. No receipt was issued.
+
+Across 376 requests, rtb29 recorded 14 format rejections, up from five
+in rtb9. All 11 truncations used Low and reported 2,048 output tokens.
+Seven were in Play. Of 43 Play requests, 24 used Low and 19 disabled
+thinking. Median response times for the 21 Low and 19 Off responses
+with reported usage were 9.84 s and 0.84 s. Across the four games
+valid in both runs, applied inputs fell from 63 to 18. The adaptive
+policy chose the effort level, so these observations cannot isolate
+the effect of thinking. Work informed policy development. A single
+run per version does not establish a general accuracy difference.
+
+#### Architecture experiments after rtb29
+
+This section records the original comparison plan. The campaign ended
+after the first rtb67 job. Only the jobs in the results file below ran
+to completion. The unrun variants and repetitions are design notes.
+
+Use the frozen full rtb29 run as the reference. Compare only the same
+scheduled tasks. A subset used for development is never a substitute
+for a full job. Keep the provider, one-tool policy, model output limit,
+wall clock, 60 attempts including reviews (except the explicit limit
+experiment below), screenshot-only input and
+serial execution fixed. Use new jobs and preserve every verdict. Report
+no-credit side effects separately. No task name, category, key-list
+shape or verifier output may select a policy at runtime. These tests are
+opt-in via the benchmark's feedback path. Omitting it disables the
+experiments. Keep the desktop configuration unchanged.
+
+For rtb30, measure whether six Off requests immediately after a
+truncated Low response prevent repeated stalls. Count the ordinary
+fresh-frame retry as the first request. Reset the window on correction.
+An ordinary slow response retains the existing one-request fallback.
+Off inherits its normal timeout, image context and conversation
+formatting. Compare Play first because seven of the eleven rtb29
+truncations occurred there. Only one episode had repeated truncation.
+Measure recurrence, slow-response time, actual inputs, latency and
+scored outcomes separately. Discard a change that only improves the
+number of requests or recreates a problem elsewhere.
+
+For rtb31, return to the rtb29 schedule and change the first decision
+alone to Off. A transport compatibility resend shares that decision.
+Keep the original 15 s opening timeout unless the deadline
+or retry path already applies. Later requests follow rtb29, including
+any conversation boundary needed when leaving Off. Test Play first.
+Measure time to first applied input, cases with no input, time from the
+last input to the end, truncations and referee outcomes. An earlier
+input alone is insufficient to promote the change.
+
+For rtb32, use rtb29 scheduling. Require one receipt with a matching
+step between consecutive equal-size observations before attributing an
+effect. Preserve complete waits after a visual change. An observation
+without a corresponding call starts a new user turn, as does a return
+to a similar view after two nearby clicks. Preserve that boundary on
+later requests. Test the message sequence with synthetic transitions
+before comparing graded outcomes on longer workflows. Check for lost
+receipts, stale context and cost increases from longer histories.
+
+For rtb33, use rtb32 as the comparison. Keep the original native
+transcript in memory. Project completed calls and receipts into the
+next request without the model's past reasoning. Each new Low decision
+starts a user turn after the preceding complete pair. Preserve that
+boundary on later requests. No extra inference is involved. Test Life
+first for better recovery on longer workflows. Measure repeated actions,
+observed input tokens per request, latency and independent outcomes.
+Stop on new API incompatibilities or sustained accuracy losses.
+
+For rtb34, return to rtb32 and test an independent progress check
+after 12 delivered inputs, excluding waits and pointer moves. Repeat
+at most once per episode. Revisions clear the pending count without
+restoring the episode allowance. Require a regular Low decision, at
+least 25 seconds and eight requests left. Seal the pending tool result
+before the check and observe again before any new input. The check
+uses the existing evidence format with thinking disabled and a 5 s
+timeout. It cannot finish a task or dispatch an action. A progress
+report claiming all requirements are met is always downgraded to
+unresolved, removing positive labels and retaining contrary evidence.
+Only completion checks use Low and the conditional wording check.
+Reject HTTP redirects on the feedback path before reading any proposed
+action or review. Compare the
+number of usable checks, time spent, budget exhaustion and graded
+outcomes on longer workflows. Reject extra checks without a graded
+benefit or with a material latency regression.
+
+Starting with rtb35, require a matching call and receipt before
+showing the previous full image, even for large transitions. A large
+change after an unpaired observation could otherwise retrieve the
+last closed turn's older image. Exercise this with a three-frame gap.
+For the two continuous Off runs, a detail also takes priority over a
+previous full frame. This caps action requests at two images and
+changes context when rtb32 would supply both earlier and detail images.
+
+For rtb35, compare continuous Off action requests with the rtb32
+schedule. Keep Low completion checks, the same action schema and the
+same visual supplements and deadlines for each scheduling reason.
+The old slow-response trigger can now only follow a Low check. There
+is also no Off to Low boundary between consecutive action requests. Use
+Play to measure sustained control rate and test whether avoiding
+stalls for the entire episode improves outcomes. Neither a key list
+nor a task category can select this policy inside the agent.
+
+For rtb36, compare against rtb35 on Play. When a confirmed input
+precedes a visible change and the supplementary image slot is free,
+keep its original full observation before the current image. Do not
+add a frame for a failed or unpaired call, a correction or an unchanged
+view. Measure changes in pass count, applied inputs, action spacing,
+input tokens and cache reuse. Require a benefit sufficient to justify
+the extra visual input.
+
+After running rtb35 then rtb36, repeat both frozen Play versions in
+reverse order as rtb36b and rtb35b. The first rtb36 run had partial
+progress in one game without a pass. Verify the grader's best score
+and target on all five games in each run, including zeroes.
+
+For rtb37, retain rtb32 and change only the selection of two older
+rows in the click history image. Compare 48 by 27 luminance and local
+contrast samples of the current screenshot with the original views
+before delivered clicks. Accept summed mean absolute differences up
+to eight gray levels. Suppress duplicate layouts within one level.
+Fall back to the original sample when distinct contenders are within
+half a level, when detail is insufficient or when geometry differs.
+Preserve time order, the four newest rows, unmodified crops and the
+existing conditions for showing the image. Never interpret a match
+as object identity or evidence that another click should be blocked.
+Check actual selection changes on local replays before a live test.
+Require accuracy gains without extra requests, images or input rules.
+
+Use rtb38 as a matched Work control for rtb37. It retains the full
+image pairing guard and the original chronological click samples.
+Its only action-policy difference from rtb32 is the guard. Run both
+five-task jobs even if the first has no passes. Compare outcomes,
+latency, request counts and time left when control stops.
+
+From rtb39, restrict the feedback loop recovery summary to the
+current instruction revision. Keep the controller history and guard
+intact. Test both a changed task and appended corrections.
+
+For the final builds of rtb39 through rtb45, check the Direct
+history count and receipt
+identity. Preserve an already identified browser header if a local
+occlusion obscures its divider. Compare process-local fingerprints
+of 32 vertical strips to the originally recognized region at the
+same resolution. Require at least two thirds to match exactly.
+Partial matches never become new anchors. Without a prior full
+recognition, or after a large change, the original detector still
+applies. This heuristic is not an assurance of browser isolation.
+
+For rtb39, keep rtb38 scheduling and the same 60-turn history. Allow
+the last two full views in their original positions only across a
+continuous chain of successful receipts and corresponding calls.
+Retain the latest full image and any ordinary detail, cap the request
+at three images and omit duplicate views. Compare with rtb32 on Life.
+Repeated images end the search. Measure passes, input tokens, cache reuse and
+action intervals. Reject increased context cost without better scores.
+
+For rtb40, return to rtb38 and the revision guard. Suppress the
+recovery summary when a correction leaves no actions in it. Test
+whether a local change outside sampled click rows improves recovery.
+Only replace an existing history sheet after a matching completed
+call. Use the current pixels at the location proposed by the existing
+line and motion filters. Require at least three transitions, an area
+no larger than a third of the frame and at least 32 changed samples
+outside the rows, accounting for at least half of the local changes.
+Exclude cells intersecting a sampled crop, including partial cells.
+Skip patches dominated by sustained motion. Keep the full current
+screen and all tools. Compare against rtb38 and rtb44b on Work. Measure actual
+substitutions and their distribution across tasks separately from
+scores, input costs and unintended effects. Check another domain
+before retaining a benefit.
+
+For rtb41, compare with rtb34 on Life. Keep its isolated Off
+assessment and two-check limit. After at least half a normal interval
+of delivered inputs, allow a check on an existing large-view transition.
+Otherwise retain the twelve-input trigger. Count and charge only after
+closing a corresponding call. Apply the full-view and revision guards
+from rtb38 and rtb40. Compare actual review times, lost control time,
+false completions and scores. Stop if earlier reviews change only the
+number of calls or displace more useful later evidence.
+
+For rtb42, isolate a larger request allowance on Work. The alternate
+feedback card raises the model and controller limits together to 90,
+including all retries and checks. Keep the original episode clock,
+60-turn memory, earlier-image pairing and input policy of rtb38,
+with the revision guard. Keep every other route at 60. Compare paired
+jobs separately from the 60-attempt series. Count newly available
+inputs, remaining quiet time, side effects and extra usage, including
+evidence of progress after request 60. Do not attribute every change
+to extra attempts, since the actor sees the remaining budget from its
+first turn and the deadline fallback also uses that budget. Restore
+the 60-attempt card and provider if added cost yields no graded gain.
+
+For rtb43, compare a single current image with the richer context in
+rtb32 and rtb39 on Life. Retain the native 60-turn transcript, timing
+policy, model reasoning, local transition hints and independent
+completion review. Omit every visual supplement and all earlier
+images from action requests. Require a single new controller receipt
+at both the observation and Direct history boundaries. Compare receipt
+identity across history pruning, since removing the newest saved
+image can replace a tuple even without a new receipt. Include the
+revision guard. Measure token reuse, applied inputs, repeated actions,
+grade and side effects. Lower cost alone cannot establish better
+accuracy.
+
+Use rtb44 as a matched control on Life for the revised rtb39 and
+rtb43 builds. Repeat that exact adapter on Work as rtb44b before
+rtb42. Compare rtb40, rtb42 and rtb45 with that guarded control
+as well as the earlier rtb38. Use the same guards and restore one optional previous
+full image plus the usual detail slot. Keep only the guards if richer
+or leaner visual contexts fail to improve the task score.
+
+Repeat the Work pair in reverse order as rtb42b followed by rtb44c,
+using identical frozen sources within each pair. In the initial
+comparison a task that failed in rtb44b passed on request 56 in rtb42.
+This is within both limits. Distinguish a better result before attempt
+61 from additional inputs after it. Count a case as reaching the extra
+allowance only when a request beyond 60 is sent. Report all four jobs
+separately. Neither pair is an independent full-suite result.
+
+Both rtb42 Work jobs passed at least one task. Check this frozen
+90-request adapter on all fifteen tasks in rtb42c. Compare the result
+with full jobs at 60 requests. Include every attempt, including those
+past 60, and report the larger allowance explicitly. Measure both
+the number of new actions and the time of the last qualifying event.
+A late verdict alone cannot show that a later input was necessary.
+
+For rtb45, compare with rtb44. Reserve one row of the existing history
+sheet for the same region before and after a recent click. Only
+attempt this on a confirmed call and a change above the noise floor
+but below the full-view threshold. Mask existing contact crops and
+continuously active tiles. Require at least 32 changed samples in a
+native crop-sized window, at least half still visible after masking,
+and more than twice the strongest disjoint window. Use no center ticks
+on this pair. Label it as an observation at the same time as the
+contact. Never infer causation, block a repeat or propose a control.
+Preserve the newest contact, original pixels, number of images,
+sheet size and current full screen. Measure actual display frequency,
+graded accuracy, repeated inputs, costs and unwanted effects on
+Work and Life. Stop if it helps only one task or degrades accuracy.
+
+For rtb46, retain the actual capture clock on each closed observation
+in the rtb44 transcript. Previously the clock survived only for the
+latest observation and a few reference images. Preserve the original
+live payload, calls and receipts. Transfer the timestamp only when
+the prior label, adjacent step and bound call agree, and the session
+clock decreases. A capture clock cannot establish when an effect
+took place. Compare with rtb44b on Work for missed deadlines, grades,
+latency and cache reuse. Stop if the extra history slows decisions
+without increasing successful outcomes. Test any gain on a second
+category before carrying this change forward.
+
+For rtb47, compare with rtb44 on Life and rtb44b on Work. Earlier
+contact sheets remember a click but omit the visible effect of
+subsequent keyboard input. When a confirmed click is immediately
+followed by a confirmed text entry or key, inspect the contact row
+for a single dominant local change. Use the original masked pixels
+before and after the keyboard input. Never inspect typed values,
+classify the operation as successful, or change what the actor can do.
+Keep at most one such pair for six observations, next to the associated
+click. Replace an older row without expanding the sheet or adding
+an image. Measure displays, outcomes, latency and side effects.
+One task accounted for most opportunities in a preliminary projection.
+Require evidence of improved grades outside that task to retain it.
+
+For rtb48, measure the cost of continuous Off actions on Work and
+Life. Use the guarded rtb44 adapter, preserving its timeout classes,
+ordinary history images and independent Low completion checks. There
+is no extra two-image cap as in rtb35. Every actor call uses Off.
+The slow-response path can follow a Low review but no longer follows
+a Low action. Compare scores, side effects, action spacing, repeated
+inputs, format failures and early stops at the request limit. Reject
+speed gains that rely on sacrificing task completion.
+This may also affect when a history sheet is shown and whether a
+new observation starts a user turn after a call without reasoning.
+
+For rtb49, keep the observation before a large visual transition
+available for subsequent inputs while it remains in the existing
+six-observation buffer. Compare with rtb44 and rtb44b. When a click
+or key precedes a change above the existing five percent threshold,
+the next few smaller changes may hide the surrounding context.
+Only replace an existing contact sheet. Use a separately labeled
+historical frame, with the full current image last. Forget the frame
+on scroll, unbound or failed inputs, a return to the earlier layout,
+a new large change, or a revision. Do not infer that this is a dialog
+or that the earlier state still holds. Measure exposures, side effects,
+accuracy, input tokens and latency. Stop if the extra pixels cost
+more without a graded improvement across tasks.
+
+For rtb50, bridge the rtb44 and rtb48 effort policies. Start with Off
+when building an action with fewer than two attempts consumed. A
+transport compatibility retry can reuse this payload and still counts
+against the 60-attempt cap. Record any opening attempts past the first
+two. On subsequent observations, use Off after two
+consecutive successful, bound actions with local visual changes. Reuse
+the existing quiet threshold of 12 changed samples and the five percent
+large transition limit. These are counts, with no spatial clustering
+requirement. Delivered moves and waits can qualify. Otherwise use the
+original rtb44 effort policy.
+Retain the timeout classes and supplement rules from rtb48. Never use
+key lists, input values, game identifiers or user text to select effort.
+Repeated local changes can reflect user input or an unrelated clock.
+Measure frequency, response delays, side effects and grades on Play
+before checking transfer to Work and Life. Keep the policy only if
+combined accuracy holds with improved timing or improves at acceptable
+cost. Test the final candidate independently on all fifteen tasks.
+
+For rtb51, use rtb44 as the reference. Commit click crops only after
+the controller receipt and the original tool call agree on the input,
+including its exact integer coordinates and call ID. Require the same
+receipt and the same fresh frame through observation and binding.
+Previously the crop could enter memory before validating the call.
+Retain the independent completion check and controller record even
+when a call cannot be paired. Report paired and unmatched click results
+at the next request, excluding terminal clicks without a later request.
+These counts describe observations presented to the model, not the
+number of successful desktop actions. A lack of mismatches would give
+no basis for attributing any score difference to this guard. Test
+all fifteen tasks as a fresh guarded reference.
+
+For rtb52, use rtb51 as the control. Tide can accept another input
+before a timed key hold ends. Track submitted holds from the local
+monotonic send time, only after a matching applied receipt. Keep
+the latest estimated expiry per key of a chord. Show a transient
+estimate when preparing an action request. Forget it on revision,
+stop or expiry. A timer is neither a physical release nor evidence
+of a changed screen. No key state from the guest or evaluator enters
+the actor. Keep existing actions, waits, permissions, deadlines and
+completion checks. Measure exposure, overlapping requests, extensions,
+unintended effects and scores on Work and Play. Stop if the estimates
+are rarely visible or suppress useful action without graded gains.
+
+For rtb53, use rtb51 with a correction to the feedback adapter's
+existing page-only policy. A timed modifier can combine with the next
+input even when each call passes the shortcut check by itself. Only
+accept unmodified keys for timed presses on this path. Preserve ordinary
+in-page chords and all other routes. Report the restriction in the
+tool description. Recompute the advertised key list when only holds
+are available. Test both hold-only and mixed input capabilities.
+The first 70 local episodes contained 212 applied holds and no held
+chords. Treat this as a guard, with no expected scoring benefit.
+Use an identical guard and tool description for matched follow-ups.
+
+For rtb54, compare against rtb53 on Life. Index earlier click results
+by the layout and contact area before the input. Reuse the existing
+layout tolerance of 0.5 percent changed samples for both the 192 by
+108 screen and the visible part of the half-size click patch. Index a click only when
+either view exceeded that tolerance at the next observation. On a
+later return to a similar screen and patch, identify up to six recent
+matching observation numbers and the two change fractions. Suppress
+this detail for unpaired results, a changed receipt or a revision. Add no image or
+request. Never equate similar pixels with the same object, infer
+success, or prohibit a repeated input. Measure actual references,
+repeated contacts, latency, side effects and grades. A falling repeat
+count without better outcomes is insufficient. Require transfer
+before promotion.
+
+For rtb55, compare against rtb41 on Life. Keep the same two independent
+checks, first eligible after six inputs at a large transition and
+otherwise after twelve. A reviewer can consume a frame without advancing
+the controller step. Bind its fixed labels to the next fresh observation
+only. Require unchanged instructions, the same closed call, an identical
+successful input, matching dimensions and a quiet screen using the same
+pixel test as passive observation. Require positive time left and at
+most the six-second watch window between captures. Check the review
+deadline on return even after delayed cancellation. Discard the report
+on a retry, intervening capture or mismatch.
+A correction still invalidates the entire history. Preserve completion
+reviews, the controller loop guard and the request limit. Measure
+handoffs, rejected reports, grades, latency and unintended effects.
+Do not retain the change for reduced text alone.
+
+For rtb56, compare with rtb55 on Life. At a large transition the
+progress check can consume the only opportunity to see the screen
+before the input. Preserve that view in the original closed turn for
+the first eligible actor request after review. Use the same handoff
+conditions for usable and unavailable assessments. Keep the new
+observation in its own user turn. Do not attach an unpaired frame to
+a tool, forward a review image, change the allowed inputs or recover
+an image excluded by the original selection rule. Measure actual
+recovery, input cost, timing, side effects and grades separately.
+
+For rtb57, establish a continuous Off control on Play for interventions
+on the images. Apply the rtb48 effort policy to rtb53. Preserve the
+independent Low completion check, including the rtb55 correction to
+rejected all-met labels. Keep all 60 attempts, full pixel coordinates,
+the existing supplementary images and single-tool validation. Compare
+the capture interval, age at dispatch, action interval, valid outcomes
+and maximum verified progress with rtb35. The earlier version has
+different safeguards and serves only as context. Compare subsequent
+image changes directly with rtb57. Do not promote on throughput alone.
+
+For rtb58, test whether two successive, local changes after verified
+keyboard actions help the actor interpret motion. Compare against rtb57
+on Play. Use no key identities in selecting the region. Match each
+actual key and duration to the successful receipt. Require consecutive
+steps, consistent masked page boundaries and no intervening retry or
+revision. Exclude large transitions and existing notices. On the
+192 by 108 samples, subtract 20 from the peak absolute channel
+difference and clip to 0 through 144. Require at least eight samples
+and at most 5% of the grid to carry weight. Use a 64 by 48 window covering at least 75%
+of total weight and overlapping the earlier window by at least 30%.
+Show the same native area before and after, in order, using the
+existing detail slot. Preserve the latest full screenshot for coordinates.
+Record how often this pair is sent, frame age, request cost, peak
+progress, input interval and outcomes. Reject the variant if it confuses
+coordinates, costs time without improving grades, or only helps one task.
+
+For rtb59, use the same full image size, action cadence, available
+tools, marker and supplemental image selection as rtb57. Change the
+full actor JPEG from quality 82 with full color resolution to quality
+72 with 4:2:0 chroma subsampling. Encode the current frame once and
+let Feedback supply history. Keep native masked pixels for local
+comparisons and leave the independent completion review unchanged.
+For a local sample of every fourth frame in rtb35 and rtb36, the
+mean base64 payload fell from 249 to 161 decimal kB across 53 images
+without markers. Fine color boundaries can lose detail. Measure capture
+interval, frame age at input, action interval, format errors, actual
+task scores and grade. Reject a faster version without improved grades.
+
+For rtb60, test the adaptive rtb42 allowance with the stronger rtb53
+contact and keyboard safeguards and the rtb55 correction to rejected
+all-met labels. Keep 60 full turns of history, 90 total attempts per
+task including reviews and retries, and no extra advisory checks.
+Treat an unusable optional Tide clock as absent, ending passive waits
+on that observation. The clock check applies to the benchmark runtime.
+Compare with rtb42c as a separate full job. Distinguish rejected or
+unpaired receipts from verified outcome changes. Record how many
+attempts and inputs occur after attempt 60. A single successful
+recovery does not justify a new product default.
+
+For rtb61, replace the rtb55 periodic trigger with a check immediately
+after a second text input within five consecutive successful tool
+results. Require the preceding call IDs to have been closed and the
+original actions to survive projection into the current history. A
+revision, a broken sequence or a failed receipt breaks the window.
+Use the action types alone, regardless of input values or the user
+request. Require at least five delivered active inputs between checks,
+at most two checks in all, at least 25 seconds and eight requests
+remaining, and an ordinary Low decision. Keep the rtb55 one-observation
+handoff and cadence otherwise. Compare Work and Life. Measure usable
+checks, delayed or failed submissions, collateral effects, missed
+deadlines, total time spent checking and independent task outcomes.
+Avoid promoting a change on favorable timing at a single input.
+
+For rtb63, compare with rtb60b, the exact rtb60 adapter run on Work.
+Keep up to 90 complete calls for the 90-attempt episode, still
+respecting task revisions, breaks in the history and the request
+limit. Keep the click archive at 60 contacts, the normal six contact
+rows and the existing policy for showing images. Do not retain
+additional screenshots. Measure the exact stable message prefix in
+synthetic long runs. Measure actual reported cache usage, uncached
+tokens, cost, frame age, final actions and grades in the two Work jobs.
+Analyze late requests by the number of preceding successful action
+events, including waits. If neither job passes the eviction point,
+the cache comparison is inconclusive. Discard the change on context
+errors, higher costs without an accuracy gain, lost grading coverage
+or a reproducible loss of task success.
+
+For rtb64, isolate the observation boundary on Life against rtb44.
+After a paired tool call, start each Low decision with a user-role
+observation, retaining all original reasoning and the single goal.
+Keep the previous Off behavior, receipt checks, 60-request allowance,
+timing, prompts, image selection and model settings. In rtb33, starting
+new Low turns coincided with dropping prior reasoning. This comparison
+changes the message roles alone. Check whether text and keyboard use,
+format failures, latency, cache reuse and graded outcomes change.
+Do not assume the provider uses all reasoning sent before a user turn.
+Restore rtb44 grouping unless accuracy improves without undue cost.
+
+For rtb65, compare with the frozen rtb63 Work run. Keep the original
+15 s Low timeout. On the first eligible Low input taking at least
+5 s, discard the fully validated proposal before Direct records any
+call. Use the measured request duration, independent of earlier
+latencies. Exclude controller retries, waits, questions, completions
+and reviews. Reserve a remaining attempt. The controller settles the
+old decision without input and requests a fresh observation under
+the original retry limits. The ordinary post-slow schedule selects Off.
+Limit this intervention to once per episode. Skip it when a separate
+controller token cap is configured. That counter excludes discarded
+responses. Use the request ledger and provider logs for costs, including
+discarded attempts. Keep the tools, prompts, action permissions and
+input checks unchanged. Measure actual discards, retries,
+frame changes, applied inputs, latency, grade, usage and side effects.
+Discarding an input may lose a correct decision. Revert if the extra
+observation loses existing passes or brings no repeatable benefit.
+
+For rtb67, compare the rtb43 current-screen actor on Life with the
+optional interaction analysis disconnected. Keep the rtb44 static
+instructions, tools, effort schedule, original tool calls and reasoning,
+timing and request limits. Skip the visual comparison and click archive
+for ordinary observations, the local refocus boundary, interval estimate
+and repeated-route advice. Still compare frames after a requested wait.
+Keep browser masking, coordinates, permission and validation checks,
+actual receipts, revision resets, retry diagnostics and independent
+completion checks. Compare rtb44, rtb43 and rtb67 to separate removing
+supplemental images from removing the rest of the interaction analysis.
+This last comparison measures the subsystem as a whole. It cannot
+identify a particular text hint or detector as causal. Check both
+gains and losses, unsafe side effects, response latency, truncations
+and token use before choosing a simpler implementation.
+
+Repeat the same three frozen Life policies in reverse order as rtb67b,
+rtb43b and rtb44d. Compare identical settings and verify each manifest.
+For each pair, show the wins and losses on the same five tasks as well
+as changes in requests, latency and cost. Retain both runs even if the
+direction reverses. Treat a win in only one of the two runs as
+inconclusive. Check any candidate on a different group and a fresh
+full run before treating it as an improvement across tasks.
+
+After rtb43 gained two Life passes in the first comparison, schedule
+rtb43c followed by rtb44e as independent full jobs, regardless of the
+reverse Life result. Use these two exact adapters across all groups.
+Compare Work and Play separately to look for transfer of the change
+outside Life. Report the grade for each intact job and retain all
+divergent outcomes.
+
+For rtb68, test the cost of implicit sampling on the rtb43 single-image
+actor. Keep the model-selected 150 ms wait. Return the next official
+observation even when the pixels appear unchanged. Remove the extra
+six-second watch from the wait description and leave every other tool,
+message, schedule and permission unchanged. Compare the number of
+waits, first applied input, missed events, request exhaustion, grade
+and cost on Life before considering wider use. In the first rtb43
+Life job one trial began with three requested waits, and the first
+input arrived 21.97 s after the clock started. Waiting can also avoid
+wasting requests before an event. Do not prefer the shorter wait if
+it causes earlier exhaustion or loss of correct conditional actions.
+
+#### Architecture results
+
+The [architecture trial data](../benchmarks/2026-12-30-realtime-bench-architecture.json)
+contains one row per completed job, including the frozen rtb29 reference.
+Each row identifies the adapter manifest and the original local package.
+The verifier outcome includes every scheduled trial. Each job starts
+fresh. All use the same public tasks, seed, official clock and serial
+runner. These are E2 measurements on the virtual desktop. Repeating
+the same five tasks does not test unseen applications. Keep each full
+job intact when comparing with the index.
+
+**Sustained control.** The rtb29 Play run delivered 27 inputs with a
+mean interval of 8.45 seconds. After truncation, a longer Off window
+in rtb30 brought this to 31 inputs and 5.06 seconds. Starting in Off
+in rtb31 yielded 38 inputs but 11 truncations. Continuous Off removed
+all actor truncations across both rtb35 and both rtb36 jobs. In run
+order, the four jobs delivered 84, 100, 85 and 84 inputs. Their mean
+intervals were 1.98, 2.02, 2.51 and 2.01 seconds. None of the 20 trials
+passed. In the first rtb36 run one game reached two of three items.
+The same version reached zero on repetition. Do not promote either
+change on that partial result.
+
+**Continuity and review.** Life passed 2/5 in rtb29, 1/5 in rtb32,
+0/5 in rtb33 and 2/5 in rtb34. Without previous reasoning the actor
+used only clicks and scrolls across all five trials. All eight rtb34
+progress checks returned incomplete assessments, taking a combined
+11.71 seconds. The two successes were on different tasks than in
+rtb29. These results do not establish that extra checks helped.
+
+**Work.** The chronological control rtb38 passed one task. Selecting
+past click rows by layout in rtb37 changed 16 of 59 eligible displays
+on replay. All substitutions were in one task. The task that passed
+under rtb38 and failed under rtb37 had no substitutions on the rtb37
+trajectory. The observed difference cannot establish an effect of
+that selection rule. Both jobs reached the 60-request limit twice.
+
+**Initial budget pair.** The guarded rtb44b control passed 0/5 with
+178 requests and 158 applied inputs. After the last input the clock
+ran for 95 and 80 seconds in its two capped trials. The rtb42 job at
+90 requests passed 2/5 with 197 requests and 172 applied inputs.
+The mean action interval fell from 3.31 to 3.02 seconds. At common
+peak rates the estimated reported cost increased from USD 0.1897
+to USD 0.2497. Two requests lacked usage in rtb42. Both jobs had
+five valid outcomes.
+
+In rtb42, Labelcrest recorded its requested cancellation and booking
+at 90.1 and 128.6 seconds, aligned with requests 37 and 56. Nightbell
+recorded an unsuccessful operation at 155.3 seconds and a successful
+addition at 176.2 seconds, aligned with attempts 49 and 59. Only
+Nightbell used the extra allowance. It received 23 more attempts and
+20 more applied inputs. The only later logged events were notifications
+and their timers. The two passes alone do not establish a need for
+more than 60 attempts.
+
+**Reverse budget pair.** In rtb42b, the same adapter passed the same
+two tasks, with 211 requests, 194 inputs and a mean interval of 2.92 s.
+Five trials received valid grades. Three requests lacked usage and the
+known cost at common peak rates was USD 0.2918. In Labelcrest, request
+59 aligned with a rejected duplicate booking at 149.3 s. The original
+booking was cancelled at 158.2 s on request 63. The new booking was
+accepted at 197.4 s on request 80. This is a concrete recovery beyond
+the lower limit. Nightbell used ten more attempts and six more inputs
+after 60. Its only logged application action was before that boundary.
+Only one of the four passes has a recorded recovery after 60.
+
+The reverse control rtb44c passed 0/5 with four failures and one valid
+timeout. It used 176 requests, delivered 159 inputs and averaged 3.28 s
+between inputs. Labelcrest cancelled the original at 126.2 s on attempt
+48, then reached the limit without confirming its replacement. Nightbell
+recorded a resolution and reopening. The two capped trials had 89.1 s
+and 141.0 s left after their last input. All four Work jobs used the
+same five tasks. These were two repeat pairs, with no unseen tasks.
+
+**Full retest of the 90-request allowance.** The same rtb42 adapter
+in rtb42c passed 3/15 with 15 valid verdicts and 15 verified recordings.
+Work went from 2/5 in each development job to 0/5. Life scored 3/5
+and Play 0/5. Against rtb29 this gains Campfinch and Wrenfield,
+retains Tickmoor and loses Hushgate Night. All 15 trials ran to the
+referee with no early controller stop. The single completion check
+returned unknown. One of the 13 format errors was an invalid step,
+three were missing actions and nine were truncations. Requests increased
+from 376 to 429 and applied inputs from 320 to 373. The average input
+interval rose from 3.60 to 3.79 s. Reported usage at the peak rate rose
+from USD 0.3953 to USD 0.6189, excluding seven and ten missing usage
+reports respectively. This does not support a general limit increase.
+
+Beyond request 60, rtb42c used 48 requests and 40 applied inputs
+across three tasks. Wrenfield had an unavailable section on request
+61, changed the selection and submitted successfully on request 77.
+Labelcrest attempted a duplicate booking on request 70 and cancelled
+the original on request 74 without securing its replacement.
+Nightbell recorded a responder addition near request 59 but failed
+the requested escalation. No extra pass was assigned for either
+partial result. The remaining twelve tasks never reached request 61.
+
+**Interventions before rtb42c.** In the original rtb29 job and
+the 15 completed subsets from rtb30 through rtb44c in execution
+order, 90 episodes used 2,456 requests. Of 71 format rejections,
+39 were truncations, 12 were missing actions and 20 were invalid
+steps. Reobservation followed all 71. In 66 cases the retry led to
+an input. The provider counted 11 review requests. Ten of the 11
+early controller stops were at the request limit, and one was an
+explicit question. No attempt to infer how many blocked actions would
+have succeeded is possible from these counts. Separately, 26 episodes
+had at least one passive observation after a requested wait, with
+333 such frames in total. These local samples did not make new model
+requests. These counts do not measure the impact of visual additions
+or the interpretation of user instructions.
+
+**Reconstructed auxiliary views.** Replay the frozen rtb44 visual
+selector on the local rtb42c observations, using the recorded effort,
+step, action kind, delivery status and pointer coordinates. Both builds
+have the same selection logic. Mask the browser as in the actor.
+Collapse a completion review on the same capture. Use a neutral
+instruction, synthetic tool IDs and placeholder reasoning. Of 428
+action observations, 340 selected extra images, including 62 with
+three images total. The action observations in Life selected extra
+images 168/183 times. For the full run the selector would include
+the click sheet 143 times and a previous screen 141 times. These
+offline counts estimate exposure. They do not recover the exact
+wire requests, identify useful parts or demonstrate a score change.
+
+**Cost of extended sessions.** Across the two Work controls and two
+extended jobs respectively, the total request counts were 354 and
+408. Reported cost at the same peak rate was USD 0.3692 and USD 0.5415.
+Three and five requests respectively lacked usage. In the three
+extended trajectories that exceeded 60 successful action events,
+including waits, the 45 Low action requests following 45 through 59
+events reused 86.9% of reported input tokens. The 41 Low action
+requests following more than 60 reused 9.5%. Mean uncached input rose
+from 2,015 to 14,706 tokens per request. The window began evicting one
+turn at a time at that boundary. A successful action event is a proxy
+for a closed call, and actual prefix reuse is provider-dependent.
+
+**Capture cadence.** In the completed first rtb35 and rtb36 Play jobs,
+182 applied inputs had a subsequent observation. When capture to input
+was under 0.8 s, 17 of 18 next observations arrived within 1.4 s of
+the previous capture. In the 0.8 to 0.9 s band this happened for 5/39
+inputs and in the 0.9 to 1.0 s band for 0/44. The last band's mean
+capture interval was 1.97 s. These are associations under a 1 Hz
+observation limit. Input timing alone does not guarantee an earlier
+frame or a correct action.
+
+Across both orders of rtb35 and rtb36, there were 347 applied Off
+actions with reported usage, measured request time, known age and a
+strictly later capture at the next request. Mean age at input was
+1.008 s. Mean request time was 0.869 s. The remaining 0.139 s includes
+work outside the measured request and does not isolate encoding or
+transport. The next capture came within 1.4 s of the previous capture
+in 46 cases. This included 34 of 123 key taps, 12 of 156 timed holds,
+none of 60 clicks and none of eight pointer moves. Action types and
+applications are confounded. A faster response does not demonstrate
+that taps should replace holds.
+
+**Timing diagnostic.** For completed Work and Life trials in rtb29,
+rtb32, rtb33, rtb34, rtb37, rtb38 and rtb44b, compare the official
+frame age at input with distinct logged environment event times.
+Use upper-case events after time zero, excluding those within 250 ms
+of any applied input or within 250 ms of the relevant capture. Events
+fell between capture and dispatch for 131 of 1,208 inputs. One
+continuously updating task accounted for 92 of those 131. A logged
+event need not be visible or relevant. This retrospective diagnostic
+does not establish a decision error. Event logs are never agent inputs.
+
+Restricting this calculation to applied Low inputs with measured
+request durations in rtb32 through rtb34, rtb37, rtb38, rtb44b,
+rtb42, rtb42b and rtb44c, the event counts were 26/63 at or above
+5 seconds and 135/1,144 below 5 seconds. Excluding the task with the
+most crossings gave 7/43 and 36/1,016. All ten scheduled tasks had
+at least one slow input across these repeats. In the 30 episodes
+with a slow input, the first such input crossed an event 11 times.
+Five of the 30 episodes passed. The longer interval alone increases
+exposure to events. This estimate does not check retry eligibility
+or whether the actor still had requests remaining.
+
+**One current screen.** The three completed Life jobs used separate
+fresh starts. The actor in rtb43 kept the tool receipts, reasoning,
+local change hints and recent observation intervals from rtb44, and
+used just the current screenshot for each decision. The rtb67 actor
+also removed the optional hints and interval text.
+
+| Life job | Passed | Inputs | Mean interval | Mean first input | Reported cost at peak rates | Missing usage |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| rtb44 | 2/5 | 146 | 3.088 s | 4.498 s | USD 0.156405 | 3 |
+| rtb43 | 4/5 | 159 | 2.728 s | 7.474 s | USD 0.118949 | 1 |
+| rtb67 | 2/5 | 141 | 3.253 s | 4.008 s | USD 0.115834 | 3 |
+
+All 15 trials were valid. The single-screen comparison improved the
+observed pass count and mean interval in one group, with a slower first
+input. The planned reverse comparison stopped on request during rtb67b,
+after one graded failure and one interrupted trial. Neither is included
+in the completed jobs. No reverse pair or full-suite confirmation is
+available. The opt-in feedback adapter retains the tested rtb43 source.
+The frozen manifest also identifies the controller and provider revisions
+used for the original run. Later product changes can affect a replay.
 
 ## Flash desktop comparison
 

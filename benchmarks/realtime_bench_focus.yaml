@@ -1,0 +1,15 @@
+name: OpenSkydive
+version: 0.1.3+rtb10
+models:
+  - model: deepseek/deepseek-flash
+    role: main
+observation: screenshot
+settings:
+  driver: direct
+  output: split_tools
+  thinking: adaptive
+  completion_review: always
+  progress_review: focus
+  policy: balanced
+  vision_only: true
+  max_requests: 60

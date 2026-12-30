@@ -58,12 +58,19 @@ def repeated_route(history):
 
 
 class Strategy:
+    turn_limit = 18
+    image_limit = 3
+    workflow_prompt = WORKFLOW
+    separate_controls = True
+
     def __init__(self, keys):
         # An explicit empty key list means pointer-only, not unrestricted.
         self.keys = None if keys is None else tuple(dict.fromkeys(canonicalize_key_chord(k) for k in keys))
-        self.mode = "controls" if self.keys is not None else "workflow"
+        self.fast_controls = self.separate_controls and self.keys is not None
+        self.mode = "controls" if self.fast_controls else "workflow"
         self.identity = None
-        self.turns = deque(maxlen=18)
+        self.think = not self.fast_controls
+        self.turns = deque(maxlen=self.turn_limit)
         self.initial = self.before = self.current = None
 
     def tools(self, size, allowed, goal):
@@ -72,7 +79,7 @@ class Strategy:
         permitted = allowed - {"type"}
         if not self.keys:
             permitted = permitted - {"key", "hold_key"}
-        elif re.search(r"\bkeyboard[ -]only\b", goal, re.I):
+        elif self.fast_controls and re.search(r"\bkeyboard[ -]only\b", goal, re.I):
             permitted = permitted & {"key", "hold_key"}
         tools = action_tools(size, permitted)
         for tool in tools:
@@ -101,7 +108,7 @@ class Strategy:
         self.before, self.current = self.current, image
         if self.initial is None:
             self.initial = image
-        if self.keys is not None:
+        if self.fast_controls:
             self.mode = "controls"
             messages[0]["content"] = FAST
             return messages
@@ -124,12 +131,13 @@ class Strategy:
                 "that route. Inspect feedback and find a different prerequisite, entry point or supported option. "
                 "Repeat only for a distinct target or a visibly changed condition."
             )})
-        messages[0]["content"] += " " + WORKFLOW
+        messages[0]["content"] += " " + self.workflow_prompt
         # Retain receipts and previous decisions longer than images. Strip
         # older image blocks from memory as well as from the request.
-        if len(self.turns) > 3:
-            old, assistant, receipt = self.turns[-4]
-            self.turns[-4] = (prune_old_images([old], keep_recent_frames=0)[0], assistant, receipt)
+        if len(self.turns) > self.image_limit:
+            index = -1 - self.image_limit
+            old, assistant, receipt = self.turns[index]
+            self.turns[index] = (prune_old_images([old], keep_recent_frames=0)[0], assistant, receipt)
         return [messages[0], *(m for turn in self.turns for m in turn), latest]
 
     def review_frames(self, current):

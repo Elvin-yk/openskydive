@@ -29,10 +29,10 @@ def _clauses(task: str, guidance: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(rows) or (task,)
 
 
-def _recent_inputs(ctx: PlanContext) -> str:
+def _recent_inputs(ctx: PlanContext, start: int) -> str:
     """Describe the pattern without labels, typed values or execution details."""
     recent = []
-    for item in ctx.history[-6:]:
+    for item in ctx.history[max(start, len(ctx.history) - 6):]:
         if item.get("ok") is not True:
             continue
         a = item.get("action") or {}
@@ -108,22 +108,25 @@ class VisualProgress:
             return "progress"
         return ""
 
-    def redirect(self, ctx: PlanContext, signal: str) -> None:
+    def redirect(self, ctx: PlanContext, signal: str, *, start: int = 0) -> None:
         if signal not in ("cycle", "repeated_text", "loop", "stalled") or self.restart_step == ctx.step:
             return
         self.restart_step = ctx.step
-        self.avoided = _recent_inputs(ctx)
+        self.avoided = _recent_inputs(ctx, start)
         if not self.strategy or self.checked_step != ctx.step:
             self.strategy = "verify" if signal == "repeated_text" else "alternate"
 
-    def prompt(self, step: int) -> str:
+    def prompt(self, step: int, *, restate_focus: bool = True) -> str:
         notes = []
         if self.statuses:
             states = ", ".join(f"{n}={s}" for n, s in enumerate(self.statuses, 1))
             notes.append(f"Earlier visual check at step {self.checked_step} ({states}). Revalidate on this frame.")
             if self.focus:
-                notes.append("Unresolved at that check: " + self.clauses[self.focus - 1])
-        if 0 <= step - self.restart_step < 4:
+                if restate_focus:
+                    notes.append("Unresolved at that check: " + self.clauses[self.focus - 1])
+                else:
+                    notes.append(f"Recheck requirement {self.focus}.")
+        if self.avoided and 0 <= step - self.restart_step < 4:
             notes.append(f"Do not replay this recent sequence blindly: {self.avoided}. "
                          "Look for a different control, prerequisite, error or pending confirmation.")
         if self.strategy and 0 <= step - max(self.checked_step, self.restart_step) < 4:

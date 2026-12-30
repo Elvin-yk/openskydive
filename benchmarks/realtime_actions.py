@@ -1,8 +1,13 @@
 """Per-action DeepSeek functions for the opt-in Tide experiment."""
 
+from openskydive.backends.browser import browser_key
 from openskydive.providers.action_schema import action_properties
 from openskydive.providers.base import ActionEnvelopeError, ProviderError
 from openskydive.providers.desktop_stream import DesktopCall, load_desktop_json, validate_desktop_step
+
+POLL_MS = 150
+# Tide 0.3 bounds each timed action to ten seconds, including held keys.
+MAX_HOLD_MS = 10_000
 
 
 # Function name, model action and exact field set. Only a single validated
@@ -35,16 +40,40 @@ POLICY = (
 )
 
 
+def action_type(name):
+    """Return the controller action type for a registered split tool."""
+    if type(name) is str and name in _ACTIONS:
+        return _ACTIONS[name][0]
+    return None
+
+
+def page_key_allowed(keys):
+    """Use the same restricted page shortcuts in tool listings and validation."""
+    if len(keys) == 1:
+        return keys.isprintable() and not keys.isspace() and keys != "+"
+    try:
+        browser_key(keys)
+    except ValueError:
+        return False
+    # Ctrl+Shift+A opens the browser tab search.
+    return keys != "ctrl+shift+a"
+
+
 def action_tools(size, allowed):
     fields = action_properties(frame_size=size)
     tools = []
     for name, (kind, names, description) in _ACTIONS.items():
-        if kind not in allowed and kind not in ("wait", "ask", "done"):
+        held = kind == "key" and "hold_key" in allowed
+        if kind not in allowed and not held and kind not in ("wait", "ask", "done"):
             continue
         required = names.split()
         props = {key: fields[key] for key in required}
-        if kind == "key" and "hold_key" in allowed:
-            props["hold_ms"] = dict(fields["hold_ms"], minimum=1, description="Optional timed press in ms.")
+        if held:
+            can_tap = "key" in allowed
+            if not can_tap:
+                required.append("hold_ms")
+            duration = "Optional timed press in ms. Omit for a tap." if can_tap else "Required hold in ms."
+            props["hold_ms"] = dict(fields["hold_ms"], minimum=1, maximum=MAX_HOLD_MS, description=duration)
         tools.append({"type": "function", "function": {
             "name": name, "description": description,
             "parameters": {"type": "object", "properties": props, "required": required,
@@ -56,9 +85,11 @@ def action_tools(size, allowed):
 class ActionCall(DesktopCall):
     """Limit streaming names and parameter keys to the advertised tools."""
 
-    def __init__(self, size, tools):
+    def __init__(self, size, tools, *, page_keys=False):
         self.schemas = {t["function"]["name"]: t["function"]["parameters"] for t in tools}
+        self.page_keys = page_keys
         self._rejection = None
+        self.validation_stage = "envelope"
         super().__init__(vision_only=True, frame_size=size, expected_name=tuple(self.schemas))
 
     def feed(self, calls):
@@ -88,16 +119,47 @@ class ActionCall(DesktopCall):
         return super().arguments()
 
     def finish(self, *, drawing=False):
-        args = load_desktop_json(self.arguments())
+        # Expose only a fixed validation category for experiment diagnostics.
+        # Arguments may contain private text and must never be logged.
+        self.validation_stage = "envelope"
+        raw = self.arguments()
+        self.validation_stage = "json"
+        args = load_desktop_json(raw)
         schema = self.schemas[self.name]
+        self.validation_stage = "wait_fields" if self.name == "wait" else "fields"
         if (drawing or args.keys() - schema["properties"].keys() or not args.keys() >= set(schema["required"])
                 or any(value is None for value in args.values())):
             raise ProviderError("Invalid action parameters.")
+        if self.name == "wait" and not schema["properties"]:
+            # Only the explicit quick-poll tool has no arguments. Supply
+            # its advertised duration before normal protocol validation.
+            args["duration_ms"] = POLL_MS
+        self.validation_stage = "values"
+        if self.name == "scroll":
+            # This tool promises notches. Reject pixel-like amounts before
+            # the shared desktop compatibility conversion can reinterpret them.
+            value = args["amount"]
+            bounds = schema["properties"]["amount"]
+            if type(value) is not int or value == 0 or not bounds["minimum"] <= value <= bounds["maximum"]:
+                self.validation_stage = "scroll_amount"
+                raise ProviderError("Expected a nonzero number of wheel notches within the tool bounds.")
         step = validate_desktop_step({"type": _ACTIONS[self.name][0], **args},
                                      vision_only=True, frame_size=self.frame_size)
+        self.validation_stage = "page_bounds"
+        for key in ("y", "to_y"):
+            if key in step and step[key] < schema["properties"][key].get("minimum", 0):
+                raise ProviderError("The proposed input is above the page content.")
+        if "hold_ms" in step and not 1 <= step["hold_ms"] <= MAX_HOLD_MS:
+            self.validation_stage = "hold_duration"
+            raise ProviderError("Timed press outside the advertised Tide duration.")
         key_choices = schema["properties"].get("keys", {}).get("enum")
         if key_choices is not None and step.get("keys") not in key_choices:
+            self.validation_stage = "key_list"
             raise ProviderError("Key not advertised for this episode.")
+        if self.page_keys and self.name == "press_key" and not page_key_allowed(step["keys"]):
+            self.validation_stage = "page_key"
+            raise ProviderError("Use an in-page control instead of a browser shortcut.")
+        self.validation_stage = "validated"
         return {"steps": [step]}
 
     def history_arguments(self, parsed):
