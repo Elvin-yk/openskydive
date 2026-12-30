@@ -34,6 +34,7 @@ from time_limits import HANG_S
     "Draw a flower on the screen", "Please sketch a house", "On my desktop, draw a square",
     "在屏幕上画一个中国结", "Draw the word hello",
     "在桌面画一朵向日葵。", "现在帮我画个自行车", "进入画画模式", "开启绘画模式，画个月亮",
+    "在桌面上花一朵花", "花一朵花", "在我的桌面上花一朵花。",
     "能帮我画只猫吗", "你帮我在屏幕上画个圆", "画一个指向右上方的箭头",
     "Enter drawing mode", "Please switch to sketch mode and draw a bird",
     "进入标注模式", "开启桌面标注模式", "Enter annotation mode",
@@ -48,7 +49,7 @@ def test_drawing_scope(task):
 @pytest.mark.parametrize("task", [
     "在画图里画一朵花", "在照片上画一个圈", "打开画图", "圈出保存按钮", "输入“画个圈”",
     "Draw a flower in Paint", "Open Paint and draw a flower", "Draw on my photo",
-    "Type “draw a flower”", "Draw a conclusion", "Paint settings",
+    "Type “draw a flower”", "Draw a conclusion", "Paint settings", "花时间看一下屏幕",
 ])
 def test_drawing_does_not_replace_other_intents(task):
     assert not TaskScope().restrict(task).drawing
