@@ -855,6 +855,8 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     ["capture_failed", /screen capture failed/], ["capture_moving", /kept moving during capture/],
     ["gateway_lost", /gateway connection dropped.*Check/],
     ["rate_limited", /busy.*try again later/],
+    ["task_scope", /outside this task's scope/],
+    ["model_unavailable", /model service couldn't complete/],
     ["guide_repeated", /repeated marking.*No application/],
     ["guide_only", /Nothing was clicked.*Go ahead.*input box/], ["read_only_task", /only to look or point/],
     ["loop_guard", /Stopped to prevent a loop/],

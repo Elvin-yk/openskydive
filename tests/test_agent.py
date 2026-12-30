@@ -366,3 +366,42 @@ def test_busy_and_empty_task_errors(tmp_path):
             engine.start_task("   ")
 
     asyncio.run(scenario())
+
+
+def test_spoken_drawing_scope_is_not_promoted_after_desktop_input():
+    from openskydive.actions import Action
+    from openskydive.agent import SessionInfo, _spoken_drawing_intent
+    from openskydive.client.scope import TaskScope
+
+    shape = Action("annotate", x=10, y=10, to_x=100, to_y=100, shape="rect")
+    fresh = SessionInfo(id="voice", task="", started_at=0, source="voice", spoken=True)
+    assert _spoken_drawing_intent(fresh, shape)
+    # Native voice: after a real desktop action, a later shape is model drift,
+    # not a read-only drawing goal (it used to deadlock the task on task_scope).
+    desktop_used = SessionInfo(id="voice", task="", started_at=0, source="voice", spoken=True,
+                               history=[{"action": {"type": "key", "keys": "meta+r"}, "ok": True}])
+    assert not _spoken_drawing_intent(desktop_used, shape)
+    drawing = SessionInfo(id="voice", task="", started_at=0, source="voice", spoken=True,
+                          scope=TaskScope(read_only=True, drawing=True))
+    assert not _spoken_drawing_intent(drawing, shape)
+
+
+def test_native_step_voice_ignores_truncated_tap():
+    from openskydive.routing import QWEN4_PROFILE
+
+    settings = Settings(gateway_url="ws://127.0.0.1:17880/gateway/v1/ws", gateway_profile=QWEN4_PROFILE,
+                        voice_input="native", vision_only=True, step_delay_ms=0, cursor_speed=0)
+    engine, rt, store, events, control = make_engine(settings=settings)
+    calls = []
+    engine.start_task = lambda *args, **kwargs: calls.append((args, kwargs)) or "voice"
+
+    async def scenario():
+        await engine.send_audio(b"\x00\x00" * 100)  # ~6 ms: below the gateway 100 ms clip floor
+        assert len(engine._native_audio) == 200
+        await engine.end_audio()
+        assert not calls and not engine._native_audio
+        await engine.send_audio(b"\x00\x00" * 1600)  # 100 ms: usable clip
+        await engine.end_audio()
+        assert calls == [(("",), {"source": "voice", "spoken": True})]
+
+    asyncio.run(scenario())

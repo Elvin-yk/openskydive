@@ -168,6 +168,8 @@ def test_worker_verifies_desktop_and_window_lifetime_on_both_sides(monkeypatch, 
 
 @pytest.mark.parametrize("status,code", [
     (b"failed/desktop/CaptureUnavailable", "capture_unavailable"),
+    (b"failed/desktop", "capture_unavailable"),
+    (b"failed/desktop/RuntimeError", "capture_failed"),
     (b"failed/setup/ModuleNotFoundError", "capture_failed"),
     (b"failed/wgc/80070005", "capture_failed"),
     (b"failed/magnification/RuntimeError", "capture_failed"),

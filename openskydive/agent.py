@@ -85,6 +85,8 @@ _SPEECH_FINAL_TIMEOUT_S = 12.0
 ACTION_SPEED_PRESETS = {"deliberate": 600, "balanced": 1800, "fast": 5000}
 _SAFE_BURST_ARROW_KEYS = frozenset({"up", "down", "left", "right"})
 _MAX_ADVANCING_CLICKS = 8
+# Gateway audio clips shorter than 100 ms are rejected as truncated (same floor as Qwen4).
+_NATIVE_AUDIO_MIN_BYTES = 3200
 
 # The protocol uses done.text for both answers and completion acknowledgements.
 # Match only whole acknowledgements so even short results such as "4" survive.
@@ -93,6 +95,26 @@ _ACKNOWLEDGEMENTS = frozenset({
     "task completed", "completed successfully", "success", "好了", "好的", "完成", "完成了", "已完成",
     "已完成任务", "已完成任務", "任务完成", "任務完成", "任务已完成", "任務已完成", "操作完成", "搞定", "搞定了",
 })
+
+
+def _spoken_drawing_intent(session: Any, action: Action) -> bool:
+    """Unlabelled shapes during native-audio voice narrow an untouched task to drawing."""
+    if not session.spoken or session.scope.single_location or session.scope.drawing:
+        return False
+    stroke = action.type == "ink" and action.tool in PEN_TOOLS and bool(action.points)
+    drawing_shape = action.type == "annotate" and not action.text and (
+        action.shape in {"ellipse", "arc", "polyline", "line", "rect"}
+        or (action.shape == "circle" and bool(action.radius))
+    )
+    if not (stroke or drawing_shape):
+        return False
+    # Once a spoken task has already sent desktop input, a later shape is a model
+    # drift, not a read-only drawing goal; switching scope would deadlock the task.
+    return not any(
+        isinstance(item, dict) and isinstance(item.get("action"), dict)
+        and item["action"].get("type") in GUIDE_BLOCKED_INPUTS
+        for item in session.history
+    )
 
 
 def _is_safe_nav_burst_action(action: Action) -> bool:
@@ -432,6 +454,9 @@ class AgentEngine:
                 raise ValueError("Expected a complete native spoken goal.")
         elif not task:
             raise ValueError("Task text is empty.")
+        if not spoken:
+            # A typed task must never inherit PCM left over from a cancelled voice clip.
+            self._native_audio.clear()
         session = SessionInfo(id=uuid.uuid4().hex[:12], task=task, started_at=time.time(),
                               source=source, spoken=spoken, wants_answer=requests_text_answer(task))
         clears_overlay = bool(answer_dismissal(task)) or self._clears_drawing(task)
@@ -1189,7 +1214,11 @@ class AgentEngine:
                 pass
             return
         route = resolve_connection(self.settings, gateway=self.using_gateway)
-        if getattr(route, "visual_step", False) and route.voice == "native" and not self.active and self._native_audio:
+        if getattr(route, "visual_step", False) and route.voice == "native" and not self.active:
+            if len(self._native_audio) < _NATIVE_AUDIO_MIN_BYTES:
+                # A tap or stray noise must not open a session the gateway will reject as truncated.
+                self._native_audio.clear()
+                return
             self.start_task("", source="voice", spoken=True)
 
     def _requires_bound_approval(self) -> bool:
@@ -3585,12 +3614,7 @@ class AgentEngine:
         # Native audio has no trusted transcript. Unlabelled drawing primitives
         # can narrow the goal. A point marker or an arrow still needs the desktop.
         stroke = action.type == "ink" and action.tool in PEN_TOOLS and bool(action.points)
-        drawing_shape = action.type == "annotate" and not action.text and (
-            action.shape in {"ellipse", "arc", "polyline", "line", "rect"}
-            or (action.shape == "circle" and bool(action.radius))
-        )
-        if (session.spoken and not session.scope.single_location and not session.scope.drawing
-                and (stroke or drawing_shape)):
+        if _spoken_drawing_intent(session, action):
             session.scope = TaskScope(read_only=True, drawing=True)
             self._prev_frame = None
             if self._gateway_turns:

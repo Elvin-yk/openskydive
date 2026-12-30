@@ -1277,6 +1277,10 @@ export class DaemonClient {
           case "client_caption": protection = t("Switch away from the OpenSkydive console or Settings, then try again."); break;
           default: protection = t("The front window is protected. Switch to the target window and try again.");
         }
+      } else if (code === "task_scope") {
+        protection = t("The model proposed an action outside this task's scope, so nothing ran.");
+      } else if (code === "model_unavailable") {
+        protection = t("The model service couldn't complete the step, so nothing ran. Check the gateway and model connection.");
       }
       this.clearMarks();
       const beforeInput = ["control_state_target", "control_state_missing", "step_abstained"].includes(code)

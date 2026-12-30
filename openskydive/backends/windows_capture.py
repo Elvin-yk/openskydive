@@ -91,7 +91,7 @@ class WindowsCapture:
                     logger.warning("Windows capture diagnostic: %s", diagnostic)
                     # Only the desktop guard proves a locked or secure desktop.
                     # Backend setup and capture failures need a different hint.
-                    if diagnostic.startswith("failed/desktop"):
+                    if diagnostic in ("failed/desktop", "failed/desktop/CaptureUnavailable"):
                         raise CaptureUnavailable()
                     raise CaptureFailed()
                 if result not in (b"magnification", b"wgc"):

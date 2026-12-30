@@ -95,6 +95,8 @@
   "Windows couldn't exclude OpenSkydive windows from the image. This frame was withheld. Check that the desktop is unlocked and try again.": "Windows 无法确认截图已排除 OpenSkydive 窗口，本帧未发送。请确认桌面已解锁后重试。",
   "Windows screen capture failed, so this frame was withheld. Try again; if it still fails, restart OpenSkydive and check the Python environment.": "Windows 截图失败，本帧未发送。请重试；如果仍失败，请重启 OpenSkydive 并检查 Python 运行环境。",
   "An OpenSkydive window kept moving during capture, so this frame was withheld. Wait a moment and try again.": "截图期间 OpenSkydive 窗口持续移动，本帧未发送。请稍候片刻后重试。",
+  "The model proposed an action outside this task's scope, so nothing ran.": "模型提出的动作超出了当前任务范围，未执行。",
+  "The model service couldn't complete the step, so nothing ran. Check the gateway and model connection.": "模型服务未能完成这一步，未执行。请检查网关和模型连接。",
   "Couldn't verify the original control's identity or position, so nothing ran.": "执行前无法核对原控件的身份或位置，未执行。",
   "Couldn't verify the target name, so nothing was clicked. Edit what you said and check spaces, hyphens and the file extension.": "没能核对目标名称，未点击。请修改原话，核对空格、连字符和文件扩展名。",
   "Couldn't verify the target on this computer, so nothing ran.": "本机未能核验目标，未执行。",
