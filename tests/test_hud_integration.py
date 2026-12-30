@@ -1707,6 +1707,43 @@ def test_quiet_interruption_can_stop_but_never_open_an_utterance_or_approve(mode
     asyncio.run(scenario())
 
 
+def test_keyboard_approval_waits_for_handoff_and_retries_only_on_user_click(monkeypatch):
+    from openskydive.agent import AgentEngine
+
+    # Exercise the real-shell callbacks with a virtual runtime and synthetic model.
+    status = AgentEngine.status
+    monkeypatch.setattr(AgentEngine, "status", lambda self: {**status(self), "runtime": "real"})
+
+    async def scenario():
+        async with hud(policy="strict") as test:
+            test.model.gesture = {"type": "key", "keys": "alt+f4"}
+            await test.page.evaluate("""() => {
+                rig.handoffs = [];
+                window.skydiveShell.setKeyboardApproval = id => { rig.approval = id; };
+                window.skydiveShell.yieldFocus = async (_, id) => {
+                    rig.handoffs.push(id);
+                    return id === rig.approval && rig.handoffs.length === 2;
+                };
+            }""")
+            task = asyncio.create_task(test.engine.run_task("Close the active window", source="voice"))
+            await test.approve.wait_for()
+            request_id = test.engine.status()["confirmation"]["request_id"]
+            assert await test.page.evaluate("rig.approval") == request_id
+            await test.approve.click()
+            await test.page.get_by_role("alert").filter(has_text="No shortcut sent").wait_for(timeout=HANG_MS)
+            assert not task.done() and not await test.page.evaluate("rig.sent.includes('confirm')")
+            assert await test.approve.is_visible()
+            await test.approve.click()
+            result = await asyncio.wait_for(task, HANG_S)
+            assert await test.page.evaluate("rig.handoffs") == [request_id, request_id]
+            assert await test.page.evaluate("rig.sent.filter(t => t === 'confirm').length") == 1
+            await test.page.wait_for_function("rig.approval === null", timeout=HANG_MS)
+            assert sum(e["type"] == "action" and e["data"]["action"]["type"] == "key"
+                       for e in result["events"]) == 1
+
+    asyncio.run(scenario())
+
+
 def test_real_desktop_yield_focus_unmount_clears_voice_draft(monkeypatch):
     from openskydive.agent import AgentEngine
 

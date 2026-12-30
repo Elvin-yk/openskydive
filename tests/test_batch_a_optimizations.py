@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
+from ctypes import wintypes
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,6 +16,7 @@ import pytest
 
 from openskydive.actions import Action
 from openskydive.agent import AgentEngine, SessionInfo
+from openskydive.backends import permissions, real
 from openskydive.backends.base import ActionResult
 from openskydive.backends.real import RealRuntime
 from openskydive.backends.virtual import VirtualRuntime
@@ -102,6 +105,39 @@ def test_cached_tokens_extraction_and_usage_event():
         assert "prompt_cache_hit_tokens" not in events[-1]["data"]
 
     asyncio.run(scenario())
+
+
+@pytest.mark.skipif(not real.IS_WIN, reason="Windows pointer dispatch")
+def test_uipi_and_obstruction_checks_share_the_same_window_from_point_signature(monkeypatch):
+    # A plain Python stub would accept any structure even if a preflight
+    # changed the shared ctypes signature between moving and pressing.
+    user32 = SimpleNamespace(
+        WindowFromPoint=ctypes.CFUNCTYPE(wintypes.HWND, wintypes.POINT)(lambda point: point.x),
+        GetAncestor=lambda hwnd, flags: hwnd,
+    )
+    monkeypatch.setattr(ctypes.windll, "user32", user32)
+    monkeypatch.setattr(real, "_user32", user32)
+    monkeypatch.setattr(permissions, "win_window_elevated", lambda hwnd: hwnd == 101)
+    monkeypatch.setenv("OPENSKYDIVE_SHELL_PID", "91")
+    rt = RealRuntime.__new__(RealRuntime)
+    rt._shell_windows = lambda: SimpleNamespace(masks=())
+    rt._window_identity = lambda hwnd: (hwnd, 91 if hwnd == 102 else 10)
+    rt._window_title_win = lambda hwnd: "OpenSkydive"
+    events = []
+    rt._move_to_win = lambda *args, **kwargs: events.append("move")
+    rt._win_button_down = lambda *args: events.append("down")
+    rt._win_button_up = lambda *args: events.append("up")
+
+    click = Action("click", x=100, y=200)
+    for _ in range(2):
+        assert not rt.input_obscured(click)
+        result = rt._execute_windows(click, 0)
+        assert result.ok, result.detail
+    elevated = rt._execute_windows(Action("click", x=101, y=200), 0)
+    assert not elevated.ok and elevated.code == "uipi_elevation_required"
+    obscured = rt._execute_windows(Action("click", x=102, y=200), 0)
+    assert not obscured.ok and obscured.cancelled
+    assert events == ["move", "down", "up"] * 2
 
 
 def test_uipi_precheck_blocks_and_stops_engine_immediately():

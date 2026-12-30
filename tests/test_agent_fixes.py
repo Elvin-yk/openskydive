@@ -4,6 +4,7 @@ import json
 import pytest
 
 from openskydive.agent import AgentEngine
+from openskydive.backends.base import ActionResult
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
 from openskydive.providers.base import PlanContext, Provider, Usage
@@ -455,6 +456,66 @@ def test_pointer_action_owns_its_motion_but_not_user_input(kind, user_event):
             actions = [e["data"]["action"]["type"] for e in events if e["type"] == "action"]
             assert actions == ([kind] if user_event else [kind, "mouse_up" if kind == "mouse_down" else "key", "done"])
             assert not runtime.held_inputs()[1]
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cause", [None, "foreground_changed", "input_interrupted", "settings_in_front"])
+def test_keyboard_approval_keeps_original_target_and_reports_actual_stop(cause):
+    class Shortcut(Provider):
+        async def stream_raw(self, ctx):
+            yield '{"type":"done"}' if ctx.history else '{"type":"key","keys":"alt+f4"}'
+
+    class Desktop(VirtualRuntime):
+        mode = "real"
+        current = (10, 42)
+        keys_sent = 0
+
+        @property
+        def controls(self):
+            return self
+
+        def foreground(self):
+            return self.current
+
+        async def execute(self, action, *, target_guard=None, **kwargs):
+            if action.type != "key":
+                return await super().execute(action, **kwargs)
+            if not target_guard():
+                return ActionResult(False, "Keyboard target check failed.", cancelled=True)
+            if cause == "input_interrupted":
+                return ActionResult(False, "Dispatch interrupted.", cancelled=True)
+            self.keys_sent += 1
+            return ActionResult(True)
+
+    async def scenario():
+        engine, runtime, store, events, control = make_engine(
+            runtime=Desktop(), provider=Shortcut(),
+            settings=Settings(provider="mock", policy="balanced", vision_only=True, step_delay_ms=0),
+        )
+
+        async def on_event(event):
+            if event["type"] == "confirm_request":
+                runtime.current = (10, 43) if cause == "foreground_changed" else (10, 42)
+                assert engine.resolve_confirmation(True, event["data"]["request_id"])
+            if event["type"] == "confirm_result" and cause == "settings_in_front":
+                engine.settings_in_front = lambda: True
+
+        control["on_event"] = on_event
+        try:
+            result = await asyncio.wait_for(engine.run_task("Close the current window with Alt+F4"), HANG_S)
+            assert any(e["type"] == "confirm_result" and e["data"]["approved"] for e in events)
+            assert runtime.keys_sent == (0 if cause else 1)
+            assert result["status"] == ("stopped" if cause else "done")
+            assert result["stop_reason"] == cause
+            if cause in {"foreground_changed", "settings_in_front"}:
+                receipt = next(e["data"] for e in events if e["type"] == "action")
+                assert receipt["code"] == cause and not receipt["ok"]
+            assert [e["data"]["reason"] for e in events if e["type"] == "stopped"] == ([cause] if cause else [])
+            assert next(e["data"] for e in events if e["type"] == "session_end")["stop_reason"] == cause
         finally:
             await engine.close()
             store.close()

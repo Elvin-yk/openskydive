@@ -67,6 +67,11 @@ export function HudApp() {
   const [status, setStatus] = useState<DaemonStatus | null>(null);
   const [settings, setSettings] = useState<ClientSettings | null>(null);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
+  const keyboardApproval = confirmReq?.action?.type === "key" || confirmReq?.action?.type === "key_down"
+    ? confirmReq.request_id : null;
+  useLayoutEffect(() => {
+    window.skydiveShell?.setKeyboardApproval?.(keyboardApproval);
+  }, [keyboardApproval]);
   const [reviewText, setReviewText] = useState("");
   const reviewing = confirmReq?.category === "voice_text";
   const replacing = confirmReq?.category === "voice_replace";
@@ -342,7 +347,9 @@ export function HudApp() {
       }
     }
   }, [stopAll]);
-  const withTargetFocus = useCallback(async (dispatch: () => void, review = false, skipIfUnfocused = false) => {
+  const withTargetFocus = useCallback(async (
+    dispatch: () => void, review = false, skipIfUnfocused = false, approvalId?: string,
+  ) => {
     if (handingOff.current) return;
     const signal = inputController.current.signal;
     setDispatchError("");
@@ -352,9 +359,11 @@ export function HudApp() {
       if (!unfocused && statusRef.current?.runtime === "real" && window.skydiveShell?.yieldFocus) {
         setExpanded(false);
         setShowHistory(false);
-        if (!await window.skydiveShell.yieldFocus(review)) {
+        if (!await window.skydiveShell.yieldFocus(review, approvalId)) {
           setExpanded(true);
-          setDispatchError(t("Couldn't release keyboard focus. Try again."));
+          setDispatchError(approvalId
+            ? t("No shortcut sent. Switch to the target window and click Allow again.")
+            : t("Couldn't release keyboard focus. Try again."));
           return;
         }
         if (isMac) clientRef.current?.setShellFocus(false, true);
@@ -373,8 +382,8 @@ export function HudApp() {
       if (!clientRef.current?.resolveConfirmation(true, id, hudClick, undefined, reviewed)) {
         setDispatchError(t("Your confirmation wasn't delivered. Wait for the connection to return, then check the action again."));
       }
-    }, reviewed !== undefined);
-  }, [withTargetFocus]);
+    }, reviewed !== undefined, false, keyboardApproval === id ? id : undefined);
+  }, [withTargetFocus, keyboardApproval]);
 
   const chooseTargetOption = (requestId: string, option: ConfirmAlternative, hudClick: boolean) => {
     const choose = () => {

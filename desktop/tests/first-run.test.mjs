@@ -29,6 +29,7 @@ function shell({ platform = "darwin", packaged = true, argv = ["app"], env = {},
     protected = false;
     constructor(options) { super(); this.options = options; }
     removeMenu = noop;
+    hookWindowMessage = noop;
     setVisibleOnAllWorkspaces = noop;
     setAlwaysOnTop = noop;
     isAlwaysOnTop = () => true;

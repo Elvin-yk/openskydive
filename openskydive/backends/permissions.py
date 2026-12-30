@@ -222,15 +222,14 @@ def win_point_elevated(x: int, y: int) -> bool:
     """Return True if the window at screen point *(x, y)* is elevated above this process."""
     if os.name != "nt":
         return False
+    from ctypes import wintypes
+
     try:
         user32 = ctypes.windll.user32
-
-        class _Point(ctypes.Structure):
-            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
-        user32.WindowFromPoint.argtypes = [_Point]
-        user32.WindowFromPoint.restype = ctypes.c_void_p
-        hwnd = user32.WindowFromPoint(_Point(int(x), int(y)))
+        # ctypes caches this function across callers, including RealRuntime._top_window.
+        user32.WindowFromPoint.argtypes = [wintypes.POINT]
+        user32.WindowFromPoint.restype = wintypes.HWND
+        hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
         if not hwnd:
             return False
         return win_window_elevated(int(hwnd))

@@ -36,6 +36,7 @@ function desktop(hud, settings, { env: overrides, localFile, packaged = false, f
     isVisible = () => this.visible;
     isMinimized = () => false;
     isFocused = () => this.focused;
+    hookWindowMessage = (message, handler) => this.on(String(message), handler);
     getNativeWindowHandle = () => Buffer.from([27, 0, 0, 0, 0, 0, 0, 0]);
     blur = () => { this.focused = false; this.emit("blur"); };
     focus = () => { this.focused = true; };
@@ -144,6 +145,46 @@ test("focus handoff restores a recorded target best-effort and never blocks desk
   ipcMain.emit("hud:release-focus", { sender });
   assert.equal(windows.hudWin.isFocused(), false);
 })
+
+test("voice shortcut approval returns focus to the app behind the mouse click", async () => {
+  const calls = [];
+  const { windows, ipcMain } = desktop(null, null, { focus(args) {
+    calls.push([...args]);
+    if (args[0] === "handoff") windows.hudWin.blur();
+    return { hwnd: 80, pid: 42 };
+  } });
+  const win = windows.hudWin;
+  const event = { sender: win.webContents };
+  windows.triggerVoiceInput();
+  win.emit("33"); // WM_MOUSEACTIVATE outside a confirmation does no work.
+  assert.deepEqual(calls, []);
+  ipcMain.emit("hud:keyboard-approval", event, "key1");
+  win.emit("33");
+  win.focus();
+  assert.equal(await ipcMain["hud:yield-focus"](event, false, "key1"), true);
+  assert.deepEqual(calls, [["active", "77"], ["handoff", "77", "27", "80", "42"]]);
+  assert.equal(win.isFocused(), false);
+  ipcMain.emit("hud:keyboard-approval", event, null);
+  win.emit("33");
+  assert.equal(calls.length, 2);
+});
+
+test("a failed, changed or superseded shortcut handoff cannot approve the action", async () => {
+  for (const outcome of ["lost", "changed", "superseded", "ok"]) {
+    const target = { hwnd: 80, pid: 42 };
+    const { windows, ipcMain } = desktop(null, null, { focus(args) {
+      if (args[0] === "active") return target;
+      windows.hudWin.blur();
+      if (outcome === "superseded") ipcMain.emit("hud:keyboard-approval", event, "next");
+      return outcome === "lost" ? null : outcome === "changed" ? { ...target, pid: 72 } : target;
+    } });
+    const event = { sender: windows.hudWin.webContents };
+    ipcMain.emit("hud:keyboard-approval", event, "key1");
+    windows.showAndFocusInput();
+    assert.equal(await ipcMain["hud:yield-focus"](event, false, "stale"), false);
+    assert.equal(await ipcMain["hud:yield-focus"](event, false, "key1"), outcome === "ok");
+  }
+});
 
 test("macOS covers the whole display, keeps the user's app active and shows a current menu", async () => {
   const { windows, ipcMain, tray } = desktop(null, "1", { platform: "darwin" });

@@ -1528,10 +1528,11 @@ class AgentEngine:
                 output_tokens=session.output_tokens,
             )
             if session.status == "stopped":
+                self.stop_reason = self.stop_reason or "cancelled"
                 if self._continuous and self._continuous.plan.voice != "native":
                     # A cancelled correction may never send a speech endpoint.
                     self._continuous.speaking = False
-                await self._emit("stopped", {"reason": self.stop_reason or "user", "session_id": session.id})
+                await self._emit("stopped", {"reason": self.stop_reason, "session_id": session.id})
             self.state = "idle"
             await self._emit(
                 "state",
@@ -4240,23 +4241,33 @@ class AgentEngine:
                                 and self.runtime.size == size)
 
                     dispatch_options["dispatch_guard"] = dispatch_allowed
-                if controls and window and action.type in {"type", "key"}:
+                if controls and action.type in {"type", "key", "key_down"} and (window or verdict.decision == "confirm"):
+                    keyboard_block: tuple[str, str] | None = None
+
                     def keyboard_valid() -> bool:
+                        nonlocal keyboard_block
                         has_window = (
                             (isinstance(window, int) and window > 0)
                             or (isinstance(window, (tuple, list)) and bool(window) and all(window))
                         )
-                        return (has_window and self._turn is turn and not self._interrupted(session)
-                                and controls.foreground() == window
-                                and not self.settings_in_front()
-                                and (not self.settings.active_takeover_guard
-                                     or self._detect_mouse_takeover(self._cursor_baseline) is None))
+                        if self._turn is not turn or self._interrupted(session):
+                            keyboard_block = ("input_interrupted", "Keyboard dispatch was interrupted. No key was sent.")
+                        elif self.settings_in_front():
+                            keyboard_block = ("settings_in_front", "Settings has focus. No key was sent.")
+                        elif not has_window or controls.foreground() != window:
+                            keyboard_block = ("foreground_changed", "The original window lost focus. No key was sent.")
+                        elif (self.settings.active_takeover_guard
+                              and self._detect_mouse_takeover(self._cursor_baseline) is not None):
+                            keyboard_block = ("mouse_takeover", "Mouse takeover before dispatch. No key was sent.")
+                        return keyboard_block is None
 
                     result = await self.runtime.execute(
                         action, cursor_speed=self.settings.cursor_speed, annotate_ttl_ms=self.settings.annotate_ttl_ms,
                         takeover_guard=use_takeover_abort, target_guard=keyboard_valid,
                         **dispatch_options,
                     )
+                    if result.cancelled and keyboard_block and action.type in {"key", "key_down"}:
+                        result.code, result.detail = keyboard_block
                 elif controls and turn and action.type in {"click", "double_click", "right_click"}:
                     # Only the macOS reader looks again here, on the input thread. Without
                     # evidence of a change it lets the click through.
@@ -4301,7 +4312,9 @@ class AgentEngine:
             session.guide_markers.append(marker)
         if self._recorder is not None and focus_blocked_detail is None and action.type in GUIDE_BLOCKED_INPUTS:
             self._recorder.evidence.receipt(step_no, canonical_action, ok=result.ok, cancelled=result.cancelled)
-        is_mouse_takeover = bool(result.cancelled and "takeover" in (result.detail or "").lower())
+        is_mouse_takeover = result.cancelled and (
+            result.code == "mouse_takeover" or "takeover" in (result.detail or "").lower()
+        )
         if result.ok and not result.cancelled and self._guards_mouse():
             # Some backends leave the cursor in place. Accept the old position
             # or the requested target, never a third position or a hardware event.
@@ -4360,6 +4373,7 @@ class AgentEngine:
                 "describe": action.describe(),
                 "ok": result.ok,
                 "detail": result.detail,
+                **({"code": result.code} if result.cancelled and result.code else {}),
                 "latency_ms": latency_ms,
                 **({"focus_blocked": True, "blocked": True} if focus_blocked_detail else {}),
                 "coordinates": ctx.coordinate_source if ctx else ("gateway_0_1000" if gateway_action_id else "local"),
@@ -4441,6 +4455,7 @@ class AgentEngine:
             await self._emit("reobserve", {"reason": "control_retry", "step": step_no})
             return "replan"
         if result.cancelled:
+            self.stop_reason = self.stop_reason or result.code or "input_interrupted"
             return "stopped"
         annotate_burst_pending = (
             action.type == "annotate"

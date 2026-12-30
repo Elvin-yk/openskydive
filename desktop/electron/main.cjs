@@ -115,6 +115,7 @@ let uiBaseUrl = "";
 let isQuitting = false;
 let orbAnchor = null; // { right, bottom } in screen DIP coordinates
 let keyboardTarget = null;
+let keyboardApproval = null;
 let reviewTarget = null;
 let focusPending = false;
 
@@ -755,11 +756,20 @@ function createHudWindow(baseUrl) {
   });
 
   hudWin.loadURL(`${baseUrl}/hud.html`);
+  if (process.platform === "win32" && RUN_MODE === "real") {
+    // WM_MOUSEACTIVATE arrives before a click gives the orb focus. A voice
+    // task has no shortcut activation from which to remember the caller.
+    hudWin.hookWindowMessage(0x0021, () => {
+      if (keyboardApproval && !focusPending && !hudWin.isFocused()) {
+        keyboardTarget = windowsActiveWindow();
+      }
+    });
+  }
   hudWin.on("blur", () => { keyboardTarget = null; });
   hudWin.on("show", refreshTrayMenu);
   hudWin.on("hide", refreshTrayMenu);
   hudWin.on("closed", () => {
-    keyboardTarget = reviewTarget = null;
+    keyboardApproval = keyboardTarget = reviewTarget = null;
     hudWin = null;
   });
 }
@@ -1556,12 +1566,20 @@ function setupIpc() {
     if (hudWin && !hudWin.isDestroyed()) hudWin.hide();
   });
 
+  ipcMain.on("hud:keyboard-approval", (event, id) => {
+    if (!hudWin || hudWin.isDestroyed() || event.sender !== hudWin.webContents) return;
+    if (keyboardApproval && keyboardApproval !== id) keyboardTarget = null;
+    keyboardApproval = typeof id === "string" && id ? id : null;
+  });
+
   // A button in the HUD can itself become the active typing target. Yield
   // focus before dispatching task text, corrections or an approved input.
-  ipcMain.handle("hud:yield-focus", async (event, review = false) => {
+  ipcMain.handle("hud:yield-focus", async (event, review = false, approvalId) => {
     const win = hudWin;
     if (focusPending || !win || win.isDestroyed() || event.sender !== win.webContents) return false;
     const windows = process.platform === "win32";
+    const approving = windows && RUN_MODE === "real" && Boolean(approvalId);
+    if (approving && approvalId !== keyboardApproval) return false;
     const target = windows && (review ? reviewTarget : win.isFocused() && keyboardTarget);
     if (!review) reviewTarget = null;
     focusPending = true;
@@ -1581,15 +1599,16 @@ function setupIpc() {
       };
       if (!target) await releaseHud();
       if (win !== hudWin || win.isDestroyed()) return false;
-      // Best effort: restore the window that was active before the HUD opened.
-      // Desktop/taskbar foreground or a failed handoff must not block submission.
+      // New tasks may start on the desktop. A shortcut approval must have
+      // a stable destination, even when there was no recorded target.
       let active = null;
-      if (windows && target) active = await windowsYield(win, target);
+      if (windows && (target || approving)) active = await windowsYield(win, target);
       if (win !== hudWin || win.isDestroyed()) return false;
       if (win.isFocused()) await releaseHud();
       if (win.isFocused() || (settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible())) return false;
       keyboardTarget = null;
-      reviewTarget = review ? null : active;
+      if (approving && (!active || approvalId !== keyboardApproval)) return false;
+      reviewTarget = review || approving ? null : active;
       return true;
     } finally {
       focusPending = false;

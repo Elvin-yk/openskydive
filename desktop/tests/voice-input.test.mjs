@@ -632,14 +632,18 @@ test("a refusal ends with a safety notice without replaying model text or announ
   const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
     onTimeline: item => timeline.push(item), onSpokenMessage: text => speech.push(text),
   });
-  for (const reason of ["action_declined", "safety_blocked", "dictation_declined", "edit_declined", "user", "unknown"]) {
+  for (const reason of ["action_declined", "safety_blocked", "dictation_declined", "edit_declined",
+                        "foreground_changed", "settings_in_front", "input_interrupted", "user", "unknown"]) {
     client.handleMessage({ type: "event", event: { type: "stopped", data: { reason, text: "private" } } });
   }
-  assert.deepEqual(timeline.map(item => item.kind), Array(4).fill("safety"));
+  assert.deepEqual(timeline.map(item => item.kind), Array(7).fill("safety"));
   assert.match(timeline[0].text, /denied.*stopped/);
   assert.match(timeline[1].text, /blocked.*stopped/);
   assert.match(timeline[2].text, /Dictation canceled/);
   assert.match(timeline[3].text, /Edit canceled/);
+  assert.match(timeline[4].text, /lost focus.*No shortcut sent/);
+  assert.match(timeline[5].text, /Settings has focus.*No shortcut sent/);
+  assert.match(timeline[6].text, /Input interrupted/);
   assert.doesNotMatch(JSON.stringify(timeline), /private|complete|undo/i);
   assert.deepEqual(speech, []);
 });

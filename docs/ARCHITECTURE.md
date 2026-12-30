@@ -453,6 +453,11 @@ and continues watching physical events. Windows button polling excludes
 buttons the controller holds. The physical input hook and other buttons
 can still signal a takeover.
 
+For [Windows keyboard approvals](decisions/2026-12-30-windows-keyboard-approval-focus.md),
+the shell returns focus before sending approval. A failed handoff leaves
+the prompt open. The controller rechecks the original target before
+dispatch. A cancelled input records the reason separately from a user stop.
+
 Policy prompts describe the command grammar and coordinate space without a worked click from a desktop fixture. The shared Compact prompt is used at serving time and when building new training examples. Restart the worker after editing it so the cached system prefix matches the prompt. See [D044](DECISIONS.md#d044--2026-12-17--remove-worked-desktop-answers-from-policy-prompts).
 
 [actions.v3.1](../openskydive/protocol/actions_v3.py) is the only runtime action schema. It defines 40 action types. Both drivers share its field definitions, validation, and coordinate conversion. [Model Output Protocol v2.1](protocols/model-output-v2.md) describes how to encode those actions. The WebSocket transport remains `openskydive.gateway.v1`. The client and gateway must explicitly agree on `openskydive.actions.v3.1` and `norm1000` before exchanging media. They can narrow the supported action set for a backend or a turn. An absent or incompatible declaration fails the handshake, including resume.
