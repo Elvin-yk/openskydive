@@ -215,7 +215,7 @@ does not record a microphone or transmit a screenshot.
 
 | Direct OpenAI-compatible output | Model coordinates | Response contract |
 | --- | --- | --- |
-| Tool calling | Screenshot pixels | DeepSeek preset default. A drawing turn requires one `draw` call with an `actions` array. Unsupported drawing calls fail explicitly. Ordinary turns retain `desktop` and same-endpoint JSON recovery. |
+| Tool calling | Screenshot pixels | DeepSeek preset default. A drawing turn requires one `draw` call with an `actions` array. Only this format can [change marks of a finished drawing](protocols/README.md#changing-a-finished-drawing). Unsupported drawing calls fail explicitly. Ordinary turns retain `desktop` and same-endpoint JSON recovery. |
 | `openai_json_format=compact` | Screenshot pixels | One compact fast-action per turn, plus bounded homogeneous navigation or annotation groups. Existing saved Compact connections retain this choice. |
 | `openai_json_format=json_object` | Screenshot pixels | One complete action in a JSON object. Requires `json_object` support. |
 | `openai_json_format=json_schema` | Screenshot pixels | One complete action validated against the selected JSON Schema. Requires `json_schema` support. |

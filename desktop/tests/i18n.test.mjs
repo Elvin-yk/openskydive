@@ -38,10 +38,29 @@ test("every message is translated with the same values", () => {
     for (const [text, translation] of Object.entries(catalog)) {
       assert.deepEqual(placeholders(translation), placeholders(text), `${id}: ${text}`);
     }
-    // The local service writes these two and the client translates them.
+    // The local service writes these and the client translates them.
     const agent = readFileSync(new URL("../openskydive/agent.py", root), "utf8");
     const served = ["Enter the full name of the control to click.",
-      "Only the model's suggested mark is shown. The desktop was not touched. Check the position."];
+      "Only the model's suggested mark is shown. The desktop was not touched. Check the position.",
+      "Undone. Say “redo” to change it back.",
+      "There is nothing to undo.",
+      "Restored the drawing.",
+      "There is nothing to restore.",
+      "Cleared the drawings. Say “undo” to bring them back.",
+      "Cleared the desktop annotations.",
+      "OK. The drawing stays.",
+      "There is no drawing on the screen.",
+      "The drawing already fills the screen.",
+      "The drawing can't get any smaller.",
+      "There is nothing left to remove.",
+      "The drawing is already there.",
+      "Changed the drawing. Say “undo” to go back.",
+      "Removed the last stroke. Say “undo” to bring it back.",
+      "Removed the drawing. Say “undo” to bring it back.",
+      "Made it bigger. Say “undo” to go back.",
+      "Made it smaller. Say “undo” to go back.",
+      "Moved it. Say “undo” to go back.",
+    ];
     for (const text of served) assert.ok(agent.includes(`"${text}"`) && catalog[text], `${id}: ${text}`);
     const stale = Object.keys(catalog).filter(text => !used.has(text) && !served.includes(text));
     assert.deepEqual(stale, ["The task has ended."], `${id} has unused messages`);

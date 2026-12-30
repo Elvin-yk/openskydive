@@ -1208,6 +1208,8 @@ def create_app(
                 if not ok:
                     client.enqueue({"type": "error", "message": "Could not steer the active task.", "code": "busy"})
                 return
+            # A client may answer the idle state before the last task has put its files away.
+            await engine.settle()
             try:
                 engine.start_task(text, source=source)
             except BusyError as exc:

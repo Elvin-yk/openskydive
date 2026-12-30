@@ -6,7 +6,7 @@ import {
 } from "../shared/audio";
 import { cannotTranscribe, localAsrError, resolveRecordedInput, voiceInput, voiceRoute } from "../shared/connection";
 import {
-  DaemonClient, abstainedFilenameDraft, interruptible, plannerSummary, SpeechCapture, speechDisposition, validVoiceText,
+  DaemonClient, aboutDrawing, abstainedFilenameDraft, interruptible, plannerSummary, SpeechCapture, speechDisposition, validVoiceText,
   STREAM_AUTO_SEND_MS, STREAM_FLUSH_MS, type SpeechOrigin, type StreamingAudioHandle,
 } from "../shared/client";
 import { confirmAction, confirmReason } from "../shared/confirm";
@@ -112,6 +112,10 @@ export function HudApp() {
   const selectOnEdit = useRef<{ text: string; range: [number, number] } | null>(null);
   const selectionReview = useRef<string | null>(null);
   const speech = useRef(new SpeechCapture());
+  // What the user said about a drawing while it was still being made.
+  const waitingSpeech = useRef<{ origin: SpeechOrigin; texts: string[] } | null>(null);
+  const [notedSpeech, setNotedSpeech] = useState("");
+  const [drawingFocus, setDrawingFocus] = useState(false);
   // A daemon handoff belongs to the task and survives microphone restarts.
   const daemonReviewSessionRef = useRef<string | null>(null);
   const pendingTypedTask = useRef("");
@@ -288,12 +292,18 @@ export function HudApp() {
     invalidateCapture();
     clientRef.current?.setVoiceState("idle");
   }, [invalidateCapture]);
+  const holdSpeech = useCallback((origin: SpeechOrigin, texts: string[]) => {
+    waitingSpeech.current = texts.length ? { origin, texts: texts.slice(-5) } : null;
+    setNotedSpeech(texts.at(-1)?.slice(0, 30) ?? "");
+  }, []);
   const stopAll = useCallback((reason: string) => {
+    waitingSpeech.current = null;
     cancelNarration();
     invalidateCapture();
     clientRef.current?.stop(reason);
   }, [invalidateCapture]);
   const stopByVoice = useCallback((origin?: SpeechOrigin | null) => {
+    waitingSpeech.current = null;
     cancelNarration();
     const keepListening = !closingSpeech.current;
     if (keepListening) {
@@ -433,8 +443,20 @@ export function HudApp() {
       const revision = settingsRef.current?.connection_revision;
       const signal = inputController.current.signal;
       const client = clientRef.current;
+      const change = stepVoice && rawText !== undefined && aboutDrawing(statusRef.current);
       void withTargetFocus(() => {
         const current = statusRef.current;
+        if (change && current && aboutDrawing(current) && (current.state === "running" || current.state === "idle") &&
+            clientRef.current === client && !signal.aborted && revision === settingsRef.current?.connection_revision) {
+          // The user may already be saying the next change, or the last one just ended.
+          if (current.state === "running") {
+            holdSpeech({ ...current, sketch: true }, [...(waitingSpeech.current?.texts ?? []), text]);
+          } else if (!client.startTask(text, source, undefined, current.session_id)) {
+            setExpanded(true);
+            setDispatchError(t("Connection lost, so nothing was sent. Try again once it returns."));
+          }
+          return;
+        }
         if (clientRef.current !== client || (!utterance && (active !== current?.active || session_id !== current?.session_id)) ||
             (stepVoice && (sequence !== speech.current.sequence || (active &&
               (current?.state !== "waiting_user" || questionRevision === undefined || questionRevision !== current.revision)))) ||
@@ -459,7 +481,7 @@ export function HudApp() {
         }
       }, false, source === "voice" && rawText !== undefined);
     },
-    [clearDraft, showBriefToast, withTargetFocus],
+    [clearDraft, holdSpeech, showBriefToast, withTargetFocus],
   );
 
   const dispatchSpokenText = useCallback(
@@ -490,7 +512,8 @@ export function HudApp() {
         }
         return;
       }
-      if (!statusRef.current?.active && isLikelyVoiceNoiseWhenIdle(text)) {
+      const waiting = disposition === "wait";
+      if ((!statusRef.current?.active || waiting) && isLikelyVoiceNoiseWhenIdle(text)) {
         showBriefToast(t("Too short or repeated. No task was sent."), 2000);
         return;
       }
@@ -498,16 +521,22 @@ export function HudApp() {
       const daemonReviewRequired = Boolean(
         origin?.session_id && daemonReviewSessionRef.current === origin.session_id
       );
-      const autoSend = allowAutoSend && shouldAutoSendSpokenDraft({
-        disposition,
+      // Without its drawing, "bigger" would be a request to the application in front.
+      const orphaned = origin?.sketch === true && disposition === "draft";
+      const autoSend = allowAutoSend && !orphaned && shouldAutoSendSpokenDraft({
+        disposition: waiting ? "send" : disposition,
         autoSendEnabled: curSettings?.voice_auto_send !== false,
         hasDraft,
         hasManualDraft,
         policy: effectivePolicy,
         originState: origin?.state,
-        currentState: statusRef.current?.state,
+        currentState: waiting ? "idle" : statusRef.current?.state,
         daemonReviewRequired,
       });
+      if (autoSend && waiting && origin) {
+        holdSpeech(origin, [...(waitingSpeech.current?.texts ?? []), text]);
+        return;
+      }
       if (autoSend) {
         if (voiceDraft.current && !voiceDraftEdited.current) {
           clearDraft();
@@ -515,7 +544,7 @@ export function HudApp() {
           speech.current.releaseReview();
           daemonReviewSessionRef.current = null;
         }
-        if (statusRef.current?.active || (origin && origin.state !== "idle" && origin.state !== "waiting_user")) {
+        if (!origin?.sketch && (statusRef.current?.active || (origin && origin.state !== "idle" && origin.state !== "waiting_user"))) {
           showBriefToast(t("🎙 Interrupted: {text}", { text: text.slice(0, 30) }), 2600);
         } else {
           showBriefToast(`🎙 ${text.slice(0, 34)}`, 2600);
@@ -540,8 +569,26 @@ export function HudApp() {
         window.setTimeout(() => inputRef.current?.focus(), 60);
       }
     },
-    [clearDraft, showBriefToast, stopByVoice, submitCommand],
+    [clearDraft, holdSpeech, showBriefToast, stopByVoice, submitCommand],
   );
+
+  useEffect(() => {
+    const waiting = waitingSpeech.current;
+    if (!waiting) setNotedSpeech("");
+    if (status?.state !== "idle" || !waiting) return;
+    // One at a time, so that each change can be undone on its own. Without a drawing they all become one draft.
+    const [text, ...rest] = aboutDrawing(status) ? waiting.texts : [waiting.texts.join(", ")];
+    holdSpeech(waiting.origin, rest);
+    dispatchSpokenText(text, undefined, waiting.origin);
+  }, [status, dispatchSpokenText, holdSpeech]);
+
+  useEffect(() => {
+    const left = (status?.drawing_focus_until ?? 0) - Date.now();
+    setDrawingFocus(left > 0);
+    if (left <= 0) return;
+    const timer = window.setTimeout(() => setDrawingFocus(false), left);
+    return () => window.clearTimeout(timer);
+  }, [status?.drawing_focus_until]);
 
   const processRecordedWav = useCallback(
     async (wav: Blob, origin: SpeechOrigin | null, sequence: number) => {
@@ -870,7 +917,7 @@ export function HudApp() {
         if (pipeline.active) {
           micOnRef.current = true;
           setMicOn(true);
-          handle?.setAgentActive(Boolean(statusRef.current?.active));
+          handle?.setAgentActive(Boolean(statusRef.current?.active && !statusRef.current.sketch));
           setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Listening. Speak at any time."));
           clientRef.current?.setVoiceState("listening");
         } else {
@@ -903,7 +950,8 @@ export function HudApp() {
           if (!continuous) {
             if (speech.current.origin) audioRef.current?.rearmStreamOnset();
             speech.current.end();
-            handle?.setAgentActive(Boolean(statusRef.current?.active));
+            // A change to a drawing deserves the longer pause of a new request.
+            handle?.setAgentActive(Boolean(statusRef.current?.active && !statusRef.current.sketch));
           }
           if (micOnRef.current) setVoiceHint(continuous ? t("Streaming · Live transcription") : t("Listening. Speak at any time."));
         }
@@ -1162,7 +1210,13 @@ export function HudApp() {
               setExpanded(true);
               return;
             }
-            showBriefToast(item.text.slice(0, 64), 4200);
+            if (item.drawn) {
+              showBriefToast(micOnRef.current
+                ? t("Drawn. Say “bigger”, “move it right”, “make it red” or “undo”.")
+                : t("Drawn. Press {keys} and say “bigger”, “move it right” or “undo”.", { keys: shortcut("V") }), 8000);
+            } else {
+              showBriefToast(item.text.slice(0, 64), 4200);
+            }
           } else if (item.kind === "action" && item.ok === false) {
             showBriefToast(item.text.slice(0, 64), 4000);
           } else if (item.kind === "error") {
@@ -1441,9 +1495,18 @@ export function HudApp() {
   const gatewayReadinessLabel = gatewayReadiness === "ready" ? t("Ready")
     : gatewayReadiness === "failed" ? t("Unavailable") : t("Not verified");
   const recent = history.slice(-8);
-  const runningLabel = status?.drawing
-    ? t("Annotating · Step {step}", { step: status.step || 1 })
+  // The first mark can take a while, since the model plans the whole drawing first.
+  const runningLabel = status?.sketch
+    ? (status.step || 0) > 1 ? t("Drawing · Stroke {step}", { step: status.step }) : t("Planning the drawing…")
+    : status?.drawing ? t("Annotating · Step {step}", { step: status.step || 1 })
     : t("Running · Step {step}", { step: status?.step || 1 });
+  // While nobody speaks, tell the user what can be said about the drawing.
+  const waitingForSpeech = voiceHint === t("Listening. Speak at any time.") || voiceHint === t("Hands-free is on · Speak or interrupt at any time")
+    || voiceHint === t("Listening. Pause after each sentence.");
+  const listening = !waitingForSpeech ? voiceHint
+    : notedSpeech ? t("Up next: {text}", { text: notedSpeech })
+    : status?.sketch ? runningLabel
+    : drawingFocus ? t("Listening. Say “bigger”, “move it right” or “undo”.") : voiceHint;
   const stateLabel = !connected
     ? t("Connecting…")
     : reviewing
@@ -1509,7 +1572,7 @@ export function HudApp() {
           {micOn ? (
             <div className="mini-voice-row">
               <span className="voice-dot" />
-              <span>{toastText || voiceHint || t("Hands-free is on…")}</span>
+              <span className="mini-toast-text">{(!notedSpeech && toastText) || listening || t("Hands-free is on…")}</span>
               <button
                 type="button"
                 className="mini-stop-mic"
@@ -1703,7 +1766,7 @@ export function HudApp() {
           {(micOn || transcribing || voiceStarting) && (
             <div className="voice-bar" role="status">
               <span className={`voice-dot ${micOn && !transcribing ? "" : "spin"}`} />
-              <span className="voice-bar-text">{voiceHint || (transcribing ? t("Transcribing…") : voiceStarting ? t("Starting voice…") : t("Listening…"))}</span>
+              <span className="voice-bar-text">{listening || (transcribing ? t("Transcribing…") : voiceStarting ? t("Starting voice…") : t("Listening…"))}</span>
               {micOn && (
                 <span className="voice-wave" aria-hidden="true">
                   {[0.5, 0.85, 1, 0.7, 0.45].map((weight, i) =>

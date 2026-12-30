@@ -23,7 +23,7 @@ from ..actions import (
 from ..control_hints import control_context
 from ..diagnostics import redact
 from ..drawing import (
-    DRAWING_REPAIRS, JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_action_limit, drawing_history,
+    DRAWING_REPAIRS, JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, MarkChange, drawing_action_limit, drawing_history,
     drawing_instructions, drawing_repair, mark_receipt,
 )
 from ..json_stream import JsonObjectStream
@@ -176,6 +176,8 @@ class PlanContext:
     response_is_norm1000: bool = False
     # Local capacity for a single direct draw call. Never sent as gateway metadata.
     draw_capacity: int | None = None
+    # Validated changes to the finished drawing, in screen pixels. The client applies them.
+    mark_changes: tuple[MarkChange, ...] = ()
 
     def __post_init__(self) -> None:
         if self.prev_screen is not None and self.drawing:
@@ -706,6 +708,8 @@ def summarize_json_objects(text: str) -> list[str]:
 class Provider(ABC):
     name: str = "provider"
     streaming: bool = True
+    # Whether one reply can erase and change marks of a finished drawing.
+    edits_drawings: bool = False
 
     def __init__(self) -> None:
         self.last_usage = Usage()

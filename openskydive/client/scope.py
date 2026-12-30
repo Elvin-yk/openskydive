@@ -192,6 +192,12 @@ def drawing_followup(text: str) -> bool:
     return bool(_RESUME_DRAWING.search(request) and not _DRAW_IN_APP.search(request))
 
 
+def names_the_desktop(text: str) -> bool:
+    """Whether the request opens with an operation on the desktop or names an application to draw in."""
+    request = _without_hesitation(_LITERAL.sub("\ufffc", text.strip()))
+    return bool(_DESKTOP_REQUEST.search(request) or _DRAW_IN_APP.search(request))
+
+
 # Distinguish a mark on a control from a free sketch.
 _DRAW_MARK = re.compile(
     r"(?:画|绘制).{0,36}?(?:指向(?![上下左右东南西北])|圈住|圈出|标出|标记|框住|框出|标注|高亮|圈起来|框起来)"
@@ -240,6 +246,11 @@ class TaskScope:
     location_question: bool = False
     drawing: bool = False
     multi_location: bool = False
+
+    @property
+    def sketch(self) -> bool:
+        """A free drawing, as opposed to marks on the controls of an application."""
+        return self.drawing and not self.multi_location
 
     def restrict(self, user_text: str) -> TaskScope:
         instruction, start = _instruction(user_text)

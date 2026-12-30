@@ -8,7 +8,7 @@ import {
   isLoopbackUrl, localAKindOf, profileOf, resolveRecordedInput, settingsPatch, uiModeOf, voiceInput, voiceRoute,
   cannotTranscribe, catalogNotice, checkable, connectionChanged, localAsrError, speechEndpoint, usesLocalAsr,
 } from "../src/shared/connection.ts";
-import { DaemonClient, abstainedFilenameDraft, plannerSummary, SpeechCapture, speechDisposition, validVoiceText } from "../src/shared/client.ts";
+import { DaemonClient, aboutDrawing, abstainedFilenameDraft, interruptible, plannerSummary, SpeechCapture, speechDisposition, validVoiceText } from "../src/shared/client.ts";
 import { defaultVoiceLanguage, resolveUiLanguage, resolveVoiceLanguage } from "../src/shared/i18n.ts";
 import {
   cancelNarration, FILE_TRANSCRIPTION_SILENCE_MS, isLikelyVoiceNoiseWhenIdle, isNarrationPlaying,
@@ -68,6 +68,59 @@ test("a fresh local onset can interrupt a corrected task without an earlier endp
     assert.deepEqual(origin, current);
     assert.equal(speechDisposition(origin, { ...current, state: "waiting_user" }), "draft");
   }
+});
+
+test("speech during a drawing waits for it instead of stopping it", () => {
+  const drawing = { state: "running", session_id: "sun", revision: 0, sketch: true };
+  const capture = new SpeechCapture();
+  assert.equal(interruptible(drawing), false);
+  assert.equal(capture.begin(drawing, "local"), false);
+  assert.equal(capture.begin(drawing, "vad"), false);
+  capture.end();
+  const origin = capture.finish();
+  assert.equal(speechDisposition(origin, drawing), "wait");
+  const focus = Date.now() + 60_000;
+  const finished = { ...drawing, state: "idle", sketch: false, drawing_focus_until: focus };
+  assert.equal(speechDisposition(origin, finished), "send");
+  // Another change can already be running, or have just ended, as a task of its own.
+  assert.equal(speechDisposition(origin, { ...finished, state: "running", session_id: "bigger" }), "wait");
+  assert.equal(speechDisposition(origin, { ...finished, session_id: "bigger" }), "send");
+  // A drawing that failed or was stopped leaves nothing to change, so the words are only a draft.
+  assert.equal(speechDisposition(origin, { ...finished, drawing_focus_until: 0 }), "draft");
+  assert.equal(speechDisposition(origin, { ...finished, session_id: "mail", drawing_focus_until: 0 }), "discard");
+  assert.equal(speechDisposition({ ...origin, review: true }, finished), "draft");
+});
+
+test("only free drawings keep running while the user speaks", () => {
+  const task = { state: "running", session_id: "mail", revision: 0 };
+  // Marks on controls also have the drawing flag. They follow the application, so speech still stops them.
+  for (const current of [task, { ...task, drawing: true }, { ...task, drawing_focus_until: Date.now() - 1 }]) {
+    assert.equal(aboutDrawing(current), false);
+    assert.equal(new SpeechCapture().begin(current, "local"), true);
+  }
+  const later = { state: "idle", session_id: "sun", drawing_focus_until: Date.now() + 1000 };
+  assert.equal(aboutDrawing(later), true);
+  assert.equal(speechDisposition({ ...later, sketch: true }, later), "send");
+});
+
+test("a finished drawing arrives with the time left to talk about it", () => {
+  const patches = [], items = [];
+  const client = new DaemonClient("http://127.0.0.1:9998", "ws://127.0.0.1:9998/ws", {
+    onStatusPatch: patch => patches.push(patch), onTimeline: item => items.push(item),
+    onOverlay() {}, onConfirmRequest() {}, onSpokenMessage() {},
+  });
+  const receive = (type, data) => client.handleMessage({ type: "event", event: { type, data } });
+  receive("state", { state: "running", session_id: "sun", drawing: true, sketch: true, drawing_focus_ms: 0 });
+  assert.deepEqual([patches[0].sketch, patches[0].drawing_focus_until], [true, 0]);
+  receive("done", { text: "Drew a sun", sketch: true, verification: "unknown" });
+  receive("state", { state: "idle", status: "done", session_id: "sun", drawing_focus_ms: 60_000 });
+  const left = patches.at(-1).drawing_focus_until - Date.now();
+  assert.ok(patches.at(-1).sketch === false && left > 59_000 && left <= 60_000);
+  assert.equal(items[0].drawn, true);
+  // The client moved the drawing itself. There is nothing to check.
+  receive("done", { text: "Moved it. Say “undo” to go back.", reason: "drawing_changed", verification: "unknown" });
+  assert.equal(items[1].text, "Moved it. Say “undo” to go back.");
+  assert.equal(items[1].drawn, undefined);
 });
 
 test("a delayed final cannot consume a newer local onset or outlive cancellation", () => {

@@ -68,6 +68,7 @@ from typing import Any, Iterable, Sequence
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 from ..actions import Action
+from ..drawing import MarkChange
 from ..protocol.actions_v3 import ANNOTATION_SHAPES
 
 # ---------------------------------------------------------------------------
@@ -149,6 +150,8 @@ DEFAULT_CIRCLE_RADIUS = 68.0
 DEFAULT_RECT_WIDTH = 160.0
 DEFAULT_RECT_HEIGHT = 80.0
 DEFAULT_PLATTER_RADIUS = 14.0
+MAX_DRAWING_UNDO = 20
+MIN_DRAWING_SIZE = 24.0
 PASTE_FILL = "#fbbf246e"  # accent at ~43% alpha
 
 # Default visual style for every overlay/ink scene. ``glass_brush`` renders
@@ -265,6 +268,15 @@ class _DrawingPatch:
     def intersects(self, boxes: tuple) -> bool:
         x0, y0, x1, y1 = self.box
         return any(x0 < right and left < x1 and y0 < bottom and top < y1 for left, top, right, bottom in boxes)
+
+
+@dataclass
+class _Scene:
+    """The finished drawings of one canvas, copied so that undo can bring them back."""
+
+    canvas: str
+    items: list[dict[str, Any]]
+    focus: int
 
 
 @dataclass
@@ -1252,6 +1264,15 @@ class OverlayEngine:
         self._previous_drawing: set[int] = set()
         self._kept_drawings: set[int] = set()
         self._drawing_patch: _DrawingPatch | None = None
+        # Each request to draw gets a number and a name, so the user can refer to it later.
+        self._drawing_names: dict[int, str] = {}
+        self._drawing_number = 0
+        self._drawing_focus = 0
+        self._drawing_before: _Scene | None = None
+        self._drawing_edited = False
+        self._insert_at: int | None = None
+        self._undo: list[_Scene] = []
+        self._redo: list[_Scene] = []
         self._active_canvas = "default"
         self._canvases["default"] = _Canvas(id="default", title="Default", created_at=time.monotonic())
 
@@ -1351,19 +1372,40 @@ class OverlayEngine:
     def drawing_active(self) -> bool:
         return self._drawing_items is not None
 
-    def begin_drawing(self, *, resume: bool = False) -> None:
-        """Pin new marks and optionally the visible remainder of the last task."""
+    def begin_drawing(
+        self, *, resume: bool = False, name: str = "", join: bool = False, edit: int | None = None,
+    ) -> None:
+        """Pin new marks and optionally the visible remainder of the last task.
+
+        New marks form a drawing of their own unless they ``join`` the last one.
+        ``edit`` holds one finished drawing to change it. Unless that ends with a
+        finished drawing, the old one comes back.
+        """
         with self._lock:
             self._ensure_open()
             if self._drawing_items is not None:
                 return
             self._drawing_items = set()
+            self._drawing_before = self._scene_locked()
+            self._drawing_edited = edit is not None
+            last = self._drawing_focus
             if resume:
                 self._purge_locked(time.monotonic())
                 for item in self._canvases[self._active_canvas].items:
                     if id(item) in self._previous_drawing:
                         self._drawing_items.add(id(item))
                         item["expires_at"] = None
+                        last = item["drawing"]
+            shown = {item["drawing"] for item in self._canvases[self._active_canvas].items
+                     if id(item) in self._kept_drawings | self._drawing_items}
+            if edit in shown:
+                self._drawing_number = edit
+                self._drawing_items.update(id(item) for item in self._kept_items_locked() if item["drawing"] == edit)
+            elif join and last in shown:
+                self._drawing_number = last
+            else:
+                self._drawing_number = max(self._drawing_names, default=0) + 1
+                self._drawing_names[self._drawing_number] = name
             self._previous_drawing.clear()
 
     def drawing_ids(self) -> tuple[str, ...]:
@@ -1381,12 +1423,28 @@ class OverlayEngine:
         """
         with self._lock:
             held, self._drawing_items = self._drawing_items, None
+            before, self._drawing_before = self._drawing_before, None
             self._drawing_patch = None
+            self._insert_at = None
+            if self._drawing_edited and held is not None:
+                self._drawing_edited = False
+                if ttl_ms is not None:
+                    # An unfinished change must not leave half of the drawing behind.
+                    for canvas in self._canvases.values():
+                        for item in [item for item in canvas.items if id(item) in held]:
+                            self._remove_item_object(canvas, item)
+                    if before is not None:
+                        self._restore_locked(before)
+                    return
             self._previous_drawing = held or set()
-            if not held:
-                return
             if ttl_ms is None:
-                self._kept_drawings |= held
+                self._kept_drawings |= held or set()
+                if before is not None:
+                    self._remember_locked(before)
+                if held:
+                    self._drawing_focus = self._drawing_number
+                return
+            if not held:
                 return
             expires = self._expires_at(time.monotonic() if now is None else now, ttl_ms or self.default_ttl_ms)
             for canvas in self._canvases.values():
@@ -1398,6 +1456,188 @@ class OverlayEngine:
         """Whether the active surface shows a finished drawing that this task does not hold."""
         with self._lock:
             return bool(self._earlier_items_locked())
+
+    # -- changing finished drawings -------------------------------------------
+    def _kept_items_locked(self) -> list[dict[str, Any]]:
+        return [item for item in self._canvases[self._active_canvas].items if id(item) in self._kept_drawings]
+
+    def _scene_locked(self) -> _Scene:
+        return _Scene(self._active_canvas, copy.deepcopy(self._kept_items_locked()), self._drawing_focus)
+
+    def _remember_locked(self, before: _Scene) -> bool:
+        """Make the step since ``before`` one that the user can take back."""
+        if before.canvas != self._active_canvas or before.items == self._kept_items_locked():
+            return False
+        self._undo.append(before)
+        del self._undo[:-MAX_DRAWING_UNDO]
+        self._redo.clear()
+        return True
+
+    def _restore_locked(self, scene: _Scene) -> None:
+        canvas = self._canvases[scene.canvas]
+        kept = {id(item) for item in canvas.items if id(item) in self._kept_drawings}
+        for item in list(canvas.items):
+            if id(item) in kept:
+                self._handle_removed(canvas, item)
+        restored = copy.deepcopy(scene.items)
+        # Marks with a timeout belong to later requests and stay on top.
+        canvas.items = restored + [item for item in canvas.items if id(item) not in kept]
+        self._kept_drawings |= {id(item) for item in restored}
+        self._drawing_focus = scene.focus
+        self._previous_drawing = {id(item) for item in restored if item["drawing"] == scene.focus}
+
+    def _step_locked(self, source: list[_Scene], target: list[_Scene]) -> bool:
+        if self._closed or self._drawing_items is not None or not source or source[-1].canvas != self._active_canvas:
+            return False
+        target.append(self._scene_locked())
+        self._restore_locked(source.pop())
+        return True
+
+    def undo_drawing(self) -> bool:
+        """Take back the last drawing, change or clear. Marks with a timeout are not affected."""
+        with self._lock:
+            return self._step_locked(self._undo, self._redo)
+
+    def redo_drawing(self) -> bool:
+        with self._lock:
+            return self._step_locked(self._redo, self._undo)
+
+    def drawings(self) -> list[tuple[int, str]]:
+        """Number and request of each finished drawing on the active surface, the latest in use last."""
+        with self._lock:
+            numbers = dict.fromkeys(item["drawing"] for item in self._kept_items_locked())
+            return sorted(((n, self._drawing_names.get(n, "")) for n in numbers),
+                          key=lambda drawing: drawing[0] == self._drawing_focus)
+
+    def drawing_marks(self, number: int) -> list[dict[str, Any]]:
+        """Copies of the marks of one finished or held drawing in paint order."""
+        with self._lock:
+            return copy.deepcopy(self._numbered_locked(number))
+
+    def drawing_box(self, item: dict[str, Any]) -> tuple[float, float, float, float] | None:
+        return self._item_bbox(item)
+
+    def _numbered_locked(self, number: int) -> list[dict[str, Any]]:
+        shown = self._kept_drawings | (self._drawing_items or set())
+        return [item for item in self._canvases[self._active_canvas].items
+                if id(item) in shown and item["drawing"] == number]
+
+    def change_drawing(self, number: int, changes: Sequence[MarkChange]) -> bool:
+        """Apply the changes to one drawing as a single step. Return whether anything changed.
+
+        While that drawing is held for an edit, the step ends with :meth:`finish_drawing`.
+        """
+        with self._lock:
+            self._ensure_open()
+            held = self._drawing_items is not None
+            if held and number != self._drawing_number:
+                return False
+            before = self._scene_locked()
+            # Numbers refer to the drawing as the caller saw it.
+            marks = self._numbered_locked(number)
+            canvas = self._canvases[self._active_canvas]
+            changed = False
+            for change in changes:
+                chosen = ([marks[i - 1 if i > 0 else i] for i in change.marks if -len(marks) <= i <= len(marks) and i]
+                          if change.marks else marks)
+                chosen = [item for item in chosen if any(item is other for other in canvas.items)]
+                if not chosen:
+                    continue
+                if change.remove:
+                    first = min(i for i, item in enumerate(canvas.items) if any(item is other for other in chosen))
+                    for item in chosen:
+                        canvas.items = [other for other in canvas.items if other is not item]
+                        self._handle_removed(canvas, item)
+                    if held:
+                        # What replaces a mark takes its place, so a new body cannot cover the face.
+                        self._insert_at = first if self._insert_at is None else min(first, self._insert_at)
+                    changed = True
+                    continue
+                changed |= self._reshape_locked(chosen, change)
+                changed |= self._repaint_locked(chosen, change)
+            if not changed:
+                return False
+            self._drawing_patch = None
+            self._drawing_focus = number
+            return held or self._remember_locked(before)
+
+    def _reshape_locked(self, items: list[dict[str, Any]], change: MarkChange) -> bool:
+        """Resize around the center and move, without leaving the screen."""
+        boxes = [box for item in items if (box := self._item_bbox(item))]
+        if not boxes:
+            return False
+        left, top = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        right, bottom = max(b[2] for b in boxes), max(b[3] for b in boxes)
+        w, h = max(1.0, right - left), max(1.0, bottom - top)
+        scale = change.scale
+        if scale > 1:
+            scale = max(1.0, min(scale, self.width * 0.96 / w, self.height * 0.96 / h))
+        elif scale < 1:
+            scale = min(1.0, max(scale, MIN_DRAWING_SIZE / max(w, h)))
+        w, h = w * scale, h * scale
+        cx, cy = (left + right) / 2, (top + bottom) / 2
+        center = [cx + change.dx, cy + change.dy]
+        margin = min(self.width, self.height) * 0.04
+        for axis, (extent, size) in enumerate(((self.width, w), (self.height, h))):
+            where = change.place[axis]
+            if where is not None:
+                center[axis] = margin + size / 2 + where * max(0.0, extent - 2 * margin - size)
+            if size <= extent:
+                center[axis] = min(max(center[axis], size / 2), extent - size / 2)
+        if abs(scale - 1) < 0.01 and math.dist(center, (cx, cy)) < 1:
+            return False
+        for item in items:
+            self._transform_item(item, scale, (cx, cy), (center[0], center[1]))
+        return True
+
+    def _transform_item(
+        self, item: dict[str, Any], scale: float, origin: tuple[float, float], center: tuple[float, float],
+    ) -> None:
+        def at(value: float, axis: int) -> float:
+            return round(center[axis] + (float(value) - origin[axis]) * scale, 2)
+
+        if item.get("text") and item.get("x") is None and not item.get("points"):
+            # A caption without a position sits in the middle of the screen.
+            box = self._item_bbox(item)
+            if box:
+                item["x"], item["y"] = box[0], box[1]
+        for key, axis in (("x", 0), ("y", 1), ("to_x", 0), ("to_y", 1)):
+            if item.get(key) is not None:
+                item[key] = at(item[key], axis)
+        if item.get("points"):
+            item["points"] = [[at(x, 0), at(y, 1)] for x, y in item["points"]]
+        if scale == 1:
+            return
+        if item.get("radius"):
+            item["radius"] = round(float(item["radius"]) * scale, 2)
+        if item["kind"] == "ink" or item.get("shape") in {"circle", "rect", "line", "arrow", "arc", "ellipse", "polyline"}:
+            default = DEFAULT_PEN_WIDTH if item["kind"] == "ink" else DEFAULT_STROKE_WIDTH
+            item["width"] = round(min(MAX_DRAW_WIDTH, max(1.0, float(item.get("width") or default) * scale)), 2)
+        if item.get("text"):
+            default = DEFAULT_FONT_SIZE if "text" in (item["kind"], item.get("shape")) else DEFAULT_LABEL_SIZE
+            item["size"] = round(min(MAX_FONT_SIZE, max(6.0, self._item_text_size(item, default) * scale)), 2)
+
+    @staticmethod
+    def _repaint_locked(items: list[dict[str, Any]], change: MarkChange) -> bool:
+        color = _canonical_optional(change.color, "color")
+        fill = _canonical_optional(change.fill, "fill")
+        width = _positive_num(change.width, "width", max_value=MAX_DRAW_WIDTH) if change.width is not None else None
+        if color is None and fill is None and width is None:
+            return False
+        before = copy.deepcopy(items)
+        for item in items:
+            line = "stroke" if item.get("stroke") else "color"
+            if item.get("fill") and not item.get(line):
+                # The mark has no outline, so its only paint is meant.
+                item["fill"] = fill or color or item["fill"]
+            elif item.get("fill"):
+                item["fill"] = fill or item["fill"]
+                item[line] = color or item[line]
+            else:
+                item[line] = color or fill or item.get(line)
+            if width is not None and item["kind"] in {"ink", "annotation"}:
+                item["width"] = float(width)
+        return items != before
 
     def _earlier_items_locked(self) -> list[dict[str, Any]]:
         earlier = self._kept_drawings - (self._drawing_items or set())
@@ -1530,7 +1770,8 @@ class OverlayEngine:
                 "active_canvas": self._active_canvas,
                 "render_style": self.render_style,
                 "canvases": self._canvas_list_locked(),
-                "items": [{**copy.deepcopy(item), **({"kept": True} if id(item) in self._kept_drawings else {})}
+                "items": [{**{key: copy.deepcopy(value) for key, value in item.items() if key != "drawing"},
+                           **({"kept": True} if id(item) in self._kept_drawings else {})}
                           for item in canvas.items],
             }
 
@@ -1571,7 +1812,9 @@ class OverlayEngine:
             else:
                 cid = _validate_id_value(canvas_id, "canvas_id")
                 canvas = self._require_canvas(cid)
+            before = self._scene_locked()
             self._clear_canvas(canvas)
+            self._remember_locked(before)
 
     def canvas_list(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -1747,8 +1990,13 @@ class OverlayEngine:
         if self._drawing_items is not None and item.get("expires_at") is not None:
             self._drawing_items.add(id(item))
             item["expires_at"] = None
+            item["drawing"] = self._drawing_number
             if self.sketching:
                 item["sketch"] = True
+            if self._insert_at is not None and self._insert_at <= len(canvas.items):
+                canvas.items.insert(self._insert_at, item)
+                self._insert_at += 1
+                return
         canvas.items.append(item)
 
     def _clear_canvas(self, canvas: _Canvas) -> int:

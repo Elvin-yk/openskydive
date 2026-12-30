@@ -29,11 +29,12 @@ from PIL import Image
 from .actions import Action, ActionError, ParsedPlan, model_screen_size, parse_plans, rescale_action_to_screen
 from .backends.base import ActionResult, Runtime, encode_jpeg
 from .backends.browser import PageChanged
-from .backends.overlay_engine import OverlayEngine
+from .backends.overlay_engine import OverlayEngine, OverlayError
 from .backends.windows_display import DisplayUnavailable
 from .client import GatewayClient, GatewayConnectionError, TrajectoryRecorder
 from .client.documents import capture_block_reason, client_settings_visible
 from .client.continuous import ContinuousTurns
+from .client.drawing_edits import DrawingEdit, DrawingRequest, adds_to_drawing, drawing_request
 from .client.scope import (
     STEP_ABSTENTION, TaskScope, clear_annotations_requested, clear_drawing_requested, drawing_followup, drawing_withdrawal,
     standalone_withdrawal,
@@ -43,8 +44,8 @@ from .config import Settings
 from .control_hints import observation_metadata
 from .diagnostics import redact
 from .drawing import (
-    DRAWING_REPAIRS, MAX_DRAWING_ACTIONS, OBSCURED_MARK, additive_marks, drawing_action_limit,
-    drawing_sequence, mark_anchor,
+    DRAWING_REPAIRS, MAX_DRAWING_ACTIONS, OBSCURED_MARK, MarkChange, additive_marks, drawing_action_limit,
+    drawing_sequence, mark_anchor, numbered_marks,
 )
 from .grounding import GroundingRefiner
 from .json_stream import JsonObjectStream
@@ -133,6 +134,10 @@ class SessionInfo:
     drawing_background: Image.Image | None = field(default=None, repr=False)
     drawing_surface: tuple | None = None
     resume_surface: tuple | None = None
+    # A follow-up adds to the last drawing. A request changes one that is finished.
+    drawing_join: bool = False
+    drawing_request: DrawingRequest | None = None
+    drawing_changed: bool = False
     drawing_marks: int = 0
     drawing_feedback: str = ""
     guide_markers: list[GuideMarker] = field(default_factory=list, repr=False)
@@ -142,6 +147,12 @@ class SessionInfo:
     pending_inspect_crop: tuple[int, int, int, int] | None = None
     consecutive_inspects: int = 0
     last_pointer_xy: tuple[int, int] | None = None
+
+    @property
+    def drawing_edit(self) -> int | None:
+        """The finished drawing that the model has to change."""
+        request = self.drawing_request
+        return request.number if request and not request.edits else None
 
     @property
     def planning_task(self) -> str:
@@ -157,6 +168,11 @@ def scan_json_objects(buffer: str, start: int = 0) -> tuple[list[str], int]:
     scanner = JsonObjectStream()
     objects = scanner.feed(buffer[start:])
     return objects, len(buffer) - scanner.pending_length
+
+
+# Long enough to look at the drawing and say what to change.
+DRAWING_FOCUS_S = 60.0
+DRAWING_GRACE_S = 5.0
 
 
 class BusyError(RuntimeError):
@@ -248,6 +264,8 @@ class AgentEngine:
         self._speech_waiting: asyncio.Event = asyncio.Event()
         self._speech_waiting.set()
         self._speech_gen = 0
+        # For a while after a drawing, short requests such as "bigger" refer to it.
+        self._drawing_focus_until = 0.0
     # ------------------------------------------------------------------ status
     @property
     def active(self) -> bool:
@@ -297,6 +315,8 @@ class AgentEngine:
             "revision": s.revision if s else 0,
             "read_only": s.scope.read_only if s and self.active else self.settings.policy == "guide",
             "drawing": bool(s and self.active and self.state != "idle" and s.scope.drawing),
+            "sketch": bool(s and self.active and self.state != "idle" and s.scope.sketch),
+            "drawing_focus_ms": self._drawing_focus_ms(),
             "gateway_url": self.settings.gateway_url if gateway_mode else "",
             "route": self._gateway.route if self._gateway else None,
             "gateway_capabilities": (
@@ -330,7 +350,9 @@ class AgentEngine:
         if session is not None and type_ == "state":
             # A state update describes the current task even while an old turn drains.
             data = {**data, "revision": session.revision,
-                    "drawing": session.scope.drawing and data.get("state") != "idle"}
+                    "drawing": session.scope.drawing and data.get("state") != "idle",
+                    "sketch": session.scope.sketch and data.get("state") != "idle",
+                    "drawing_focus_ms": self._drawing_focus_ms()}
         elif session is not None and type_ in {
             "observation", "model_proposal", "model_completion", "safety", "action", "confirm_request",
             "drawing_checked", "done",
@@ -393,9 +415,20 @@ class AgentEngine:
         previous = self.session
         surface = (previous.drawing_surface if previous and previous.status == "done" and previous.scope.drawing
                    else None)
-        if drawing_followup(task) and (surface or self._drawing_kept()):
+        request = None if spoken or self._clears_drawing(task) else self._drawing_request(task, source)
+        if request and request.edits:
+            session.scope = TaskScope(read_only=True)
+            session.drawing_request = request
+        elif drawing_followup(task) and (surface or self._drawing_kept()):
             session.scope = TaskScope(read_only=True, drawing=True)
             session.resume_surface = surface
+            session.drawing_join = True
+        elif request:
+            session.scope = TaskScope(read_only=True, drawing=True)
+            session.drawing_request = request
+        elif not self._clears_drawing(task):
+            # The user moved on, so "undo" belongs to the application again. A new drawing starts its own time.
+            self._drawing_focus_until = 0.0
         self.session = session
         self.last_tier = None
         self._current_source = source
@@ -642,6 +675,11 @@ class AgentEngine:
             return False
         return session is self.session
 
+    async def settle(self, timeout: float = 3.0) -> None:
+        """Wait for a task that has already ended to finish its cleanup."""
+        if self.active and self.state == "idle" and self._runner is not asyncio.current_task():
+            await asyncio.wait({self._runner}, timeout=timeout)
+
     async def _finish_task(self, session: SessionInfo, payload: dict[str, Any]) -> str:
         revision = session.revision
         if not await self._release_owned_inputs():
@@ -707,12 +745,96 @@ class AgentEngine:
     def _clears_drawing(self, text: str) -> bool:
         return clear_annotations_requested(text) or (clear_drawing_requested(text) and self._drawing_kept())
 
+    def _drawing_focus_ms(self) -> int:
+        """How long short requests such as "bigger" still refer to the last drawing."""
+        return max(0, round((self._drawing_focus_until - time.monotonic()) * 1000))
+
+    def _drawing_request(self, text: str, source: str) -> DrawingRequest | None:
+        """Whether the user means a finished drawing. Decide before a model or a shortcut sees the request."""
+        # Speech that began in time can arrive a little late.
+        recent = time.monotonic() < self._drawing_focus_until + DRAWING_GRACE_S if self._drawing_focus_until else False
+        if not recent and not self._drawing_kept():
+            return None
+        overlay = self.runtime.drawing_overlay()
+        if overlay is None:
+            return None
+        request = drawing_request(text, overlay.drawings(), recent=recent, spoken=source == "voice")
+        if request is None or request.edits:
+            return request
+        # A new drawing, a mark on a control or a known shortcut is not a change to this one.
+        if TaskScope().restrict(text) != TaskScope() or (
+                self.settings.local_fast_commands and not self.settings.vision_only
+                and self._local_router.match(text, screen_size=self.runtime.size, runtime_mode=self.runtime.mode,
+                                             allow_macros=False, spoken=source == "voice")):
+            return None
+        return request
+
+    async def _change_drawing(self, session: SessionInfo, edits: tuple[DrawingEdit, ...]) -> str:
+        """Carry out the user's own words on the overlay. No model, capture or input is involved."""
+        overlay = self.runtime.drawing_overlay()
+        if overlay is None:
+            raise ProviderError("Drawing mode requires an available overlay on the current desktop.")
+        text = ""
+        changes: list[MarkChange] = []
+
+        def apply() -> str:
+            """Apply the collected changes as one step that the user can take back."""
+            if not changes:
+                return text
+            batch, changes[:] = tuple(changes), []
+            if not overlay.drawings():
+                return "There is no drawing on the screen."
+            if not overlay.change_drawing(session.drawing_request.number, batch):
+                first = batch[0]
+                return ("The drawing already fills the screen." if first.scale > 1 else
+                        "The drawing can't get any smaller." if first.scale < 1 else
+                        "There is nothing left to remove." if first.remove else
+                        "The drawing is already there.")
+            if len(batch) > 1:
+                return "Changed the drawing. Say “undo” to go back."
+            change = batch[0]
+            return ("Removed the last stroke. Say “undo” to bring it back." if change.marks else
+                    "Removed the drawing. Say “undo” to bring it back." if change.remove else
+                    "Made it bigger. Say “undo” to go back." if change.scale > 1 else
+                    "Made it smaller. Say “undo” to go back." if change.scale < 1 else
+                    "Moved it. Say “undo” to go back.")
+
+        for edit in edits:
+            if edit.op in {"reshape", "remove", "last_mark"}:
+                changes.append(MarkChange(
+                    marks=(-1,) if edit.op == "last_mark" else (), remove=edit.op != "reshape", scale=edit.scale,
+                    dx=edit.right * overlay.width, dy=edit.down * overlay.height, place=edit.place,
+                ))
+                continue
+            text = apply()
+            if edit.op == "undo":
+                steps = sum(overlay.undo_drawing() for _ in range(edit.times))
+                text = "Undone. Say “redo” to change it back." if steps else "There is nothing to undo."
+            elif edit.op == "redo":
+                # Right after a change, "restore" can only mean the drawing as it was before.
+                restored = overlay.redo_drawing() or overlay.undo_drawing()
+                text = "Restored the drawing." if restored else "There is nothing to restore."
+            elif edit.op == "clear":
+                await self.clear_annotations()
+                text = "Cleared the drawings. Say “undo” to bring them back."
+            else:
+                text = "OK. The drawing stays."
+        text = apply()
+        self._drawing_focus_until = time.monotonic() + DRAWING_FOCUS_S
+        await self._publish_overlay_snapshot(session.step)
+        return await self._finish_task(session, {
+            "step": 0, "session_id": session.id, "reason": "drawing_changed", "text": text,
+        })
+
     async def clear_annotations(self) -> None:
         """Retire an active drawing before clearing so pending marks cannot reappear."""
         session = self.session
         if self.active and session and session.scope.drawing:
             await self.stop("user", keep_listening=True)
         if self.session is session:
+            if self._drawing_kept():
+                # "Undo" can bring the drawings back.
+                self._drawing_focus_until = time.monotonic() + DRAWING_FOCUS_S
             self.runtime.clear_annotations()
             await self._emit("annotation_clear", {})
 
@@ -778,6 +900,12 @@ class AgentEngine:
         session = self.session
         scope = session.scope.restrict(text)
         switching_view = scope.drawing != session.scope.drawing
+        if switching_view and session.scope.drawing:
+            # Movement during the drawing was free. Watch from here on.
+            self._phys_mouse_seq = self._safe_physical_mouse_seq()
+            # The request is no longer a change to a drawing, and "undo" belongs to the application again.
+            session.drawing_request, session.drawing_changed = None, False
+            self._drawing_focus_until = 0.0
         # Invalidate the old plan before yielding to any event listener.
         self._advance_revision(session)
         if self._recorder is not None:
@@ -1273,12 +1401,27 @@ class AgentEngine:
             route = resolve_connection(self.settings, gateway=self.using_gateway)
             final_transcript = session.source == "voice" and not session.spoken and route.mode == "step"
             if not session.spoken and not session.revision and self._clears_drawing(session.task):
+                drawn = self._drawing_kept()
                 await self.clear_annotations()
                 session.status = await self._finish_task(session, {
                     "step": 0, "session_id": session.id, "reason": "annotation_clear",
-                    "text": "Cleared the desktop annotations.",
+                    "text": "Cleared the drawings. Say “undo” to bring them back." if drawn
+                    else "Cleared the desktop annotations.",
                 })
                 return
+            if session.drawing_request and session.drawing_request.edits:
+                session.status = await self._change_drawing(session, session.drawing_request.edits)
+                return
+            if session.drawing_edit and not getattr(self._provider, "edits_drawings", False):
+                if not adds_to_drawing(session.task):
+                    await self._emit("error", {
+                        "code": "drawing_edit_unsupported",
+                        "message": "This connection can't change part of a drawing. Resize, move or remove the whole drawing instead.",
+                    })
+                    session.status = "error"
+                    return
+                # Any connection can add marks to the drawing.
+                session.drawing_request, session.drawing_join = None, True
             if (drawing_withdrawal(session.task) or
                     ((final_transcript or (session.source == "text" and route.mode == "step"))
                      and standalone_withdrawal(session.task))):
@@ -1454,7 +1597,7 @@ class AgentEngine:
                     "hint": "Raise 'Max steps' in Settings if this task legitimately needs more actions.",
                 })
                 return "error"
-            if session.step and self.settings.active_takeover_guard and self.runtime.mode == "real":
+            if session.step and self._guards_mouse():
                 pos = self._detect_mouse_takeover(self._cursor_baseline)
                 if pos is not None:
                     await self._wait_for_mouse_idle(session, pos)
@@ -1469,6 +1612,9 @@ class AgentEngine:
 
             revision = session.revision
             step_before = session.step
+            if session.drawing_changed:
+                # The last attempt was cut short. Start again from the drawing as it was.
+                self._reset_drawing_edit(session)
             turn = await self._observe_turn(session)
             if revision != session.revision or self._cancel.is_set():
                 # Never bind a correction to a frame captured before it arrived.
@@ -1637,7 +1783,8 @@ class AgentEngine:
             raise self._observation_error()
         if session.drawing_overlay is None:
             surface = (self._foreground_id(), self._display_layout(), self.runtime.size)
-            overlay.begin_drawing(resume=surface == session.resume_surface)
+            overlay.begin_drawing(resume=surface == session.resume_surface, name=session.planning_task,
+                                  join=session.drawing_join, edit=session.drawing_edit)
             session.resume_surface = None
             session.drawing_surface = surface
             session.drawing_overlay = overlay
@@ -1650,8 +1797,10 @@ class AgentEngine:
         overlay, session.drawing_overlay = session.drawing_overlay, None
         if overlay is not None:
             # Marks on controls go stale when the window changes. A sketch does not.
-            keep = session.status == "done" and not session.scope.multi_location
+            keep = session.status == "done" and session.scope.sketch
             overlay.finish_drawing(None if keep else self.settings.annotate_ttl_ms)
+            if keep or session.drawing_edit is not None:
+                self._drawing_focus_until = time.monotonic() + DRAWING_FOCUS_S
             await self._publish_overlay_snapshot(session.step)
 
     async def _observe_turn(self, session: SessionInfo) -> Turn | None:
@@ -1665,7 +1814,7 @@ class AgentEngine:
         if client_settings_visible(window):
             return None
         window_id = self._foreground_id()
-        if self.settings.active_takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is None:
+        if self._guards_mouse() and self._cursor_baseline is None:
             self._cursor_baseline = self._safe_cursor_pos()
         start = time.perf_counter()
         projection_ms = 0.0
@@ -1673,7 +1822,8 @@ class AgentEngine:
         if session.scope.drawing:
             self._clear_warm_frame()
             resume = session.resume_surface == (window_id, layout, size)
-            if session.drawing_overlay is None and not resume and not session.scope.multi_location:
+            if (session.drawing_overlay is None and not resume and not session.scope.multi_location
+                    and session.drawing_edit is None):
                 # Give a new free sketch a clear center before planning the layout.
                 # Check the physical obstruction even when the model sees through the orb.
                 await self._move_hud(session, session.step + 1, size[0] // 2, size[1] // 2)
@@ -1794,6 +1944,11 @@ class AgentEngine:
             action_speed=self._speed_name(),
             prev_screen=self._prev_frame if self.settings.temporal_context and not session.scope.drawing else None,
         )
+        if session.drawing_edit is not None:
+            marks = overlay.drawing_marks(session.drawing_edit)
+            meta["drawing_edit"] = numbered_marks([(mark, overlay.drawing_box(mark)) for mark in marks],
+                                                  size, ctx.pixel_frame)
+            meta["drawing_name"] = dict(overlay.drawings()).get(session.drawing_edit, "")
         snapshot = None
         if not session.scope.drawing:
             snapshot = await self._observe_controls(session, ctx, window_id, revision, local=False)
@@ -1855,6 +2010,7 @@ class AgentEngine:
         await self._emit("observation", {
             "planner": planner, "path_start": first,
             "drawing": ctx.drawing,
+            "sketch": session.scope.sketch,
             **({"drawing_stats": turn.drawing_stats()} if ctx.drawing else {}),
             "step": ctx.step,
             "screen": list(ctx.screen_size),
@@ -2472,6 +2628,10 @@ class AgentEngine:
                     except ProtocolError:
                         # The ordinary dispatch checks still report invalid single proposals.
                         self._turn.drawing_proposal = None
+                if ctx.mark_changes:
+                    outcome = await self._apply_mark_changes(session, ctx)
+                    if outcome != "continue":
+                        return outcome
                 active = ctx
                 for index, p in enumerate(plans):
                     if ctx.drawing and index and index % MAX_DRAWING_ACTIONS == 0:
@@ -2644,6 +2804,36 @@ class AgentEngine:
                 return []
             raise
 
+    def _reset_drawing_edit(self, session: SessionInfo) -> None:
+        overlay, session.drawing_overlay = session.drawing_overlay, None
+        if overlay is not None:
+            overlay.finish_drawing(self.settings.annotate_ttl_ms)
+        session.drawing_changed = False
+        session.drawing_marks = 0
+
+    async def _apply_mark_changes(self, session: SessionInfo, ctx: PlanContext) -> str:
+        """Erase and change marks before the new ones are drawn. Until the task ends this can be reversed."""
+        overlay, turn = session.drawing_overlay, self._turn
+        if (overlay is None or turn is None or session.drawing_edit is None or self._interrupted(session)
+                or overlay.drawing_ids() != turn.drawing_ids):
+            return "replan"
+        try:
+            changed = overlay.change_drawing(session.drawing_edit, ctx.mark_changes)
+        except OverlayError as exc:
+            await self._emit("error", {"code": "drawing_edit_failed", "message": f"The drawing was not changed. {exc}"})
+            return "error"
+        if changed:
+            session.drawing_changed = True
+            session.drawing_marks += 1
+            turn.drawing_ids = overlay.drawing_ids()
+            await self._emit("drawing_changed", {
+                "step": ctx.step,
+                "removed": sum(len(change.marks) for change in ctx.mark_changes if change.remove),
+                "changed": sum(len(change.marks) for change in ctx.mark_changes if not change.remove),
+            })
+            await self._publish_overlay_snapshot(session.step)
+        return "replan" if self._interrupted(session) else "continue"
+
     async def _check_drawing_delivery(
         self, session: SessionInfo, turn: Turn, expected: int, *, completing: bool = True,
     ) -> Turn | None:
@@ -2656,7 +2846,9 @@ class AgentEngine:
             return None
         ids = session.drawing_overlay.drawing_ids()
         before = turn.drawing_ids
-        if len(ids) != len(before) + expected or ids[:len(before)] != before:
+        # A changed drawing can take new marks between the old ones, in the same order.
+        kept = tuple(i for i in ids if i in before) if session.drawing_edit is not None else ids[:len(before)]
+        if len(ids) != len(before) + expected or kept != before:
             return None
         fresh = await self._observe_turn(session)
         if (fresh is None or fresh.revision != turn.revision
@@ -3285,7 +3477,8 @@ class AgentEngine:
                 if not session.drawing_marks or not session.drawing_overlay:
                     return await refuse("missing_drawing", "No drawing was delivered.")
                 if not drawing_group and turn is not None and (
-                    not turn.drawing_ids or turn.drawing_ids != session.drawing_overlay.drawing_ids()
+                    (not turn.drawing_ids and session.drawing_edit is None)
+                    or turn.drawing_ids != session.drawing_overlay.drawing_ids()
                 ):
                     return await refuse("missing_drawing", "The drawing changed before completion.")
         if action.type == "ink" and (session.scope.single_location or (ctx is not None and not ctx.allow_ink)):
@@ -3464,7 +3657,12 @@ class AgentEngine:
             })
             if self._interrupted(session):
                 return "replan"
-            return await self._finish_task(session, {"step": step_no, "session_id": session.id, "text": summary})
+            result: dict[str, Any] = {"step": step_no, "session_id": session.id, "text": summary}
+            if session.drawing_edit is not None:
+                result.update(reason="drawing_changed", text="Changed the drawing. Say “undo” to go back.")
+            elif session.scope.sketch:
+                result["sketch"] = True
+            return await self._finish_task(session, result)
 
         if action.type == "ask":
             if self._gateway_turns:
@@ -3917,8 +4115,7 @@ class AgentEngine:
                 if action.type == "annotate" and turn is not None:
                     turn.annotate_burst_sent += 1
                 use_takeover_abort = (
-                    self.settings.active_takeover_guard
-                    and self.runtime.mode == "real"
+                    self._guards_mouse()
                     and bool(getattr(self.runtime, "supports_takeover_abort", False))
                 )
                 dispatch_options = {}
@@ -4307,8 +4504,13 @@ class AgentEngine:
         except Exception:  # noqa: BLE001
             return ""
 
+    def _guards_mouse(self) -> bool:
+        """Whether moving the mouse hands the desktop back to the user. A free drawing sends no input to it."""
+        sketch = self.session is not None and self.session.scope.sketch
+        return self.settings.active_takeover_guard and self.runtime.mode == "real" and not sketch
+
     def _watch_mouse(self) -> bool:
-        return self.settings.active_takeover_guard and self.runtime.mode == "real" and self._cursor_baseline is not None
+        return self._guards_mouse() and self._cursor_baseline is not None
 
     def _detect_mouse_takeover(
         self,

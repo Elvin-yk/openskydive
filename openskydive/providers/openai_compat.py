@@ -13,19 +13,19 @@ from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
 
 import aiohttp
-from PIL import Image, ImageDraw
+from PIL import Image, ImageColor, ImageDraw
 
 from ..actions import Action, ActionError, MODEL_SCREEN_MAX_WIDTH, model_screen_size, rescale_action_to_screen
 from ..compact_v2 import COMPACT_COMMAND_GUIDE, parse_compact_plans_v2
 from ..protocol import ProtocolError, action_pixel_to_v3, norm1000_to_pixel
 from ..protocol.errors import COORDINATE_OUT_OF_RANGE
 from .action_schema import (
-    DRAW_TOOL_GUIDE, INK_GUIDE, action_properties, draw_tool, structured_action_variants, unexpected_draw_fields,
+    CHANGE_FIELDS, DRAW_TOOL_GUIDE, INK_GUIDE, action_properties, draw_tool, structured_action_variants, unexpected_draw_fields,
 )
 from ..control_hints import control_context
 from ..diagnostics import redact
 from ..drawing import (
-    JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, drawing_sequence, drawing_action_limit, drawing_instructions, drawing_point_limit,
+    JSON_DRAWING_GUIDE, MAX_DRAWING_ACTIONS, MarkChange, drawing_sequence, drawing_action_limit, drawing_instructions, drawing_point_limit,
     drawing_history, drawing_note, drawing_repair,
 )
 from .base import (
@@ -552,12 +552,67 @@ def _tool_actions(steps: list[dict[str, Any]], ctx: PlanContext) -> list[dict[st
     return converted
 
 
+def _mark_changes(data: dict[str, Any], ctx: PlanContext, count: int) -> tuple[MarkChange, ...]:
+    """Check which marks of the finished drawing to erase or change, and convert distances to screen pixels."""
+    def numbers(value: Any) -> tuple[int, ...]:
+        if (not isinstance(value, list) or not value
+                or any(type(n) is not int or not 1 <= n <= count for n in value)):
+            raise ActionEnvelopeError("invalid_step")
+        return tuple(dict.fromkeys(value))
+
+    def number(change: dict[str, Any], key: str, default: float, low: float, high: float) -> float:
+        value = change.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+            raise ActionEnvelopeError("invalid_step")
+        return float(value)
+
+    changes = []
+    rows = data.get("change", [])
+    if not isinstance(rows, list) or len(rows) > count:
+        raise ActionEnvelopeError("invalid_step")
+    fw, fh = ctx.pixel_frame
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() - CHANGE_FIELDS or len(row) < 2:
+            raise ActionEnvelopeError("invalid_step")
+        for key in ("color", "fill"):
+            if key in row:
+                try:
+                    ImageColor.getrgb(row[key])
+                except (ValueError, AttributeError, TypeError) as exc:
+                    raise ActionEnvelopeError("invalid_step") from exc
+        changes.append(MarkChange(
+            numbers(row.get("marks")), color=row.get("color"), fill=row.get("fill"),
+            width=number(row, "width", 1, 0.1, 1000) if "width" in row else None,
+            scale=number(row, "scale", 1, 0.1, 10),
+            dx=number(row, "dx", 0, -fw, fw) * ctx.screen_size[0] / fw,
+            dy=number(row, "dy", 0, -fh, fh) * ctx.screen_size[1] / fh,
+        ))
+    if data.get("remove", []) != []:
+        changes.append(MarkChange(numbers(data["remove"]), remove=True))
+    return tuple(changes)
+
+
 def _decode_draw(raw: str, ctx: PlanContext) -> str:
     """Validate the entire composition before exposing even its first mark."""
     try:
         data = load_desktop_json(raw)
     except ProviderError as exc:
         raise ActionEnvelopeError("syntax") from exc
+    changes: tuple[MarkChange, ...] = ()
+    if count := len(ctx.metadata.get("drawing_edit") or ()):
+        if data.keys() - {"remove", "change", "actions"}:
+            raise ActionEnvelopeError("batch")
+        changes = _mark_changes(data, ctx, count)
+        steps = data.get("actions") or []
+        if not isinstance(steps, list) or (changes and any(isinstance(s, dict) and s.get("type") == "ask" for s in steps)):
+            raise ActionEnvelopeError("batch")
+        drawn = [s for s in steps if not (isinstance(s, dict) and s.get("type") == "done")]
+        if not changes and not drawn:
+            raise ActionEnvelopeError("missing_action")
+        if len(drawn) == len(steps) and not (len(steps) == 1 and isinstance(steps[0], dict) and steps[0].get("type") == "ask"):
+            # One call holds the whole change, so it is also the last.
+            steps = [*steps, {"type": "done", "text": "Changed the drawing."}]
+        data = {"actions": steps}
     steps = data.get("actions")
     if set(data) != {"actions"} or not isinstance(steps, list) or not steps:
         raise ActionEnvelopeError("batch")
@@ -595,6 +650,7 @@ def _decode_draw(raw: str, ctx: PlanContext) -> str:
             raise ActionEnvelopeError("invalid_step").at_action(index)
         checked.append(mark)
     converted = _convert_tool_steps(checked, ctx)
+    ctx.mark_changes = changes
     _record_pixel_response(ctx, "draw_pixel")
     return json.dumps({"actions": converted}, ensure_ascii=False)
 
@@ -1448,7 +1504,7 @@ class OpenAICompatProvider(Provider):
         is_first = len(self._conv_messages) == 1
         text_lines: list[str] = []
         text_lines.append(f"Task: {ctx.task}")
-        if ctx.drawing and ctx.history:
+        if ctx.drawing and ctx.history and not ctx.metadata.get("drawing_edit"):
             if marks := drawing_history(ctx.history, ctx.screen_size, ctx.pixel_frame):
                 text_lines.extend(["Delivered overlay marks (Compact):", *marks])
                 if any(mark.startswith("ellipse ") for mark in marks):
@@ -1485,11 +1541,11 @@ class OpenAICompatProvider(Provider):
         self, messages: list[dict[str, Any]], *, stream: bool = True, stream_options: bool = True,
         vision_only: bool = False, response_types: tuple[str, ...] | None = None,
         thinking_enabled: bool = False, frame_size: tuple[int, int] | None = None, drawing_limit: int | None = None,
-        action_limit: int = MAX_DRAWING_ACTIONS,
+        action_limit: int = MAX_DRAWING_ACTIONS, marks: int = 0,
     ) -> dict[str, Any]:
         max_tokens = self.max_tokens
         if drawing_limit is not None and frame_size is not None:
-            tool = draw_tool(frame_size, point_limit=drawing_limit, action_limit=action_limit)
+            tool = draw_tool(frame_size, point_limit=drawing_limit, action_limit=action_limit, marks=marks)
             # Reasoning and the full list of marks share one generation budget.
             if max_tokens is None:
                 max_tokens = THINKING_TOKEN_LIMIT
@@ -1611,7 +1667,13 @@ class OpenAICompatProvider(Provider):
         self._last_reasoning_content = "".join(reasoning_parts)
         return text, call
 
+    @property
+    def edits_drawings(self) -> bool:
+        """The draw tool numbers the marks. The JSON and Compact formats can only add to them."""
+        return self.tool_calling
+
     async def stream_raw(self, ctx: PlanContext) -> AsyncIterator[str]:
+        ctx.mark_changes = ()
         if ctx.drawing:
             # A drawing turn is self-contained, with fresh pixels and local receipts.
             self._clear_conversation()
@@ -1647,6 +1709,7 @@ class OpenAICompatProvider(Provider):
                 response_types=ctx.response_types,
                 drawing_limit=drawing_point_limit(ctx.metadata) if ctx.drawing else None,
                 action_limit=ctx.draw_limit,
+                marks=len(ctx.metadata.get("drawing_edit") or ()),
                 stream=True,
                 stream_options=self._without_stream_options != endpoint,
                 thinking_enabled=self._should_escalate_thinking(ctx),

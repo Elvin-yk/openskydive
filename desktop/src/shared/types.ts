@@ -118,6 +118,10 @@ export interface DaemonStatus {
   revision?: number;
   active: boolean;
   drawing?: boolean;
+  /** A free drawing, as opposed to marks on the controls of an application. */
+  sketch?: boolean;
+  /** Until then, short requests such as "bigger" or "undo" mean the last drawing. */
+  drawing_focus_until?: number;
   session_id: string | null;
   task: string | null;
   step: number;
@@ -496,5 +500,7 @@ export interface TimelineItem {
   confidence?: number;
   chunkIndex?: number;
   chunkCount?: number;
+  /** A finished drawing, which the user can change by voice. */
+  drawn?: boolean;
   ts: number;
 }

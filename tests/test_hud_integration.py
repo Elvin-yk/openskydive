@@ -1622,3 +1622,59 @@ def test_strict_whisper_resumed_pause_across_session_change_never_auto_sends():
             assert not test.desktop.notes_text
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("ending", ["done", "stop", "error"])
+def test_speech_during_a_drawing_waits_for_it(ending):
+    """Changes said early run in order when the drawing is finished. Otherwise they never reach the desktop."""
+    async def scenario():
+        async with hud(auto=True) as test:
+            page, engine = test.page, test.engine
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def draw(ctx):
+                test.model.tasks.append(ctx.task)
+                started.set()
+                await release.wait()
+                if ending == "error":
+                    raise RuntimeError("The model went away")
+                yield json.dumps({"actions": [
+                    {"type": "annotate", "shape": "circle", "x": 300, "y": 300, "radius": 40, "fill": "#ffcc00"},
+                    {"type": "done", "text": "Drew a sun"},
+                ]})
+
+            test.model.stream_raw = draw
+            await start_speech(test)
+            await asyncio.wait_for(test.speech.media.wait(), HANG_S)
+            await test.speech.finish("画一个太阳")
+            await asyncio.wait_for(started.wait(), HANG_S)
+            await page.wait_for_function("rig.events.filter(e => e === 'task').length === 1")
+            drawing = engine.session
+            for index, words in enumerate(["大一点", "往右一点"]):
+                # The microphone hears the user before the recognizer answers.
+                await page.evaluate("rig.feed(0.3, 6)")
+                await test.speech.finish(words)
+                await page.get_by_text(words).first.wait_for()
+            assert engine.session is drawing and engine.state == "running" and len(test.model.tasks) == 1
+            assert await page.evaluate("!rig.events.includes('stop_requested') && !rig.sent.includes('speech_interrupt')")
+            if ending == "stop":
+                await test.speech.finish("停")
+            else:
+                release.set()
+            if ending == "done":
+                await page.wait_for_function("rig.events.filter(e => e === 'done').length === 3")
+                item, = test.engine.runtime.overlay_snapshot()["items"]
+                assert item["radius"] > 40 and item["x"] > 300
+                assert await test.draft.input_value() == ""
+            else:
+                # What cannot be done any more is kept for the user after a failure, and dropped after "stop".
+                kept = "大一点, 往右一点" if ending == "error" else ""
+                while engine.state != "idle":
+                    await asyncio.sleep(0.01)
+                await page.wait_for_function("text => (document.querySelector('.pill-input')?.value ?? '') === text", arg=kept)
+                await page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+                assert await test.draft.input_value() == kept
+                assert engine.session is drawing and drawing.status == ("stopped" if ending == "stop" else "error")
+            assert len(test.model.tasks) == 1
+            assert await page.evaluate("rig.audio.readyState === WebSocket.OPEN")
+    asyncio.run(scenario())
