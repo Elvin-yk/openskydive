@@ -49,12 +49,14 @@ class ProviderError(RuntimeError):
         status: int | None = None,
         retryable: bool = False,
         retry_after: float | None = None,
+        code: str = "",
     ) -> None:
         super().__init__(message)
         self.hint = hint
         self.status = status
         self.retryable = bool(retryable)
         self.retry_after = retry_after
+        self.code = code
 
 
 class ActionEnvelopeError(ProviderError):

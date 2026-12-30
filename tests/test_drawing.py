@@ -866,6 +866,76 @@ def test_drawing_rejects_an_inconsistent_overlay_without_desktop_fallback():
     asyncio.run(run())
 
 
+class MovingForeground(CleanCapture):
+    def __init__(self):
+        super().__init__()
+        self.foreground = (1, 111)
+
+    def foreground_window_id(self):
+        return self.foreground
+
+
+class RefuseThenDraw(Provider):
+    def __init__(self, runtime, mark):
+        super().__init__()
+        self.runtime = runtime
+        self.mark = mark
+        self.frames = []
+
+    async def stream_raw(self, ctx):
+        self.frames.append(ctx)
+        if len(self.frames) == 1:
+            self.runtime.foreground = (2, 222)
+            raise ActionEnvelopeError("syntax")
+        yield json.dumps({"actions": [self.mark, {"type": "done", "text": "Finished"}]})
+
+
+def test_sketch_retry_reobserves_after_foreground_change():
+    async def run():
+        runtime = MovingForeground()
+        mark = {"type": "ink", "tool": "pen", "points": [[100, 100], [200, 200]]}
+        model = RefuseThenDraw(runtime, mark)
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False, local_fast_commands=False,
+                                      step_delay_ms=0, ui_settle=False), runtime, Store(":memory:"),
+                             provider=model)
+        try:
+            result = await asyncio.wait_for(engine.run_task("Draw a flower"), HANG_S)
+            assert result["status"] == "done", [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert len(model.frames) == 2 and model.frames[1].drawing
+            assert any(e["type"] == "reobserve" and e["data"]["reason"] == "invalid_envelope"
+                       for e in result["events"])
+            assert runtime.execute.await_args_list[0].args[0].to_dict() == mark
+            assert runtime.foreground == (2, 222)
+        finally:
+            await engine.close()
+            runtime.close()
+
+    asyncio.run(run())
+
+
+def test_control_marks_report_foreground_change_not_a_display_failure():
+    async def run():
+        runtime = MovingForeground()
+        mark = {"type": "annotate", "shape": "circle", "x": 350, "y": 300, "radius": 20}
+        model = RefuseThenDraw(runtime, mark)
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        engine = AgentEngine(Settings(monitor="off", takeover_guard=False, local_fast_commands=False,
+                                      step_delay_ms=0, ui_settle=False), runtime, Store(":memory:"),
+                             provider=model)
+        try:
+            result = await asyncio.wait_for(engine.run_task("请圈出Notes和Files图标"), HANG_S)
+            assert result["status"] == "error"
+            error, = [e["data"] for e in result["events"] if e["type"] == "error"]
+            assert (error.get("code"), error.get("cause")) == ("control_changed", "foreground_changed")
+            runtime.execute.assert_not_awaited()
+        finally:
+            await engine.close()
+            runtime.close()
+
+    asyncio.run(run())
+
+
 def test_direct_tool_capacity_does_not_change_the_negotiated_group_size():
     meta = dict(drawing=True, read_only=True, drawing_action_limit=8)
     assert "at most 12 commands" in drawing_note(meta, tool_capacity=12)

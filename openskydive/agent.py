@@ -54,6 +54,8 @@ from .protocol.actions_v3 import PEN_TOOLS
 from .protocol.client_v2 import DEFAULT_MAX_ACTIONS
 from .protocol import (
     INVALID_ACTION,
+    MODEL_UNAVAILABLE,
+    RATE_LIMITED,
     UNSUPPORTED_CAPABILITY,
     ProtocolError,
     action_pixel_to_v3,
@@ -78,6 +80,33 @@ _TRANSIENT_TITLE_RE = re.compile(
 
 
 logger = logging.getLogger("openskydive.agent")
+
+
+class SurfaceChanged(RuntimeError):
+    """The display or foreground window changed while an observation was pinned to it."""
+
+    def __init__(self, cause: str) -> None:
+        self.cause = cause if cause in {"foreground_changed", "display_changed"} else "display_changed"
+        message = ("The display layout changed while observing." if self.cause == "display_changed"
+                   else "The foreground window changed while observing.")
+        super().__init__(message)
+
+
+_SERVICE_ERROR_CODES = frozenset({
+    "model_unavailable", "rate_limited", "gateway_lost", "timeout", "unauthorized", "unsupported_capability",
+})
+_RETRYABLE_SERVICE_CODES = frozenset({
+    "model_unavailable", "rate_limited", "gateway_lost", "timeout", "connection_failed",
+})
+
+
+def _transient_service_error(exc: BaseException) -> bool:
+    """Whether a service failure can recover on its own before the first action runs."""
+    if isinstance(exc, asyncio.TimeoutError):
+        return True
+    code = getattr(exc, "code", "")
+    return code in _RETRYABLE_SERVICE_CODES or bool(getattr(exc, "retryable", False))
+
 
 Broadcaster = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -1538,6 +1567,9 @@ class AgentEngine:
         except PageChanged as exc:
             session.status = "error"
             await self._emit("error", {"code": "control_changed", "cause": "navigation_changed", "message": str(exc)})
+        except SurfaceChanged as exc:
+            session.status = "error"
+            await self._emit("error", {"code": "control_changed", "cause": exc.cause, "message": str(exc)})
         except DisplayUnavailable as exc:
             session.status = "error"
             await self._emit("error", {"code": exc.code, "message": str(exc)})
@@ -1545,8 +1577,12 @@ class AgentEngine:
             session.status = "error"
             hint = getattr(exc, "hint", "")
             code = getattr(exc, "code", None)
-            await self._emit("error", {"message": str(exc), "hint": hint,
-                                       **({"code": code} if code == "rate_limited" else {})})
+            if isinstance(exc, GatewayConnectionError) and code in (None, "", "connection_failed"):
+                code = "gateway_lost"
+            payload = {"message": str(exc), "hint": hint}
+            if isinstance(code, str) and code in _SERVICE_ERROR_CODES:
+                payload["code"] = code
+            await self._emit("error", payload)
         except Exception as exc:  # noqa: BLE001
             session.status = "error"
             logger.exception("agent session crashed")
@@ -1685,9 +1721,48 @@ class AgentEngine:
         link.start_pump(self.runtime, int(created["capabilities"].get("max_fps") or 4))
         return link
 
+    async def _open_gateway_with_retry(self, session: SessionInfo) -> GatewayTurns:
+        """Retry a short model-service or gateway outage before the task has done anything."""
+        for attempt in range(3):
+            try:
+                return await self._open_gateway(session)
+            except (ProtocolError, GatewayConnectionError, ProviderError, asyncio.TimeoutError) as exc:
+                timed_out = isinstance(exc, asyncio.TimeoutError)
+                failure = (ProtocolError(MODEL_UNAVAILABLE, "Timed out waiting for the model service.",
+                                         retryable=True) if timed_out else exc)
+                if (not _transient_service_error(failure) or attempt >= 2
+                        or self._interrupted(session)):
+                    if timed_out:
+                        raise ProtocolError(MODEL_UNAVAILABLE, "Timed out waiting for the model service.",
+                                            retryable=False) from exc
+                    raise
+                old, self._gateway_turns = self._gateway_turns, None
+                if old is not None:
+                    try:
+                        await old.client.close_session()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    try:
+                        await old.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                delay_s = 1.0 if attempt == 0 else 2.0
+                await self._emit("reobserve", {
+                    "reason": "transient_provider_error",
+                    "attempt": attempt + 1,
+                    "status": getattr(failure, "status", None),
+                })
+                await self.runtime.sleep_interruptible(
+                    int(round(min(5.0, delay_s) * 1000)) if self.runtime.mode == "real" else 50,
+                    lambda: self._interrupted(session),
+                )
+                if self._interrupted(session):
+                    raise failure
+        raise ProtocolError(MODEL_UNAVAILABLE, "The model service did not recover.", retryable=False)
+
     async def _run_turns(self, session: SessionInfo) -> str:
         """Both drivers use the same observation, revision, proposal and dispatch checks."""
-        link = await self._open_gateway(session) if self._gateway is not None else None
+        link = await self._open_gateway_with_retry(session) if self._gateway is not None else None
         seen_revision = -1
         stale_retries = 0
         transient_retries = 0
@@ -1753,7 +1828,7 @@ class AgentEngine:
             try:
                 outcome = await self._run_turn(session, turn, link)
             except ProviderError as exc:
-                if (link is None and exc.retryable and not turn.sent_input
+                if (exc.retryable and not turn.sent_input
                         and session.step == step_before and transient_retries < 2
                         and not self._interrupted(session)):
                     retry_transient = exc
@@ -1887,6 +1962,11 @@ class AgentEngine:
             return snapshot
         return snapshot
 
+    def _drawing_surface(self, session: SessionInfo, *, window_id: Any, layout: Any,
+                         size: tuple[int, int]) -> tuple:
+        """A free sketch belongs to the screen; control marks belong to the foreground window."""
+        return (None if session.scope.sketch else window_id, layout, size)
+
     def _drawing_overlay(self, session: SessionInfo) -> OverlayEngine:
         overlay = self.runtime.drawing_overlay()
         if overlay is None:
@@ -1895,7 +1975,10 @@ class AgentEngine:
                 or (session.drawing_overlay is not None and session.drawing_overlay is not overlay)):
             raise self._observation_error()
         if session.drawing_overlay is None:
-            surface = (self._foreground_id(), self._display_layout(), self.runtime.size)
+            surface = self._drawing_surface(
+                session, window_id=self._foreground_id(), layout=self._display_layout(),
+                size=self.runtime.size,
+            )
             overlay.begin_drawing(resume=surface == session.resume_surface, name=session.planning_task,
                                   join=session.drawing_join, edit=session.drawing_edit)
             session.resume_surface = None
@@ -1934,7 +2017,8 @@ class AgentEngine:
         frame = None
         if session.scope.drawing:
             self._clear_warm_frame()
-            resume = session.resume_surface == (window_id, layout, size)
+            surface = self._drawing_surface(session, window_id=window_id, layout=layout, size=size)
+            resume = session.resume_surface == surface
             if (session.drawing_overlay is None and not resume and not session.scope.multi_location
                     and session.drawing_edit is None):
                 # Give a new free sketch a clear center before planning the layout.
@@ -1943,8 +2027,11 @@ class AgentEngine:
                 if self._cancel.is_set() or revision != session.revision or self._suspend_capture():
                     return None
             overlay = self._drawing_overlay(session)
-            if session.drawing_surface != (window_id, layout, size):
-                raise self._observation_error()
+            if session.drawing_surface != surface:
+                expected = session.drawing_surface
+                same_display = (isinstance(expected, tuple) and len(expected) == 3
+                                and expected[1] == layout and expected[2] == size)
+                raise SurfaceChanged("foreground_changed" if same_display else "display_changed")
             if resume:
                 await self._publish_overlay_snapshot(session.step)
                 if self._interrupted(session) or self._suspend_capture():
@@ -1985,8 +2072,9 @@ class AgentEngine:
         if session.scope.drawing:
             if self.runtime.drawing_overlay() is not overlay or frame.size != (overlay.width, overlay.height):
                 raise self._observation_error()
-            if window_id is not None and self._foreground_id() != window_id:
-                raise self._observation_error()
+            if (not session.scope.sketch and window_id is not None
+                    and self._foreground_id() != window_id):
+                raise SurfaceChanged("foreground_changed")
             reference = session.drawing_background
             if reference is None and self.runtime.mode == "real" and "_client_obstructions" not in frame.info:
                 # Only a capture that may include the overlay needs an earlier background.
@@ -2080,12 +2168,13 @@ class AgentEngine:
         ctx = turn.context
         if not self._same_display(turn.display_layout):
             raise self._observation_error()
-        if turn.window_id is not None and (
-            not turn.window_id or (isinstance(turn.window_id, tuple) and not all(turn.window_id))
-            or turn.window_id != self._foreground_id()
-            or ctx.screen_size != self.runtime.size
-            or ctx.screen.size != ctx.screen_size or (turn.controls and turn.controls.status == "changed")
-        ):
+        window_changed = (
+            turn.window_id is not None and not session.scope.sketch
+            and (not turn.window_id or (isinstance(turn.window_id, tuple) and not all(turn.window_id))
+                 or turn.window_id != self._foreground_id())
+        )
+        if (window_changed or ctx.screen_size != self.runtime.size
+                or ctx.screen.size != ctx.screen_size or (turn.controls and turn.controls.status == "changed")):
             await self._emit("reobserve", {"reason": "display_or_foreground_changed"})
             return "stale_observation"
         self._prev_frame = ctx.screen
@@ -2430,6 +2519,12 @@ class AgentEngine:
                 if draining_done:
                     return "done"
                 err = ev.get("error") or {}
+                if (err.get("code") == MODEL_UNAVAILABLE and err.get("retryable") is True
+                        and not executed_action_ids and session.step == first_step):
+                    raise ProviderError(
+                        str(err.get("message") or "Model service unavailable."),
+                        retryable=True, code=MODEL_UNAVAILABLE,
+                    )
                 if err.get("code") == INVALID_ACTION and session.step == first_step:
                     detail = err.get("message", "")
                     rejected = ActionEnvelopeError.from_message(detail) or ReadOnlyViolation.from_message(detail)
@@ -2456,6 +2551,12 @@ class AgentEngine:
                 if draining_done:
                     return "done"
                 err = ev.get("error") or {}
+                if (err.get("code") == MODEL_UNAVAILABLE and err.get("retryable") is True
+                        and not executed_action_ids and session.step == first_step):
+                    raise ProviderError(
+                        str(err.get("message") or "Model service unavailable."),
+                        retryable=True, code=MODEL_UNAVAILABLE,
+                    )
                 if err.get("code") == "stale_observation":
                     return "stale_observation"
                 await self._emit(
@@ -2986,11 +3087,16 @@ class AgentEngine:
         if len(ids) != len(before) + expected or kept != before:
             return None
         fresh = await self._observe_turn(session)
+        window_changed = (
+            not session.scope.sketch
+            and (fresh is None or fresh.window_id != turn.window_id
+                 or self._foreground_id() != turn.window_id)
+        )
         if (fresh is None or fresh.revision != turn.revision
-                or fresh.window_id != turn.window_id or fresh.display_layout != turn.display_layout
+                or window_changed or fresh.display_layout != turn.display_layout
                 or fresh.context.screen_size != turn.context.screen_size or fresh.drawing_ids != ids
                 or self.runtime.drawing_overlay() is not session.drawing_overlay
-                or not self._same_display(turn.display_layout) or self._foreground_id() != turn.window_id):
+                or not self._same_display(turn.display_layout)):
             return None
         return fresh
 
@@ -4172,6 +4278,7 @@ class AgentEngine:
         if (live or session.scope.drawing) and self._suspend_capture():
             return await refuse("protected_screen", "The active screen is protected.")
         if ((live or session.scope.drawing) and turn and turn.window_id is not None
+                and not session.scope.sketch
                 and (action.type in GUIDE_BLOCKED_INPUTS or action.type in {"annotate", "ink"})
                 and turn.window_id != self._foreground_id()):
             retries = 0
