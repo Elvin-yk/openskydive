@@ -208,6 +208,10 @@ class AgentEngine:
     ) -> None:
         self.settings = settings
         self.runtime = runtime
+        try:
+            self.runtime.safety_guards_enabled = settings.safety_guards_enabled
+        except Exception:
+            pass
         self.store = store
         self.broadcaster = broadcaster
         self._provider_override = provider
@@ -276,6 +280,8 @@ class AgentEngine:
         self._gateway_client_key: tuple[str, str, str, int] | None = None
         self._speech_waiting: asyncio.Event = asyncio.Event()
         self._speech_waiting.set()
+        self._native_audio = bytearray()
+        self._native_audio_max = 16000 * 2 * 30
         self._speech_gen = 0
         # For a while after a drawing, short requests such as "bigger" refer to it.
         self._drawing_focus_until = 0.0
@@ -416,8 +422,12 @@ class AgentEngine:
             raise ValueError(route.problem)
         if self._continuous and self._continuous.speaking:
             raise BusyError("Finish the current utterance before starting a task.")
+        native_step = bool(getattr(route, "visual_step", False)) and route.voice == "native"
         if spoken:
-            if (not route.continuous or not self._continuous or route.voice != "native"
+            if native_step:
+                if source != "voice" or task:
+                    raise ValueError("Expected a complete native spoken goal.")
+            elif (not route.continuous or not self._continuous or route.voice != "native"
                     or source != "voice" or task):
                 raise ValueError("Expected a complete native spoken goal.")
         elif not task:
@@ -985,6 +995,8 @@ class AgentEngine:
             return "paused"
         if self.runtime.mode != "real":
             return ""
+        if not self.settings.safety_guards_enabled:
+            return ""
         title, owned = self.runtime.capture_foreground()
         task = self.session
         local_read_only = (
@@ -1130,8 +1142,9 @@ class AgentEngine:
             self.start_task("", source="voice", spoken=True)
 
     def discard_pending_audio(self) -> None:
-        """Reset stray PCM marker on stop or a destination change."""
+        """Reset stray PCM marker and buffered step audio on stop or a destination change."""
         self._unexpected_pcm = False
+        self._native_audio.clear()
 
     async def send_audio(self, pcm16: bytes) -> None:
         """Forward raw PCM16 16kHz mono microphone audio to gateway or realtime hook."""
@@ -1157,6 +1170,11 @@ class AgentEngine:
             except Exception:  # noqa: BLE001
                 logger.debug("gateway audio forwarding failed", exc_info=True)
             return
+        if getattr(route, "visual_step", False) and route.voice == "native":
+            self._native_audio.extend(pcm16)
+            if len(self._native_audio) > self._native_audio_max:
+                del self._native_audio[: len(self._native_audio) - self._native_audio_max]
+            return
         if self.realtime is not None:
             try:
                 await self.realtime.send_audio(pcm16)
@@ -1169,6 +1187,10 @@ class AgentEngine:
                 await self._gateway.end_audio()
             except Exception:  # noqa: BLE001
                 pass
+            return
+        route = resolve_connection(self.settings, gateway=self.using_gateway)
+        if getattr(route, "visual_step", False) and route.voice == "native" and not self.active and self._native_audio:
+            self.start_task("", source="voice", spoken=True)
 
     def _requires_bound_approval(self) -> bool:
         return self.runtime.mode != "virtual"
@@ -1614,13 +1636,22 @@ class AgentEngine:
             return live
         link = GatewayTurns(self._gateway, self.settings, resolve_connection(self.settings, gateway=True))
         self._gateway_turns = link
+        task_text = session.planning_task
+        if session.spoken and not task_text.strip():
+            task_text = "Voice command."
         created = await link.open(
-            session.planning_task,
+            task_text,
             instructions=instructions,
             transcript=session.source == "voice",
-            has_audio=False,
+            has_audio=bool(self._native_audio),
             metadata=self._planner_metadata(initial=True),
         )
+        if self._native_audio:
+            pcm = bytes(self._native_audio)
+            self._native_audio.clear()
+            for i in range(0, len(pcm), 32000):
+                await link.client.send_audio(pcm[i:i + 32000])
+            await link.client.end_audio()
         await self._emit("gateway_session", created)
         link.start_pump(self.runtime, int(created["capabilities"].get("max_fps") or 4))
         return link
@@ -2455,7 +2486,14 @@ class AgentEngine:
                     action_v3_to_pixel(ev.get("action"), *self._turn.context.screen_size)
                     marks[action_id] = ev
                     continue
-                if (not drawing_turn and session.step > first_step and
+                ev_action = ev.get("action") if isinstance(ev.get("action"), dict) else {}
+                additive_mark_batch = (
+                    not drawing_turn
+                    and ev_action.get("type") in {"ink", "annotate"}
+                    and type(ev.get("response_action_count")) is int
+                    and ev.get("response_action_count", 1) > 1
+                )
+                if (not drawing_turn and not additive_mark_batch and session.step > first_step and
                         (self.settings.vision_only or session.scope.drawing or isinstance(self._gateway_turns, ContinuousTurns))):
                     # A second proposal must use an observation after the input.
                     await gateway.cancel_turn(turn_id, reason="fresh_observation")
@@ -3564,7 +3602,7 @@ class AgentEngine:
             if action.type in {"ink", "annotate"}:
                 if action.canvas_id or (action.type == "ink" and not (stroke or action.tool == "text1")):
                     return await refuse("task_scope", "Use a pen or shape on the active overlay.")
-                if self.runtime.input_obscured(action, observed):
+                if self.settings.safety_guards_enabled and self.runtime.input_obscured(action, observed):
                     if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                         return "replan"
                     if session.drawing_feedback:
@@ -3602,7 +3640,8 @@ class AgentEngine:
 
         snapshot = turn.controls if turn else None
         # Drawing marks were checked above so that an obscured sketch can be replanned.
-        if (not (session.scope.drawing and action.type in {"ink", "annotate"})
+        if (self.settings.safety_guards_enabled
+                and not (session.scope.drawing and action.type in {"ink", "annotate"})
                 and self.runtime.input_obscured(action, observed)):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
@@ -3908,9 +3947,9 @@ class AgentEngine:
                 await self._emit("loop_guard", {"step": step_no, "action": action.to_dict(), "reason": detail})
                 await refuse("guide_repeated", detail)
                 return "stopped"
-        if held_input_conflict(action, *self.runtime.held_inputs()):
+        if self.settings.safety_guards_enabled and held_input_conflict(action, *self.runtime.held_inputs()):
             return await reject_held_input()
-        if self.runtime.input_obscured(action, observed):
+        if self.settings.safety_guards_enabled and self.runtime.input_obscured(action, observed):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
             return await refuse("client_obscured", "The refined point is covered by a client window.")
@@ -3919,7 +3958,7 @@ class AgentEngine:
         if snapshot is not None and action.x is not None and action.y is not None:
             hit = snapshot.at(action.x, action.y)
             if hit:
-                if not hit.enabled and action.type in {"click", "double_click", "right_click"}:
+                if self.settings.safety_guards_enabled and not hit.enabled and action.type in {"click", "double_click", "right_click"}:
                     return await refuse("control_conflict", "The final point lies on a disabled control.", cause="disabled")
                 point_ctx = f"{hit.name} ({hit.role})"
                 if not self.settings.vision_only:
@@ -4192,9 +4231,9 @@ class AgentEngine:
         if isinstance(self._gateway_turns, ContinuousTurns):
             # A media error or disconnect may arrive during human confirmation.
             self._gateway_turns.check()
-        if held_input_conflict(action, *self.runtime.held_inputs()):
+        if self.settings.safety_guards_enabled and held_input_conflict(action, *self.runtime.held_inputs()):
             return await reject_held_input()
-        if self.runtime.input_obscured(action):
+        if self.settings.safety_guards_enabled and self.runtime.input_obscured(action):
             if await self._try_dodge_hud(session, turn, action, gateway_turn_id, gateway_action_id):
                 return "replan"
             return await refuse("client_obscured", "A client window moved over the target. No input sent.")

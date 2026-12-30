@@ -39,7 +39,7 @@ def _stage(code: object) -> str:
         return "transcription"
     if code in ("control_changed", "target_changed", "control_unverified", "stale_observation", "client_obscured",
                 "control_state_target", "control_conflict", "dictation_mismatch", "display_unavailable",
-                "capture_unavailable"):
+                "capture_unavailable", "capture_failed", "capture_moving"):
         return "target"
     if code in ("entry_mismatch", "document_range_mismatch", "input_uncertain", "click_uncertain",
                 "control_state_mismatch", "control_state_unknown", "native_input_uncertain", "no_progress",

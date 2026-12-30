@@ -10,6 +10,8 @@ export const QWEN4_MODEL = "Qwen/Qwen4-35B-A3B";
 export const QWEN4_FP8_MODEL = "Qwen/Qwen4-35B-A3B-FP8";
 export const QWEN4_LICENSE = "Apache-2.0";
 export const QWEN4_ENGINE = "SGLang 1.0.1";
+export const QWEN4_S6_REPO = "rui232/openskydive-qwen4-35b-a3b-s6";
+export const QWEN4_S6_EXPORT = "S2a step1000 LoRA + S2b tuned MTP1 + S4 confidence head/calibrator (n=1); S5 RL skipped; S3 audio experimental";
 export const GATEWAY_FRAME_WIDTHS = [0, 1280, 1920] as const;
 
 // Canonical openskydive.actions.v3.1 action names. A gateway may expose only a

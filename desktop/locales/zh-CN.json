@@ -13,7 +13,6 @@
   "Add to or change the instruction…": "补充或修改指令…",
   "Adjust capitalization": "修改英文格式",
   "Allow": "允许",
-  "Allow": "允许",
   "Allow this step?": "允许这一步吗？",
   "Allow {name}": "允许{name}",
   "Allowed": "已允许",
@@ -94,6 +93,8 @@
   "Couldn't verify the change in Notepad, so it stopped. Check the selection and text first.": "无法核实记事本变化，已停止。请先检查选区和正文。",
   "Couldn't verify the main display and scaling, so it stopped. Check the display settings.": "无法核对主屏幕和缩放设置，已停止。请检查显示设置。",
   "Windows couldn't exclude OpenSkydive windows from the image. This frame was withheld. Check that the desktop is unlocked and try again.": "Windows 无法确认截图已排除 OpenSkydive 窗口，本帧未发送。请确认桌面已解锁后重试。",
+  "Windows screen capture failed, so this frame was withheld. Try again; if it still fails, restart OpenSkydive and check the Python environment.": "Windows 截图失败，本帧未发送。请重试；如果仍失败，请重启 OpenSkydive 并检查 Python 运行环境。",
+  "An OpenSkydive window kept moving during capture, so this frame was withheld. Wait a moment and try again.": "截图期间 OpenSkydive 窗口持续移动，本帧未发送。请稍候片刻后重试。",
   "Couldn't verify the original control's identity or position, so nothing ran.": "执行前无法核对原控件的身份或位置，未执行。",
   "Couldn't verify the target name, so nothing was clicked. Edit what you said and check spaces, hyphens and the file extension.": "没能核对目标名称，未点击。请修改原话，核对空格、连字符和文件扩展名。",
   "Couldn't verify the target on this computer, so nothing ran.": "本机未能核验目标，未执行。",
@@ -158,7 +159,6 @@
   "Isolated page": "隔离网页",
   "It asks before each click, key press and text entry.": "每次点击、按键和输入文字前都先问你。",
   "It circles the spot and you click. Good for a first try.": "在屏幕上圈出位置，由你自己点。适合第一次试用。",
-  "It keeps working and stops to ask before sensitive steps.": "连续执行，遇到敏感步骤先停下来问你。",
   "Compact fast-action": "Compact 紧凑指令",
   "Prefer tool calls": "优先工具调用",
   "Split tools (Flash)": "分动作工具（Flash）",
@@ -300,7 +300,6 @@
   "Planning the drawing…": "正在构思…",
   "Listening. Say “bigger”, “move it right” or “undo”.": "正在听。可以说“大一点”“往右一点”或“撤销”。",
   "Runs a scripted demo on the virtual desktop only. No key needed.": "仅在虚拟桌面运行脚本演示，无需密钥。",
-  "Safeguards off": "安全防护已关闭",
   "Same vision API": "同一视觉 API",
   "Save and apply": "保存并生效",
   "Save and continue": "保存并继续",
@@ -673,5 +672,8 @@
   "Permissions are unchanged. Check the connection and try again.": "权限未更改。请检查连接后重试。",
   "Permissions: {name}": "权限：{name}",
   "Change permissions": "更改权限",
-  "Change permissions in the input box": "在输入框中更改权限"
+  "Change permissions in the input box": "在输入框中更改权限",
+  "S6 export: {repo} · {bundle}": "S6 导出：{repo} · {bundle}",
+  "It acts directly on the desktop with no confirmations, blocking, pauses, focus protection or loop protection.": "直接在桌面上执行，不做确认、不拦截、不在鼠标移动时暂停，也没有焦点窗口保护和循环防护。",
+  "Ask before sensitive steps": "敏感步骤前询问"
 }

@@ -823,8 +823,13 @@ class GatewayServer:
             if "model_profile" in metadata:
                 model = validate_model_profile(metadata["model_profile"])
                 client_max_actions = min(client_max_actions, model["max_actions"])
-                if "client_capabilities" not in metadata:
-                    metadata["client_capabilities"] = default_client_capabilities(max_actions=client_max_actions)
+            # Adapters negotiate their session profile against metadata
+            # client_capabilities. Populate it from the hello limits when the
+            # client did not send explicit v2 capabilities, so an adapter that
+            # supports more than the 3-action default (e.g. local Qwen4) does
+            # not silently renegotiate back down to 3.
+            if "client_capabilities" not in metadata and "model_profile" in metadata:
+                metadata["client_capabilities"] = default_client_capabilities(max_actions=client_max_actions)
             if "client_capabilities" in metadata:
                 client = validate_client_capabilities(metadata["client_capabilities"])
                 client_max_actions = min(client_max_actions, client["max_actions"])
@@ -853,6 +858,8 @@ class GatewayServer:
 
         sid = f"s_{uuid.uuid4().hex[:10]}"
         primary = candidates[0]
+        if "client_capabilities" not in metadata and primary.route == "qwen4":
+            metadata["client_capabilities"] = default_client_capabilities(max_actions=client_max_actions)
         cfg = SessionConfig(
             session_id=sid,
             mode=mode,

@@ -165,7 +165,7 @@ class GatewayTurns:
             await self.client.connect()
         # Voice provenance alone does not imply raw PCM. Never request native
         # audio from an A/step model when the input is text.
-        want_audio = has_audio or self.plan.voice == "native"
+        want_audio = bool(has_audio) or (self.plan.voice == "native" and self.plan.continuous)
         options = dict(
             task=task,
             mode=self.plan.mode,

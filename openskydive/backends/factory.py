@@ -38,9 +38,17 @@ def runtime_capabilities(mode: str = "real") -> dict:
     if plat == "win32":
         details["available"] = True
         if "OPENSKYDIVE_SHELL_PID" in os.environ:
-            details["capture"] = "Windows Graphics Capture or Magnification with shell exclusion"
+            from .windows_capture import _WGC_BUILD
+
+            version = sys.getwindowsversion() if hasattr(sys, "getwindowsversion") else None
+            build = int(getattr(version, "build", 0) or 0)
+            has_wgc_deps = importlib.util.find_spec("comtypes") is not None
+            wgc = build >= _WGC_BUILD and has_wgc_deps
+            details["capture"] = ("Windows Graphics Capture" if wgc else "Magnification") + " with shell exclusion"
             details["overlay"] = "desktop app window"
             details["notes"].append("The first observation checks the available window filter.")
+            if build >= _WGC_BUILD and not has_wgc_deps:
+                details["notes"].append("WGC is unavailable because comtypes is missing; using Magnification.")
         else:
             details["capture"] = "mss (fast)" if importlib.util.find_spec("mss") else "Pillow ImageGrab (fallback)"
             details["overlay"] = "Tk layered click-through overlay"

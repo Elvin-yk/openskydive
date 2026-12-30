@@ -33,7 +33,9 @@ import base64
 import concurrent.futures
 import io
 import math
+import os
 import re
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -61,6 +63,7 @@ from ..protocol import (
 )
 from ..protocol.errors import UNSUPPORTED_PROFILE
 from ..protocol.client_v2 import (
+    MAX_ACTIONS_LIMIT,
     SUPPORTED_FORMATS,
     build_profile,
     default_client_capabilities,
@@ -136,6 +139,7 @@ def estimate_visual_tokens(width: int, height: int) -> int:
 
 def qwen4_model_identity(
     *,
+    crosslink_audio: bool = False,
     served_model: str = DEFAULT_SERVED_MODEL,
     output_format: str = DEFAULT_FORMAT,
     max_actions: int = DEFAULT_MAX_ACTIONS,
@@ -196,9 +200,9 @@ def qwen4_model_identity(
             "live_vision": True,
             "streaming_actions": False,
             "temporal_frames": 1,
-            "audio": False,
-            "incremental_audio": False,
-            "audio_crosslink": False,
+            "audio": bool(crosslink_audio),
+            "incremental_audio": bool(crosslink_audio),
+            "audio_crosslink": bool(crosslink_audio),
             "mtp": False,
             "mtp_layers": 0,
             "confidence_metadata": bool(confidence),
@@ -206,9 +210,23 @@ def qwen4_model_identity(
             "high_res_crop": False,
         },
         "planned_attachments": {
-            "audio_crosslink": "Native audio CrossLink with 240 ms PCM slots is not implemented.",
+            "audio_crosslink": (
+                "Local CrossLink native audio is enabled through the patched llama.cpp Qwen4 graph and TLive AuT sidecar."
+                if crosslink_audio else
+                "Native audio CrossLink with 240 ms PCM slots is not implemented."
+            ),
             "mtp3": "Three-layer MTP speculative decoding is not attached or advertised.",
             "confidence_head": "Calibrated response-level confidence head is not attached; the base checkpoint omits calibrated conf=",
+        },
+        "s6_export": {
+            "repo": "rui232/openskydive-qwen4-35b-a3b-s6",
+            "adapter": "s2a step1000 LoRA r32/alpha64 (38.34M trainable)",
+            "mtp1": "s2b tuned Qwen4 HC-stream MTP1 (served via SGLang NEXTN overlay)",
+            "confidence": "s4 ResponseConfidenceHead 2048->512->1 + n=1 joint isotonic calibrator",
+            "calibration_n_actions": [1],
+            "audio_crosslink": "experimental parked (raw-slot turn-taking gate standalone .98-.99 eval; audio action grounding unresolved)",
+            "rl": "skipped (S5 static GRPO v1-v5 negative result)",
+            "status": "internal evaluation only; public release requires formal manifest/data legal review and frozen blind eval",
         },
     }
 
@@ -434,6 +452,46 @@ def build_qwen4_user_text(
     return "\n".join(lines)
 
 
+def build_qwen4_audio_messages(
+    image_url: str,
+    *,
+    task_marker: str,
+    screen_size: tuple[int, int],
+    history: list[str] | None = None,
+    os_platform: Any = None,
+    fmt: str = DEFAULT_FORMAT,
+) -> list[dict[str, Any]]:
+    """Match the S3 CrossLink training student prompt (single user turn, image first)."""
+    width, height = int(screen_size[0]), int(screen_size[1])
+    lines = [f"Task: {task_marker}"]
+    os_label = _normalize_os(os_platform)
+    if os_label:
+        lines.append(f"OS: {os_label}.")
+    lines.append(f"Screen size: {width}x{height} pixels.")
+    hist = [str(line) for line in (history or []) if str(line).strip()]
+    if hist:
+        lines.append("Previous steps:")
+        lines.extend(f"- {line}" for line in hist[-10:])
+    lines.append("Next action.")
+    if fmt == "compact":
+        lines.append("Reply with compact command lines: one action per line, newline-separated.")
+        lines.append("You may start with one concise think: line for state reflection before the command line(s).")
+        lines.append("Do not include conf=.")
+    elif fmt == "json":
+        lines.append("Reply with one JSON object containing action or actions.")
+    else:
+        lines.append("Reply with action tokens in chunk framing.")
+    return [
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": image_url}},
+                {"type": "text", "text": "\n".join(lines)},
+            ],
+        }
+    ]
+
+
 def build_qwen4_messages(
     image_url: str,
     *,
@@ -484,6 +542,43 @@ def build_qwen4_messages(
 
 
 # --------------------------------------------------------------------------- adapter
+def _repair_local_compact_text(text: str) -> str:
+    """Repair small compact_v2 deviations seen from the local Q4 GGUF model.
+
+    The FP8/SGLang model follows strict compact_v2; the local 4-bit GGUF can
+    add a ``label=`` option to annotate lines, spell a shape command without
+    the ``annotate`` prefix, or pass review's duration as a third positional
+    argument.  These are lossless/expected normalizations for local serving.
+    """
+    out: list[str] = []
+    for line in text.splitlines():
+        match = re.match(r"^(\s*)(\S+)(.*)$", line, re.S)
+        if not match:
+            out.append(line)
+            continue
+        indent, head, raw_rest = match.groups()
+        cmd = head.lower().rstrip(":")
+        rest = raw_rest.strip()
+        tokens = rest.split()
+        low = rest.lower()
+        if not cmd or low.startswith("#") or low.startswith("//") or cmd.startswith("think") or cmd.startswith("thought") or head.startswith("```"):
+            out.append(line)
+            continue
+        if cmd == "annotate":
+            tokens = [tok for tok in tokens if not tok.lower().startswith("label=")]
+            if tokens and tokens[0].lower() in {"line", "ellipse", "arc", "polyline", "label", "platter"}:
+                line = indent + tokens[0] + (" " + " ".join(tokens[1:]) if len(tokens) > 1 else "")
+            else:
+                line = indent + head + (" " + " ".join(tokens) if tokens else "")
+        elif cmd == "review" and len(tokens) == 3 and all(re.fullmatch(r"-?\d+", tok) for tok in tokens):
+            line = f"{indent}{head} {tokens[0]} {tokens[1]} duration_ms={tokens[2]}"
+        elif cmd in {"arrow", "rect", "rectangle", "highlight"} and len(tokens) >= 4:
+            shape = "rect" if cmd in {"rect", "rectangle"} else cmd
+            line = f"{indent}annotate {shape} {' '.join(tokens)}"
+        out.append(line)
+    return chr(10).join(out)
+
+
 def _unavailable(detail: str = "Check the local visual inference service and served Qwen4 model.") -> ProtocolError:
     return ProtocolError(MODEL_UNAVAILABLE, detail, retryable=False)
 
@@ -538,6 +633,7 @@ class Qwen4Adapter(InferenceAdapter):
         enable_thinking: bool = False,
         reasoning_effort: str = DEFAULT_REASONING_EFFORT,
         max_fps: int = 4,
+        crosslink_audio: bool = False,
     ) -> None:
         self.url = _validate_loopback_url(base_url, model)
         self.model = str(model).strip()
@@ -546,8 +642,8 @@ class Qwen4Adapter(InferenceAdapter):
         if fmt not in SUPPORTED_FORMATS:
             raise ValueError(f"Qwen4 output format must be one of {', '.join(SUPPORTED_FORMATS)}")
         self.output_format = fmt
-        if type(max_actions) is not int or not 1 <= max_actions <= DEFAULT_MAX_ACTIONS:
-            raise ValueError(f"Qwen4 supports max_actions from 1 to {DEFAULT_MAX_ACTIONS}")
+        if type(max_actions) is not int or not 1 <= max_actions <= MAX_ACTIONS_LIMIT:
+            raise ValueError(f"Qwen4 supports max_actions from 1 to {MAX_ACTIONS_LIMIT}")
         self.max_actions = max_actions
         self.confidence = confidence is True
         if type(max_pixels) is not int or not 65536 <= max_pixels <= 16_777_216:
@@ -577,6 +673,12 @@ class Qwen4Adapter(InferenceAdapter):
             )
         self.reasoning_effort = effort
         self.max_fps = max(1, min(30, int(max_fps or 4)))
+        self.crosslink_audio = crosslink_audio is True
+        self._crosslink = None
+        if self.crosslink_audio:
+            from .qwen4_crosslink import LocalCrosslink
+
+            self._crosslink = LocalCrosslink()
         self._readiness_state = "unverified"
         self._readiness_checked = False
         self._readiness_detail = "No Qwen4 server probe has run yet."
@@ -585,19 +687,20 @@ class Qwen4Adapter(InferenceAdapter):
             vision=True,
             streaming_actions=False,
             temporal_frames=1,
-            audio=False,
+            audio=self.crosslink_audio,
             coordinate_space=COORDINATE_SPACE,
             max_fps=self.max_fps,
             max_frame_width=self.max_width,
             modes=("step", "realtime"),
             live_vision=True,
-            incremental_audio=False,
+            incremental_audio=self.crosslink_audio,
             action_schema=ACTIONS_SCHEMA_VERSION,
             max_actions=self.max_actions,
             confidence=self.confidence,
             mtp=False,
             mtp_layers=0,
             model=qwen4_model_identity(
+                crosslink_audio=self.crosslink_audio,
                 served_model=self.model,
                 output_format=self.output_format,
                 max_actions=self.max_actions,
@@ -625,6 +728,7 @@ class Qwen4Adapter(InferenceAdapter):
             "route": self.route,
             "served_model": self.model,
             "model": qwen4_model_identity(
+                crosslink_audio=self.crosslink_audio,
                 served_model=self.model,
                 output_format=self.output_format,
                 max_actions=self.max_actions,
@@ -647,8 +751,8 @@ class Qwen4Adapter(InferenceAdapter):
                 "confidence": self.confidence,
                 "mtp": False,
                 "mtp_layers": 0,
-                "audio": False,
-                "incremental_audio": False,
+                "audio": self.crosslink_audio,
+                "incremental_audio": self.crosslink_audio,
                 "live_vision": True,
                 "streaming_actions": False,
                 "temporal_frames": 1,
@@ -672,9 +776,18 @@ class Qwen4Adapter(InferenceAdapter):
                 if response.status == 200:
                     data = await response.json()
                     rows = data.get("data") if isinstance(data, dict) else None
-                    if isinstance(rows, list) and any(
-                        isinstance(row, dict) and row.get("id") == self.model for row in rows
-                    ):
+                    row_ids = {
+                        str(row.get("id"))
+                        for row in (rows if isinstance(rows, list) else [])
+                        if isinstance(row, dict) and row.get("id") is not None
+                    }
+                    # SGLang lists the base model and each LoRA adapter as separate
+                    # /v1/models rows; requests select an adapter as "base:adapter".
+                    base_adapter_ok = False
+                    if ":" in self.model:
+                        base_part, adapter_part = self.model.rsplit(":", 1)
+                        base_adapter_ok = bool(base_part and adapter_part) and base_part in row_ids and adapter_part in row_ids
+                    if self.model in row_ids or base_adapter_ok:
                         self._mark("ready", "Served model is listed by /v1/models.")
                         return
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError, AttributeError):
@@ -743,6 +856,8 @@ class Qwen4Session(AdapterSession):
         self._corrections: deque[str] = deque(maxlen=6)
         self._latest_frame: FramePacket | None = None
         self._closed = False
+        self._audio_buf = bytearray()
+        self._max_audio_bytes = 16000 * 2 * 30
         self._profile = self._negotiate(cfg)
 
     def _negotiate(self, cfg: SessionConfig) -> dict[str, Any]:
@@ -782,11 +897,16 @@ class Qwen4Session(AdapterSession):
         self._latest_frame = frame
 
     async def push_audio(self, pcm16: bytes) -> None:
-        return None
+        if not pcm16:
+            return
+        self._audio_buf.extend(pcm16)
+        if len(self._audio_buf) > self._max_audio_bytes:
+            del self._audio_buf[: len(self._audio_buf) - self._max_audio_bytes]
 
     async def clear_goal(self) -> None:
         self._corrections.clear()
         self._latest_frame = None
+        self._audio_buf.clear()
 
     async def cancel(self, turn_id: str) -> None:
         if turn_id:
@@ -795,6 +915,7 @@ class Qwen4Session(AdapterSession):
     async def close(self) -> None:
         self._closed = True
         self._latest_frame = None
+        self._audio_buf.clear()
         await self.http.close()
 
     def _protocol_error(self, status: int) -> ProtocolError:
@@ -810,6 +931,7 @@ class Qwen4Session(AdapterSession):
         *,
         max_tokens: int,
         warmup: bool = False,
+        cache_prompt: bool | None = None,
     ) -> _Completion:
         payload: dict[str, Any] = {
             "model": self.owner.model,
@@ -818,6 +940,8 @@ class Qwen4Session(AdapterSession):
             "max_tokens": int(max_tokens),
             "stream": False,
         }
+        if cache_prompt is not None:
+            payload["cache_prompt"] = bool(cache_prompt)
         if self.owner.chat_template_kwargs:
             # Qwen4 thinks by default. Production turns thinking off through the
             # Qwen4 chat template and also sends reasoning_effort="off"; the
@@ -908,6 +1032,37 @@ class Qwen4Session(AdapterSession):
             })
             return
         self._corrections.extend(str(item) for item in req.user_messages if str(item).strip())
+        audio_snapshot: bytes | None = None
+        if self.cfg.media and self.cfg.media.complete:
+            audio_snapshot = bytes(self.cfg.media.pcm)
+        elif self._audio_buf:
+            audio_snapshot = bytes(self._audio_buf)
+            if not self.cfg.requires_clip:
+                self._audio_buf.clear()
+        if self.cfg.requires_clip and (not audio_snapshot or len(audio_snapshot) < 3200):
+            yield AdapterEvent("error", {
+                "code": MODEL_UNAVAILABLE, "message": "Missing or truncated audio clip.", "retryable": False,
+            })
+            return
+        task_text = self.cfg.task
+        if audio_snapshot is not None:
+            if not self.owner.crosslink_audio or self.owner._crosslink is None:
+                yield AdapterEvent("error", {
+                    "code": MODEL_UNAVAILABLE,
+                    "message": "CrossLink native audio is not enabled for this Qwen4 server.",
+                    "retryable": False,
+                })
+                return
+            try:
+                n_slots = await asyncio.to_thread(self.owner._crosslink.prepare, audio_snapshot)
+            except Exception as exc:  # noqa: BLE001
+                yield AdapterEvent("error", {
+                    "code": MODEL_UNAVAILABLE,
+                    "message": f"CrossLink audio preparation failed: {type(exc).__name__}: {exc}",
+                    "retryable": True,
+                })
+                return
+            task_text = self.owner._crosslink.marker_tokens(n_slots)
         metadata = dict(self.cfg.metadata or {})
         metadata.update(req.metadata or {})
         os_platform = metadata.get("client_platform")
@@ -922,22 +1077,32 @@ class Qwen4Session(AdapterSession):
         note = drawing_note(req.metadata)
         if note:
             instructions = drawing_instructions(instructions, compact=compact) + "\n" + note
-        messages = build_qwen4_messages(
-            image_url,
-            task=self.cfg.task,
-            screen_size=(screen_w, screen_h),
-            history=history,
-            instructions=instructions,
-            corrections=list(self._corrections),
-            os_platform=os_platform,
-            fmt=profile["format"],
-            accept_confidence=bool(profile.get("accept_confidence")),
-            max_actions=int(profile["max_actions"]),
-            allowed_actions=profile["supported_action_types"],
-        )
+        if audio_snapshot is not None:
+            messages = build_qwen4_audio_messages(
+                image_url,
+                task_marker=task_text,
+                screen_size=(screen_w, screen_h),
+                history=history,
+                os_platform=os_platform,
+                fmt=profile["format"],
+            )
+        else:
+            messages = build_qwen4_messages(
+                image_url,
+                task=task_text,
+                screen_size=(screen_w, screen_h),
+                history=history,
+                instructions=instructions,
+                corrections=list(self._corrections),
+                os_platform=os_platform,
+                fmt=profile["format"],
+                accept_confidence=bool(profile.get("accept_confidence")),
+                max_actions=int(profile["max_actions"]),
+                allowed_actions=profile["supported_action_types"],
+            )
         try:
             limit = drawing_budget(req.metadata, self.owner.max_tokens, compact=compact)
-            completion = await self._complete(messages, max_tokens=limit)
+            completion = await self._complete(messages, max_tokens=limit, cache_prompt=False if audio_snapshot is not None else None)
         except ActionEnvelopeError as exc:
             detail = str(exc) if note else "Qwen4 returned an incomplete or empty proposal."
             yield AdapterEvent("error", ProtocolError(INVALID_ACTION, detail, retryable=False).to_error_dict())
@@ -949,13 +1114,18 @@ class Qwen4Session(AdapterSession):
             return
         if req.turn_id in self._cancelled_turns or self._closed:
             raise asyncio.CancelledError()
+        model_text = completion.text
+        if profile["format"] == "compact" and os.environ.get("OPENSKYDIVE_QWEN4_LOCAL_COMPAT"):
+            model_text = _repair_local_compact_text(model_text)
         try:
             parsed = parse_response_v2(
-                completion.text,
+                model_text,
                 profile,
                 frame=(frame.width, frame.height),
             )
         except ProtocolError as exc:
+            if os.environ.get("OPENSKYDIVE_QWEN4_DEBUG_RAW"):
+                print(f"[qwen4] raw completion on parse error: {completion.text!r}", file=sys.stderr, flush=True)
             yield AdapterEvent("error", ActionEnvelopeError.drawing_error(exc) if note else exc.to_error_dict())
             return
         except Exception as exc:  # noqa: BLE001
@@ -1021,6 +1191,7 @@ __all__ = [
     "MODEL_NAME",
     "REPOSITORY",
     "VERIFIED_ENGINE",
+    "build_qwen4_audio_messages",
     "build_qwen4_messages",
     "build_qwen4_system_prompt",
     "build_qwen4_user_text",

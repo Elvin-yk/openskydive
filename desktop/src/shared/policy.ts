@@ -5,13 +5,15 @@ import type { SafetyPolicy } from "./types";
 export const POLICIES: { id: SafetyPolicy; name: string; detail: string }[] = [
   { id: "guide", name: t("Just show me"), detail: t("It circles the spot and you click. Good for a first try.") },
   { id: "strict", name: t("Ask every step"), detail: t("It asks before each click, key press and text entry.") },
-  { id: "balanced", name: t("Go ahead"), detail: t("It keeps working and stops to ask before sensitive steps.") },
+  // "Go ahead" is the direct-operation mode: it runs the desktop with no
+  // confirmations or guardrails, backed by the backend's explicit "off" policy.
+  { id: "off", name: t("Go ahead"), detail: t("It acts directly on the desktop with no confirmations, blocking, pauses, focus protection or loop protection.") },
 ];
 
 /** Set only in Advanced settings. Other places show these but never offer them. */
 const ADVANCED: Partial<Record<SafetyPolicy, string>> = {
   permissive: t("Works automatically"),
-  off: t("Safeguards off"),
+  balanced: t("Ask before sensitive steps"),
 };
 
 export const isEverydayPolicy = (id: unknown): id is SafetyPolicy => POLICIES.some(policy => policy.id === id);

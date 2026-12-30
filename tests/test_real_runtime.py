@@ -274,7 +274,7 @@ def test_continuous_client_movement_never_returns_an_intermediate_frame(monkeypa
     rt._isolated.grab = moving
     with pytest.raises(real.DisplayUnavailable) as stopped:
         rt._capture_sync()
-    assert stopped.value.code == "client_obscured" and len(grabs) == 3
+    assert stopped.value.code == "capture_moving" and len(grabs) == 3
 
 
 def test_stable_client_rectangles_need_one_grab_even_if_z_order_changes(monkeypatch):

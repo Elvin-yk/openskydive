@@ -408,7 +408,7 @@ test("the orb and tray menus mirror the permission and hand a click back to the 
   assert.deepEqual(sent.at(-1), ["hud:set-policy", "guide"]);
 
   // Another window can't rewrite the menus.
-  ipcMain.emit("hud:policy-menu", { sender: {} }, policyMenu("balanced", false));
+  ipcMain.emit("hud:policy-menu", { sender: {} }, policyMenu("off", false));
   assert.equal(shown().submenu[1].checked, true);
 
   ipcMain.emit("hud:policy-menu", { sender }, policyMenu("strict", true));
@@ -421,14 +421,18 @@ test("the orb and tray menus mirror the permission and hand a click back to the 
 });
 
 test("menus never offer an advanced permission or check the wrong row for it", () => {
-  for (const id of ["permissive", "off"]) {
+  for (const id of ["permissive", "balanced"]) {
     assert.equal(isEverydayPolicy(id), false);
     const { items } = policyMenu(id, false);
     // Electron checks the first radio row when none is checked, so the real choice needs a row.
     assert.deepEqual(items.filter(row => row.checked).map(row => [row.id, row.enabled]), [[id, false]]);
-    assert.deepEqual(items.filter(row => row.enabled).map(row => row.id), ["guide", "strict", "balanced"]);
+    assert.deepEqual(items.filter(row => row.enabled).map(row => row.id), ["guide", "strict", "off"]);
   }
-  assert.equal(policyMenu("balanced", false).items.length, 3);
+  assert.equal(policyMenu("off", false).items.length, 3);
+  // "Go ahead" is the unguarded direct-operation policy.
+  assert.equal(isEverydayPolicy("off"), true);
+  assert.deepEqual(policyMenu("off", false).items.filter(row => row.checked).map(row => row.id), ["off"]);
+  assert.equal(policyMenu("off", false).items.find(row => row.id === "off").name, "Go ahead");
 });
 
 test("closing Settings asks about unsaved changes once, then always closes", () => {

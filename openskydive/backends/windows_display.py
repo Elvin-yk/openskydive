@@ -15,8 +15,9 @@ class DisplayUnavailable(RuntimeError):
 
     def __init__(self, *, client_moving: bool = False) -> None:
         if client_moving:
-            self.code = "client_obscured"
-            self.message = "A client window kept moving during capture. Wait for it to stop and try again."
+            self.code = "capture_moving"
+            self.message = ("An OpenSkydive window kept moving during capture, so this frame was withheld. "
+                            "Wait a moment and try again.")
         super().__init__(self.message)
 
 

@@ -283,6 +283,12 @@ function displayFailure(code: string): string {
   if (code === "capture_unavailable") {
     return t("Windows couldn't exclude OpenSkydive windows from the image. This frame was withheld. Check that the desktop is unlocked and try again.");
   }
+  if (code === "capture_failed") {
+    return t("Windows screen capture failed, so this frame was withheld. Try again; if it still fails, restart OpenSkydive and check the Python environment.");
+  }
+  if (code === "capture_moving") {
+    return t("An OpenSkydive window kept moving during capture, so this frame was withheld. Wait a moment and try again.");
+  }
   if (code === "display_unavailable") {
     return t("Couldn't verify the main display and scaling, so it stopped. Check the display settings.");
   }

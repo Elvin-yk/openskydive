@@ -50,9 +50,9 @@ from openskydive.gateway.local_omni import LocalOmniAdapter
 from openskydive.gateway.qwen_stream import QwenStreamAdapter
 from openskydive.gateway.sglang_realtime import SGLangRealtimeAdapter
 from openskydive.gateway.tlive_omni import TLiveOmniAdapter
-from openskydive.protocol import FramePacket, ProtocolError
+from openskydive.protocol import COORDINATE_SPACE, FramePacket, ProtocolError
 from openskydive.protocol.actions_v3 import CANONICAL_ACTION_TYPES
-from openskydive.protocol.client_v2 import build_profile, default_client_capabilities
+from openskydive.protocol.client_v2 import build_profile, default_client_capabilities, parse_response_v2
 
 from time_limits import HANG_S
 
@@ -208,7 +208,8 @@ def test_qwen4_rejects_unimplemented_or_invalid_options():
     with pytest.raises(ValueError, match="output format"):
         Qwen4Adapter(base, MODEL, output_format="xml")
     with pytest.raises(ValueError, match="max_actions"):
-        Qwen4Adapter(base, MODEL, max_actions=4)
+        Qwen4Adapter(base, MODEL, max_actions=9)
+    assert Qwen4Adapter(base, MODEL, max_actions=8).max_actions == 8
     with pytest.raises(ValueError, match="max_pixels"):
         Qwen4Adapter(base, MODEL, max_pixels=1024)
     with pytest.raises(ValueError, match="max_width"):
@@ -219,6 +220,23 @@ def test_qwen4_rejects_unimplemented_or_invalid_options():
         Qwen4Adapter(base, "   ")
     configured = Qwen4Adapter(base, MODEL, enable_thinking=True, reasoning_effort="HIGH")
     assert configured.enable_thinking is True and configured.reasoning_effort == "high"
+
+
+def test_qwen4_accepts_eight_action_limit_for_local_multi_stroke_responses():
+    """Local Q4 GGUF emits valid multi-stroke pen chunks up to the protocol limit 8."""
+    base = "http://127.0.0.1:8000/v1"
+    adapter = Qwen4Adapter(base, MODEL, max_actions=8)
+    assert adapter.max_actions == 8
+    profile = build_profile(
+        format="compact", coord_space=COORDINATE_SPACE,
+        supported_action_types=CANONICAL_ACTION_TYPES, confidence=True, max_actions=8,
+    )
+    lines = ["think: 用笔在画布上画一朵花。"]
+    lines += ["pen color=#e91e63 width=3 500,470 530,440 560,470 530,500 500,470"] * 7
+    text = chr(10).join(lines)
+    parsed = parse_response_v2(text, profile, frame=(1280, 800))
+    assert len(parsed.actions) == 7
+    assert all(action["type"] == "ink" for action in parsed.actions)
 
 
 def test_qwen4_provider_preset_selection_and_env_overrides(monkeypatch):
@@ -807,3 +825,84 @@ def test_qwen4_cli_is_gateway_only_and_keeps_legacy_holo_options(monkeypatch):
         assert captured["env"] is None
     finally:
         os.environ.pop("OPENSKYDIVE_QWEN4_MAX_PIXELS", None)
+
+
+def test_qwen4_gateway_supports_local_eight_action_chunks():
+    """Local Q4 GGUF emits up to 8 valid pen strokes; negotiated max_actions must match."""
+    async def scenario():
+        text = chr(10).join(
+            ["think: 用笔在画布上画一朵花。"]
+            + ["pen color=#e91e63 width=3 500,470 530,440 560,470 530,500 500,470"] * 7
+        )
+        async with engine(_completion(text), max_actions=8) as (make, calls, base_url):
+            adapter = make()
+            registry = AdapterRegistry()
+            registry.register(adapter)
+            app = create_gateway_app(registry=registry)
+            async with TestServer(app) as server:
+                gw_url = str(server.make_url("/gateway/v1/ws")).replace("http://", "ws://")
+                client = GatewayClient(gw_url)
+                welcome = await client.connect()
+                assert welcome["capabilities"]["max_actions"] == 8
+                created = await client.create_session(task="在桌面上花一朵花", mode="step")
+                assert created["capabilities"]["max_actions"] == 8
+                image = Image.new("RGB", (1280, 800), "white")
+                obs_seq, _, _ = await client.send_frame(image, screen_size=(1280, 800))
+                await client.request_turn(obs_seq=obs_seq, step=1)
+                events = []
+                while True:
+                    event = await client.next_event(timeout=HANG_S)
+                    assert event is not None
+                    events.append(event)
+                    if event["type"] in {"turn.completed", "turn.failed"}:
+                        break
+                actions = [event for event in events if event["type"] == "action"]
+                assert len(actions) == 7
+                assert [event["action"]["type"] for event in actions] == ["ink"] * 7
+                assert events[-1]["type"] == "turn.completed"
+                assert events[-1]["action_count"] == 7
+                await client.close()
+
+    asyncio.run(scenario())
+
+
+def test_qwen4_local_compact_repair_quirks():
+    from openskydive.gateway.qwen4 import _repair_local_compact_text
+
+    raw = chr(10).join([
+        "think: 标出浏览器图标。",
+        "review 60 678 1200",
+        "annotate arrow 200 676 58 676 label=browser",
+        "arrow 100 100 200 200 color=#ff0000",
+    ])
+    fixed = _repair_local_compact_text(raw)
+    profile = build_profile(
+        format="compact", coord_space=COORDINATE_SPACE,
+        supported_action_types=CANONICAL_ACTION_TYPES, confidence=True, max_actions=8,
+    )
+    parsed = parse_response_v2(fixed, profile, frame=(1280, 800))
+    assert [action["type"] for action in parsed.actions] == ["review", "annotate", "annotate"]
+    assert parsed.actions[0]["x"] == 60 and parsed.actions[0]["y"] == 678
+    assert parsed.actions[0]["duration_ms"] == 1200
+    assert parsed.actions[1]["shape"] == "arrow"
+    assert parsed.actions[2]["shape"] == "arrow"
+
+
+def test_qwen4_local_compat_repairs_quirk_response(monkeypatch):
+    monkeypatch.setenv("OPENSKYDIVE_QWEN4_LOCAL_COMPAT", "1")
+    raw = chr(10).join([
+        "think: 标出浏览器图标。",
+        "review 60 678 1200",
+        "annotate arrow 200 676 58 676 label=browser",
+    ])
+
+    async def scenario():
+        async with engine(raw, max_actions=8) as (make, calls, _):
+            adapter = make()
+            events = await _turn(adapter, _frame())
+            actions = [event.data["action"] for event in events if event.kind == "action"]
+            assert [a["type"] for a in actions] == ["review", "annotate"]
+            assert actions[0]["duration_ms"] == 1200
+            assert actions[1]["shape"] == "arrow"
+
+    asyncio.run(scenario())

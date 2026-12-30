@@ -852,6 +852,7 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     ["held_input_conflict", /input was blocked.*complete shortcut/],
     ["display_unavailable", /main display and scaling/],
     ["capture_unavailable", /frame was withheld/],
+    ["capture_failed", /screen capture failed/], ["capture_moving", /kept moving during capture/],
     ["gateway_lost", /gateway connection dropped.*Check/],
     ["rate_limited", /busy.*try again later/],
     ["guide_repeated", /repeated marking.*No application/],
@@ -874,7 +875,9 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
   assert.match(timeline.at(-1).text, /page reloaded or changed.*old action was blocked/);
   for (const [code, hint] of [
     ["confirmation_required", /confirm or deny button/], ["confirmation_invalid", /expired/],
-    ["capture_unavailable", /frame was withheld/], ["display_unavailable", /main display and scaling/],
+    ["capture_unavailable", /frame was withheld/], ["capture_failed", /screen capture failed/],
+    ["capture_moving", /kept moving during capture/],
+    ["display_unavailable", /main display and scaling/],
   ]) {
     client.handleMessage({ type: "error", code, message: "private detail" });
     assert.match(timeline.at(-1).text, hint);

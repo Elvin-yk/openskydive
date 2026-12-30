@@ -38,7 +38,7 @@ from .base import ActionResult, Runtime, sanitize_overlay_snapshot
 from .overlay import ScreenOverlay
 from .overlay_engine import OverlayEngine
 from .permissions import linux_session, mac_access, mac_capture, mac_size
-from .windows_capture import CaptureUnavailable, WindowsCapture
+from .windows_capture import CaptureFailed, CaptureUnavailable, WindowsCapture
 from .windows_display import DisplayUnavailable, Layout, current_layout
 from .windows_display import enable_dpi_awareness as _enable_dpi_awareness
 from .windows_text import NotepadRange, notepad_range, short_document_text
@@ -576,7 +576,7 @@ class RealRuntime(Runtime):
             if pid:
                 return self._capture_shell(layout, pid)
             if "OPENSKYDIVE_SHELL_PID" in os.environ:
-                raise CaptureUnavailable()
+                raise CaptureFailed()
             self._bind_capture(layout)
             image = self._capture_windows()
             if image.size != layout.size or self.display_layout() != layout:
@@ -595,7 +595,7 @@ class RealRuntime(Runtime):
     def _capture_shell(self, layout: Layout, pid: int) -> Image.Image:
         """Keep the same exclusion boundary for models, local previews and recorders."""
         before = self._shell_windows()
-        for _ in range(3):
+        for attempt in range(3):
             image = self._isolated.grab(layout, pid, before.handles)
             after = self._shell_windows()
             if (_shell_pid() != pid or self.display_layout() != layout
@@ -608,6 +608,8 @@ class RealRuntime(Runtime):
                 image.info["_client_obstructions"] = after.masks
                 return image
             before = after
+            if attempt < 2:
+                time.sleep(0.03)
         raise DisplayUnavailable(client_moving=True)
 
     @staticmethod
@@ -682,6 +684,8 @@ class RealRuntime(Runtime):
                 or not (_user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TRANSPARENT))
 
     def input_obscured(self, action: Action, frame: Image.Image | None = None) -> bool:
+        if not getattr(self, "safety_guards_enabled", True):
+            return False
         anchor = mark_anchor(action)
         if anchor is None and action.type not in {
             "click", "right_click", "double_click", "middle_click",
@@ -785,7 +789,7 @@ class RealRuntime(Runtime):
     def _capture_windows(self) -> Image.Image:
         # Raw desktop capture is only available to a standalone runtime.
         if "OPENSKYDIVE_SHELL_PID" in os.environ:
-            raise CaptureUnavailable()
+            raise CaptureFailed()
         # The Win32 input origin and the overlay are bound to the primary
         # monitor. DXGI output zero and the first enumerated MSS display can
         # both be secondary monitors, including ones at negative origins.

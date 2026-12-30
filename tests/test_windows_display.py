@@ -228,7 +228,7 @@ def test_unavailable_geometry_never_leaks_a_request_or_dispatches_an_old_control
             assert len(script.requests) == int(case == "native")
             if case == "moving_client":
                 errors = [e["data"]["code"] for e in result["events"] if e["type"] == "error"]
-                assert errors == ["client_obscured"]
+                assert errors == ["capture_moving"]
             if case == "native":
                 assert checks == [True, False]
             else:

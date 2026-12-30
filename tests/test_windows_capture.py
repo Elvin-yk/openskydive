@@ -68,6 +68,22 @@ def test_select_by_build_then_exclusion_support_only(monkeypatch, build, probe, 
     assert calls == expected
 
 
+def test_select_falls_back_when_wgc_dependency_is_missing(monkeypatch):
+    calls = []
+
+    @contextmanager
+    def mag(rect):
+        assert rect == (0, 0, 2, 1)
+        calls.append("magnification")
+        yield "magnification"
+
+    monkeypatch.setitem(sys.modules, "openskydive.backends.windows_wgc", None)
+    monkeypatch.setitem(sys.modules, "openskydive.backends.windows_magnification", SimpleNamespace(Magnifier=mag))
+    with ExitStack() as stack:
+        assert capture._select(26100, LAYOUT, stack) == "magnification"
+    assert calls == ["magnification"]
+
+
 @pytest.mark.parametrize("case", ["changed", "replaced", "wrong_size", "layout", "pid", "error"])
 def test_only_stable_filtered_pixels_leave_the_shell(monkeypatch, case):
     monkeypatch.setattr(real, "IS_WIN", True)
@@ -142,12 +158,36 @@ def test_worker_verifies_desktop_and_window_lifetime_on_both_sides(monkeypatch, 
     elif case == "layout":
         expected = b"layout"
     elif case == "error":
-        expected = b"failed/magnification"
+        expected = b"failed/magnification/RuntimeError"
     elif case == "hresult":
         expected = b"failed/wgc/80070005"
     else:
-        expected = b"failed/desktop"
+        expected = b"failed/desktop/CaptureUnavailable"
     pipe.send_bytes.assert_called_once_with(expected)
+
+
+@pytest.mark.parametrize("status,code", [
+    (b"failed/desktop/CaptureUnavailable", "capture_unavailable"),
+    (b"failed/setup/ModuleNotFoundError", "capture_failed"),
+    (b"failed/wgc/80070005", "capture_failed"),
+    (b"failed/magnification/RuntimeError", "capture_failed"),
+    (b"unexpected-status", "capture_failed"),
+])
+def test_capture_status_separates_lock_screen_from_backend_failure(status, code):
+    instance = capture.WindowsCapture()
+    pipe = Mock()
+    pipe.poll.return_value = True
+    pipe.recv_bytes.return_value = status
+    instance._pipe = pipe
+    instance._process = None
+    instance._key = (LAYOUT, 91)
+    instance._pixels = (ctypes.c_ubyte * 8)()
+    with pytest.raises(capture.CaptureUnavailable) as stopped:
+        instance.grab(LAYOUT, 91, WINDOWS)
+    assert stopped.value.code == code
+    assert isinstance(stopped.value, capture.CaptureFailed) == (code == "capture_failed")
+    assert instance._pipe is None
+    assert instance._pixels is None
 
 
 @pytest.mark.parametrize("fault", [None, "crash", "timeout", "failed", "unknown"])

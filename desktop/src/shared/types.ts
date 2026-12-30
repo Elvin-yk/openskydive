@@ -328,6 +328,11 @@ export interface GatewayModelIdentity {
   output?: GatewayModelOutput;
   features?: GatewayModelFeatures;
   planned_attachments?: Record<string, string>;
+  s6_export?: {
+    repo?: string; adapter?: string; mtp1?: string; confidence?: string;
+    calibration_n_actions?: number[]; audio_crosslink?: string; rl?: string; status?: string;
+    [key: string]: unknown;
+  };
   [key: string]: unknown;
 }
 

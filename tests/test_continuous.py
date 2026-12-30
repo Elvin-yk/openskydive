@@ -616,7 +616,7 @@ def test_continuous_drawing_cannot_send_an_unstable_capture():
             result = await asyncio.wait_for(engine.run_task("Draw a flower"), HANG_S)
             assert result["status"] == "error" and not probe.frames and not probe.goals
             errors = [e["data"]["code"] for e in result["events"] if e["type"] == "error"]
-            assert errors == ["client_obscured"]
+            assert errors == ["capture_moving"]
             runtime.execute.assert_not_awaited()
 
     asyncio.run(run())

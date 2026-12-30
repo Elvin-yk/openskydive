@@ -4,6 +4,7 @@ import {
   activeGateway, API_SERVICES, architectureFor, cannotTranscribe, catalogNotice, changeProfile, checkApi, connectionDraft, draftVoice,
   isLoopbackUrl, isVisualGatewayProfile, LOCAL_ASR, LOCAL_CONTINUOUS, LOCAL_GATEWAY, supportsSplitTools,
   localAKindOf, localAsrFields, ownApi, savedApiKey, savedSpeechKey, serviceForKey, serviceOf, supportsSharedStt, uiModeOf, usesLocalAsr,
+  QWEN4_S6_EXPORT, QWEN4_S6_REPO, isQwen4Profile,
   visualProfileLabel, voiceChoices, type ApiService, type ConnectionDraft, type LocalAKind, type UiMode,
 } from "../shared/connection";
 import { defaultVoiceLanguage, LANGUAGES, t, UI_LANGUAGE } from "../shared/i18n";
@@ -426,6 +427,7 @@ export function GatewayFields({ saved, draft, update }: Editor) {
       <p>{draft.profile === "continuous"
         ? t("While the microphone is on, the desktop is streamed to this gateway, including before you speak and between tasks. Turn off the microphone or use emergency stop to end the stream. With keyboard input only, it streams during tasks.")
         : t("Enter the OpenSkydive gateway address. The gateway sets the model, Compact or JSON output, and caching.")}</p>
+      {isQwen4Profile(draft.profile) && <p>{t("S6 export: {repo} · {bundle}", { repo: QWEN4_S6_REPO, bundle: QWEN4_S6_EXPORT })}</p>}
     </>
   );
 }

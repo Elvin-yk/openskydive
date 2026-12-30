@@ -893,6 +893,7 @@ def build_default_registry(
                     os.environ.get("OPENSKYDIVE_QWEN4_REASONING_EFFORT", "off").strip().lower() or "off"
                 ),
                 max_fps=max(1, min(30, int(settings.fps or 4))),
+                crosslink_audio=_env_flag("OPENSKYDIVE_QWEN4_CROSSLINK", False),
             )
         )
         return registry
