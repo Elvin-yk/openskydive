@@ -734,6 +734,23 @@ def test_move_interpolation_and_instant_mode(monkeypatch):
     assert fake.cursor_calls == [(5, 6)]
 
 
+@pytest.mark.parametrize("button,vk", [("left", 1), ("right", 2), ("middle", 4)])
+def test_windows_only_excludes_the_owned_button_from_takeover(monkeypatch, button, vk):
+    rt = make_runtime()
+    capture_inputs(monkeypatch)
+    down = {vk}
+    monkeypatch.setattr(real, "_user32", SimpleNamespace(GetAsyncKeyState=lambda key: 0x8000 if key in down else 0))
+    assert rt.mouse_button_down()
+    rt._win_button_down(button, None)
+    assert not rt.mouse_button_down()
+    for other in {1, 2, 4, 5, 6} - {vk}:
+        down.add(other)
+        assert rt.mouse_button_down()
+        down.remove(other)
+    rt._win_button_up(button)
+    assert rt.mouse_button_down()
+
+
 def test_click_aborts_on_mid_move_mouse_takeover(monkeypatch):
     monkeypatch.setattr(real, "time", FakeTime())
     calls = capture_inputs(monkeypatch)
@@ -760,7 +777,8 @@ def test_click_aborts_on_mid_move_mouse_takeover(monkeypatch):
     assert len(fake.cursor_calls) == 2
 
 
-def test_drag_releases_button_on_mid_drag_mouse_takeover(monkeypatch):
+@pytest.mark.parametrize("takeover", ["movement", "other_button"])
+def test_drag_releases_button_on_mid_drag_mouse_takeover(monkeypatch, takeover):
     monkeypatch.setattr(real, "time", FakeTime())
     calls = capture_inputs(monkeypatch)
     fake = FakeUser32()
@@ -771,9 +789,14 @@ def test_drag_releases_button_on_mid_drag_mouse_takeover(monkeypatch):
 
     def fake_set(x, y):
         fake.cursor_calls.append((x, y))
-        cursor_state[0] = (800, 800) if len(fake.cursor_calls) >= 2 else (x, y)
+        cursor_state[0] = (800, 800) if takeover == "movement" and len(fake.cursor_calls) >= 2 else (x, y)
         return 1
 
+    def button_state(vk):
+        other_pressed = takeover == "other_button" and vk == 2 and len(fake.cursor_calls) >= 2
+        return 0x8000 if vk == 1 or other_pressed else 0
+
+    fake.GetAsyncKeyState = button_state
     fake.SetCursorPos = fake_set
     rt._cursor_pos_win = lambda: cursor_state[0]
 
@@ -784,6 +807,7 @@ def test_drag_releases_button_on_mid_drag_mouse_takeover(monkeypatch):
     )
     assert not result.ok
     assert result.cancelled
+    assert len(fake.cursor_calls) == 2
     flags = [item[1] for call in calls for item in call if item[0] == "mouse"]
     assert flags == [real.MOUSEEVENTF_LEFTDOWN, real.MOUSEEVENTF_LEFTUP]
 

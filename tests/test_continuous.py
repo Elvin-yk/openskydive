@@ -1603,6 +1603,12 @@ def test_continuous_speech_interrupt_steers_same_session_without_goal_clear(text
             probe.reply = {"action": {"type": "done", "text": "steered"}}
             await state(ws, "speaking", utterance="steer1")
             await state(ws, "listening")
+            # A recognizer can send silence long before it has a transcript.
+            await ws.send_json({"type": "task", "source": "voice", "revision": 0,
+                                "utterance": "wrong", "text": "unrelated"})
+            assert "Expired" in (await receive_type(ws, "error"))["message"]
+            assert not engine._speech_waiting.is_set() and not engine._continuous.speaking
+            assert len(probe.goals) == 1 and not engine.runtime.execute.called
             await ws.send_json({
                 "type": "task", "source": "voice", "revision": 0, "utterance": "steer1", "text": text,
             })
@@ -1611,6 +1617,147 @@ def test_continuous_speech_interrupt_steers_same_session_without_goal_clear(text
             assert result["session_id"] == orig_sid
             assert len(probe.goals) >= 2
             assert any(text in msgs for msgs in probe.guidance)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("endpoint", [False, True])
+def test_missing_continuous_correction_stops_goal_and_late_final_cannot_start_or_steer(monkeypatch, endpoint):
+    monkeypatch.setattr("openskydive.agent._SPEECH_FINAL_TIMEOUT_S", 0.15)
+
+    async def run():
+        async with (deployment(native=False) as (url, probe, _),
+                    daemon(url, "stream", stt_base_url=url, policy="balanced") as (engine, ws, _)):
+            await state(ws, "listening")
+            await receive_type(ws, "voice_state")
+            probe.hold.set()
+            original = asyncio.create_task(engine.run_task("Original goal"))
+            await wait_until(probe.decoding.is_set)
+            await state(ws, "speaking", utterance="lost")
+            if endpoint:
+                await state(ws, "listening")
+            await wait_until(lambda: not engine._speech_waiting.is_set())
+            probe.hold.clear()
+            result = await asyncio.wait_for(original, HANG_S)
+            assert (result["status"], result["stop_reason"]) == ("stopped", "speech_timeout")
+            assert not engine.runtime.execute.called and len(probe.goals) == 1
+            assert engine._continuous.listening and not engine._continuous.speaking
+            late = dict(type="task", source="voice", revision=0, utterance="lost", text="Old correction")
+            await ws.send_json(late)
+            assert "Expired" in (await receive_type(ws, "error"))["message"]
+            assert not engine.active and engine.session.id == result["session_id"]
+
+            probe.hold.set()
+            probe.decoding.clear()
+            probe.reply = {"action": {"type": "done", "text": "complete"}}
+            replacement = asyncio.create_task(engine.run_task("Different goal"))
+            await wait_until(probe.decoding.is_set)
+            await ws.send_json(late)
+            assert "Expired" in (await receive_type(ws, "error"))["message"]
+            assert engine.session.revision == 0
+            probe.hold.clear()
+            assert (await asyncio.wait_for(replacement, HANG_S))["status"] == "done"
+            assert len(probe.goals) == 2 and not any(probe.guidance)
+
+            # A new recognized phrase still works without a local onset signal.
+            await state(ws, "speaking", utterance="fresh")
+            await state(ws, "listening")
+            await ws.send_json(dict(late, utterance="fresh", text="Fresh goal"))
+            await wait_until(lambda: len(probe.goals) == 3 and not engine.active)
+            assert probe.goals[-1][0] == "Fresh goal"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("change", ["revision", "session", "disconnect", "late_onset"])
+def test_continuous_correction_is_bound_to_original_goal_and_revision(change):
+    async def run():
+        async with (deployment(native=False) as (url, probe, gw),
+                    daemon(url, "stream", stt_base_url=url, policy="balanced") as (engine, ws, _)):
+            await state(ws, "listening")
+            await receive_type(ws, "voice_state")
+            probe.hold.set()
+            original = asyncio.create_task(engine.run_task("Original goal"))
+            await wait_until(probe.decoding.is_set)
+            if change == "late_onset":
+                await ws.send_json({"type": "speech_interrupt", "revision": 0})
+            else:
+                await state(ws, "speaking", utterance="old")
+                if change != "session":  # The user can cancel before the endpoint.
+                    await state(ws, "listening")
+            await ws.send_json({"type": "ping"})
+            await receive_type(ws, "pong")
+            assert not engine._speech_waiting.is_set()
+            if change == "disconnect":
+                await ws.close()
+                result = await asyncio.wait_for(original, HANG_S)
+                assert result["stop_reason"] == "microphone_disconnected"
+                await wait_until(lambda: not gw.sessions and engine._continuous is None)
+                assert not engine.runtime.execute.called
+                return
+
+            probe.decoding.clear()
+            probe.reply = {"action": {"type": "done", "text": "complete"}}
+            if change in {"session", "late_onset"}:
+                await engine.stop("user", keep_listening=True)
+                assert (await original)["status"] == "stopped"
+                assert engine._continuous.listening and not engine._continuous.speaking
+                current = asyncio.create_task(engine.run_task("New task"))
+            else:
+                assert await engine.send_message("New typed guidance")
+                current = original
+            await wait_until(probe.decoding.is_set)
+            revision = engine.session.revision
+            if change == "late_onset":
+                await state(ws, "speaking", utterance="old")
+                await state(ws, "listening")
+            await ws.send_json(dict(type="stop", reason="voice_stop", revision=0,
+                                    utterance="old", keep_listening=True))
+            assert (await receive_type(ws, "error"))["code"] == "voice_stop_stale"
+            await ws.send_json(dict(type="task", source="voice", revision=0,
+                                    utterance="old", text="Old correction"))
+            assert "Expired" in (await receive_type(ws, "error"))["message"]
+            assert engine.session.revision == revision
+            probe.hold.clear()
+            assert (await asyncio.wait_for(current, HANG_S))["status"] == "done"
+            assert all("Old correction" not in guidance for guidance in probe.guidance)
+            assert not engine.runtime.execute.called
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("voice, phase", [("stream", "partial"), ("gateway", "final"), ("stream", "legacy")])
+def test_continuous_voice_stop_is_scoped_to_the_current_utterance_and_owner(voice, phase):
+    async def run():
+        async with (deployment(native=False) as (url, probe, _),
+                    daemon(url, voice, stt_base_url=url) as (engine, ws, http)):
+            await state(ws, "listening")
+            await receive_type(ws, "voice_state")
+            probe.hold.set()
+            task = asyncio.create_task(engine.run_task("Original goal"))
+            await wait_until(probe.decoding.is_set)
+            await state(ws, "speaking", utterance="current")
+            if phase == "final":
+                await state(ws, "listening")
+            stop = dict(type="stop", reason="voice_stop", keep_listening=True)
+            scoped = dict(stop, revision=0, utterance="current")
+            for invalid in (dict(stop, utterance="current"), dict(scoped, revision=False),
+                            dict(scoped, revision=1), dict(scoped, utterance="earlier"),
+                            dict(scoped, session_id="other"), dict(scoped, reply_revision=1)):
+                await ws.send_json(invalid)
+                assert (await receive_type(ws, "error"))["code"] == "voice_stop_stale"
+            async with http.ws_connect("/ws?frames=0") as other:
+                await other.send_json(scoped)
+                assert (await receive_type(other, "error"))["code"] == "voice_stop_stale"
+            assert engine.active and not engine._speech_waiting.is_set()
+            assert engine._continuous.speaking == (phase != "final")
+            await ws.send_json(stop if phase == "legacy" else scoped)
+            result = await asyncio.wait_for(task, HANG_S)
+            assert result["status"] == "stopped" and result["stop_reason"] == "voice_stop"
+            assert engine._continuous.listening and not engine._continuous.speaking
+            assert not engine.runtime.execute.called
+            await ws.send_json(scoped)
+            assert (await receive_type(ws, "error"))["code"] == "voice_stop_stale"
 
     asyncio.run(run())
 

@@ -469,7 +469,7 @@ def test_agent_post_done_drain_and_speech_reset():
                 assert out == "done"
                 fake_gw.cancel_turn.assert_awaited()
 
-                # Continuous speech_ended(pcm=False) sets _speech_waiting and begin_speech failure resets speaking.
+                # Silence alone cannot resume the old goal. Native speech failure resets speaking.
                 live = types.SimpleNamespace(
                     speaking=True,
                     listening=True,
@@ -481,7 +481,7 @@ def test_agent_post_done_drain_and_speech_reset():
                 engine._speech_waiting.clear()
                 await engine.speech_ended(pcm=False)
                 assert live.speaking is False
-                assert engine._speech_waiting.is_set()
+                assert not engine._speech_waiting.is_set()
                 live.plan.voice = "native"
                 with pytest.raises(RuntimeError, match="boom"):
                     await engine.speech_started(pcm=True)

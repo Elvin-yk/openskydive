@@ -105,7 +105,7 @@ also return successful HTTP responses at the selected service.
    The observation token binds the viewport to the current main-frame navigation. Even a same-URL reload retires the old proposal and frame cache. A fresh screenshot must complete within the new navigation before the stream can supply observations again ([D143](DECISIONS.md#d143--2026-12-23--pin-isolated-browser-observations-across-navigation)).
 4. For an explicit single-target annotation, display one marker or ask for clarification. Empty completion is an error. Location questions can still receive text answers. For selection-only tasks, block recognized deletion and external-send risks. After dispatching a recognized single text entry, allow only review, clarification, or termination. End an assisted Windows single-click request on its first dispatch receipt and leave the effect unverified. See [safety limits](SAFETY.md).
 5. Keep overall `verification=unknown` separate from local `text_verification` and `control_verification`. The test process checks final state independently. A local state check cannot certify the rest of the application.
-6. A failed input receipt ends autonomous execution. With loop protection on, four consecutive identical actions within 16 px on an unchanged screen stop the task (exempting `scroll`, `wait`, `noop`, `done`, `ask`, `annotate`, and navigation/editing keys). Post-model UIA target-conflict, pixel-patch, and window-title equality gates were removed in [D179](DECISIONS.md#d179--2026-12-24--remove-post-model-uiapixel-blockers-slim-taskscope-and-disconnect-dead-acceleration-hooks).
+6. A failed input receipt ends autonomous execution. With loop protection on, the fourth identical proposal within the same instruction normally stops the task. Scrolls, waits, no-ops, completion, questions, annotations and navigation/editing keys are exempt. Clicks compare the effective button and count with a 16 px position tolerance. A run of single left clicks can reach eight when each fresh observation shows a substantially different view from every prior view in that run. The controller compares small grayscale samples in task memory only. This heuristic limits repeated input and cannot verify completion or confer permission. Post-model UIA target-conflict, pixel-patch, and window-title equality gates were removed in [D179](DECISIONS.md#d179--2026-12-24--remove-post-model-uiapixel-blockers-slim-taskscope-and-disconnect-dead-acceleration-hooks).
 7. A refusal ends the task as `stopped` with `action_declined` or `safety_blocked` after reporting the rejected action. Discard the rest of the proposal and close the model turn. An explicit request for a marker, clarification or a fresh observation follows the corresponding review path. Drop an unanswered question if a correction or stop arrives while publishing the waiting state. See [D129](DECISIONS.md#d129--2026-12-23--end-execution-after-rejection-or-a-safety-block).
 
 A read-only task accepts only annotations, questions and answers.
@@ -337,6 +337,13 @@ capacity for monitoring. These are independent of GPU batch sizing.
 
 ## 3. Continuous sessions
 
+With separate speech recognition, the onset of speech pauses the active goal.
+Silence ends the utterance. Only accepted steering can resume the goal.
+If the wait for a correction times out after 12 seconds, the task stops.
+Spoken stops and finals carry the utterance ID. The service checks the
+connection and the goal revision captured at onset. Native audio follows
+its own endpoint handling.
+
 [ContinuousTurns](../openskydive/client/continuous.py) owns the frame pump. The [agent](../openskydive/agent.py) owns task scope, approvals, corrections and dispatch for both architectures. A typed request or final transcript can withdraw an action and ask for a marker in one utterance. [Task scope](../openskydive/client/scope.py) retains the original request for display and safety checks while directing the planner to the explicit read-only replacement. A listening session may outlive several goals. No session is opened by merely saving settings. A connection test negotiates capabilities with an empty session and sends no pixels or PCM.
 
 When the Windows desktop launches its own real runtime, [ordinary startup](../desktop/README.md#ordinary-desktop-startup) and the [remote launchers](decisions/2026-12-28-remote-launchers.md) allow remote viewers and recording tools to see the orb, annotations and Settings. The setup guide needs separate consent. The [tray](decisions/2026-12-27-include-settings-in-remote-visibility.md) switches window-wide protection for the current launch. [Explicit launch flags](VLLM.md#remote-desktop-visibility) select individual windows. Attaching to an existing daemon retains private defaults. macOS offers the same switch in its menu bar item, starts private and [remembers the choice](decisions/2026-12-29-remember-remote-visibility-on-macos.md).
@@ -432,6 +439,19 @@ A native fast model may produce an `IntentCandidate` such as “mark the file on
 5. Use `ask` and a local pause for initial handoffs. Translate the training label `<ESCALATE>` to an internal event at the adapter. Keep it outside the `actions.v3.1` vocabulary. New gateway semantics require capability negotiation and compatibility tests.
 
 ## 5. Actions, controls, and execution
+
+The [interruption rules](decisions/2026-12-30-scope-interruptions-to-user-intent.md)
+preserve explicit stop commands while allowing phrases such as “画一个停车场”.
+The HUD waits for confirmation before reporting a manual stop. If the socket
+cannot confirm it, the HUD can stop that same task over authenticated local
+HTTP. Disconnecting clears queued spoken drawing edits. A recent drawing
+needs a recognizable edit or follow-up before the controller assigns a new
+request to it. Other tasks can proceed with the drawing still on screen.
+
+After pointer input, the controller accounts for its requested position
+and continues watching physical events. Windows button polling excludes
+buttons the controller holds. The physical input hook and other buttons
+can still signal a takeover.
 
 Policy prompts describe the command grammar and coordinate space without a worked click from a desktop fixture. The shared Compact prompt is used at serving time and when building new training examples. Restart the worker after editing it so the cached system prefix matches the prompt. See [D044](DECISIONS.md#d044--2026-12-17--remove-worked-desktop-answers-from-policy-prompts).
 

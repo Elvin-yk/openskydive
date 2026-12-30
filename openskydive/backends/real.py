@@ -1249,7 +1249,12 @@ class RealRuntime(Runtime):
         fn = getattr(_user32, "GetAsyncKeyState", None)
         if fn is None:
             return False
-        for vk in (0x01, 0x02, 0x04, 0x05, 0x06):  # Left, right, middle and both auxiliary buttons.
+        # GetAsyncKeyState also reports our own injected presses. The physical
+        # hook still detects a new user press, even on the same button.
+        _, held = self._held_state()
+        for vk, button in ((0x01, "left"), (0x02, "right"), (0x04, "middle"), (0x05, "x1"), (0x06, "x2")):
+            if button in held:
+                continue
             try:
                 if int(fn(vk)) & 0x8000:
                     return True
@@ -1476,14 +1481,13 @@ class RealRuntime(Runtime):
         expected: tuple[int, int] | None,
         *,
         threshold: int = 12,
-        check_buttons: bool = True,
         start_phys_seq: int | None = None,
     ) -> None:
         if start_phys_seq is not None and start_phys_seq >= 0:
             cur_seq = self.physical_mouse_seq()
             if cur_seq > start_phys_seq:
                 raise _MouseTakeoverError("Mouse takeover detected (physical mouse input).")
-        if check_buttons and self._mouse_button_down_win():
+        if self._mouse_button_down_win():
             raise _MouseTakeoverError("Mouse takeover detected (physical mouse button held).")
         if expected is None:
             return
@@ -1513,7 +1517,6 @@ class RealRuntime(Runtime):
             self._check_cursor_takeover_win(
                 None,
                 threshold=takeover_threshold,
-                check_buttons=True,
                 start_phys_seq=start_seq,
             )
         if speed <= 0:
@@ -1542,14 +1545,12 @@ class RealRuntime(Runtime):
                 self._check_cursor_takeover_win(
                     expected,
                     threshold=takeover_threshold,
-                    check_buttons=True,
                     start_phys_seq=start_seq,
                 )
         if takeover_guard:
             self._check_cursor_takeover_win(
                 expected,
                 threshold=takeover_threshold,
-                check_buttons=True,
                 start_phys_seq=start_seq,
             )
         move(x, y)
@@ -2092,7 +2093,6 @@ class RealRuntime(Runtime):
                             self._check_cursor_takeover_win(
                                 (tx, ty),
                                 threshold=16,
-                                check_buttons=False,
                                 start_phys_seq=start_phys_seq,
                             )
                 finally:

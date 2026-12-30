@@ -292,11 +292,51 @@ test("a spoken stop carries the original session and revision while keyboard sto
   client.stop("voice_stop", true, { state: "waiting_user", session_id: "old", revision: 3 });
   client.stop("voice_stop", false, { state: "idle", session_id: null });
   client.stop("hotkey");
+  client.stop("voice_stop", true, null, "correction");
   assert.deepEqual(messages, [
     { type: "stop", reason: "voice_stop", keep_listening: true, revision: 17, session_id: "old", reply_revision: 3 },
     { type: "stop", reason: "voice_stop", revision: 17, session_id: null },
     { type: "stop", reason: "hotkey" },
+    { type: "stop", reason: "voice_stop", keep_listening: true, revision: 17, utterance: "correction" },
   ]);
+});
+
+test("manual stop waits for confirmation and never retries against a newer task", async t => {
+  const timeline = [], callbacks = [], requests = [];
+  t.mock.method(globalThis, "setTimeout", fn => { callbacks.push(fn); return 1; });
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push([url, options.method, options.headers.Authorization]);
+    return { ok: true, json: async () => ({ stopped: true, session_id: "original" }) };
+  });
+  const client = new DaemonClient("http://localhost", "ws://localhost/ws", {
+    onTimeline: item => timeline.push(item), onStatusPatch() {}, onOverlay() {},
+  }, "test-token");
+  const event = (type, session_id) => client.handleMessage({
+    type: "event", event: { type, data: { session_id, state: "running", reason: "hotkey" } },
+  });
+  assert.equal(client.stopManually("hotkey"), false);
+  event("state", "original");
+  assert.equal(client.stopManually("hotkey"), true);
+  assert.deepEqual(timeline, []);
+  await callbacks.shift()();
+  assert.deepEqual(requests, [["http://localhost/api/sessions/original/stop", "POST", "Bearer test-token"]]);
+  assert.equal(timeline.at(-1).text, "Task stopped");
+  client.ready = true;
+  client.send = () => true;
+  client.stopManually("hotkey");
+  event("stop_requested", "original");
+  assert.equal(timeline.length, 1);
+  event("stopped", "original");
+  assert.equal(timeline.length, 2);
+  await callbacks.shift()();
+  assert.equal(requests.length, 1);
+  client.stopManually("hotkey");
+  event("state", "new");
+  await callbacks.shift()();
+  assert.equal(requests.length, 1);
+  client.stopManually("hotkey");
+  await callbacks.shift()(); // Even a successful response needs the right ID.
+  assert.equal(timeline.at(-1).code, "stop_unconfirmed");
 });
 
 test("a voice stop is confirmed only by the daemon after it stops the task", () => {
@@ -334,6 +374,10 @@ test("only complete quoted literals hide stop commands, including in partial tra
 });
 
 test("partial and final speech distinguish a button from a stop request", () => {
+  for (const text of ["画一个停车场", "画一个停", "悬停在按钮上", "请在图标上悬停一下", "不要停", "不要停下来", "别停下来",
+                      "draw stop sign", "draw stop", "don't stop", "Stop sign"]) {
+    for (const final of [false, true]) assert.equal(isVoiceStopCommand(text, final), false, text);
+  }
   for (const text of ["点击取消", "点击取消按钮。", "选择暂停", "打开停车场", "搜索暂停键", "输入取消",
                       "Click Stop", "click the Cancel button", "Press pause", "type stop", "点击“停止”", "点取消",
                       "按暂停", "输入“别动”", "type “hello, stop now”", "Click on the Stop",
@@ -341,10 +385,11 @@ test("partial and final speech distinguish a button from a stop request", () => 
                       "pause video", "pause the video", "pause music", "stop playback"]) {
     assert.equal(isVoiceStopCommand(text), false, text);
   }
-  for (const text of ["停止", "暂停一下！", "停停停。", "快停下", "别点取消", "不要动", "点击取消，停下！",
+  for (const text of ["停", "停止", "请停", "取消", "先暂停", "暂停一下！", "停停停。", "快停下", "别点取消", "不要动", "点击取消，停下！",
                       "暂停视频，停下！",
                       "Stop", "please stop", "Cancel", "abort", "freeze", "click here, stop now", "点击保存然后停",
-                      "click Save stop", "click the button then stop", "Please stop what you are doing", "点击保存快停"]) {
+                      "click Save stop", "click the button then stop", "Please stop what you are doing",
+                      "Stop what you're doing", "Stop what you’re doing", "点击保存快停"]) {
     assert.equal(isVoiceStopCommand(text), true, text);
   }
   // Compact fast-action output format survives draft creation and settings save round-trip.
@@ -381,8 +426,8 @@ test("partial and final speech distinguish a button from a stop request", () => 
     { type: "stop", reason: "user" },
   ]);
   const hudSrc = readFileSync(new URL("../src/hud/HudApp.tsx", import.meta.url), "utf8");
-  assert.ok(hudSrc.includes('stop("voice_stop", keepListening, origin)'));
-  assert.ok(hudSrc.includes('isVoiceStopCommand(text, Boolean(origin))'));
+  assert.ok(hudSrc.includes('stop("voice_stop", keepListening, origin, utterance)'));
+  assert.ok(hudSrc.includes('isVoiceStopCommand(text, Boolean(origin || utterance))'));
   assert.equal(hudSrc.includes('stopAll("voice_stop")'), false);
   for (const text of ["上。", "下下下", "右右右右！", "点击暂停", "打开浏览器", "打开Chrome", "点击Save", "搜索2048"]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), false);
   for (const text of ["", "嗯", "啊啊啊", "呃呃", "um", "不춰요.", "That是已经."]) assert.equal(isLikelyVoiceNoiseWhenIdle(text), true);
@@ -807,7 +852,7 @@ test("HUD distinguishes an abstention before input from an uncertain result afte
     ["rate_limited", /busy.*try again later/],
     ["guide_repeated", /repeated marking.*No application/],
     ["guide_only", /Nothing was clicked.*Go ahead.*input box/], ["read_only_task", /only to look or point/],
-    ["loop_guard", /repeated with no screen change/],
+    ["loop_guard", /Stopped to prevent a loop/],
     ["no_progress", /Two actions in a row/], ["repeated_click", /repeated click was blocked/],
     ["control_state_target", /nothing was clicked/], ["control_state_missing", /nothing was clicked/],
     ["control_state_unknown", /before clicking again/], ["control_state_mismatch", /isn't in the requested state/],

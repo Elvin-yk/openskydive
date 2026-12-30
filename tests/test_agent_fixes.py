@@ -409,6 +409,59 @@ def test_mouse_takeover_between_steps_discards_stale_key(movement):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("kind", ["middle_click", "mouse_down"])
+@pytest.mark.parametrize("user_event", [None, "movement", "physical_press"])
+def test_pointer_action_owns_its_motion_but_not_user_input(kind, user_event):
+    class Desktop(VirtualRuntime):
+        mode = "real"
+        sequence = 0
+
+        def physical_mouse_seq(self):
+            return self.sequence
+
+        async def execute(self, action, **kwargs):
+            result = await super().execute(action, **kwargs)
+            if action.type == kind:
+                # A real event can arrive after dispatch but before its receipt.
+                if user_event == "physical_press":
+                    self.sequence += 1
+                elif user_event == "movement":
+                    self._cursor = (900, 700)
+            return result
+
+    class TwoSteps(Provider):
+        async def stream_raw(self, ctx):
+            if not ctx.history:
+                yield json.dumps({"type": kind, "x": 120, "y": 120})
+            elif len(ctx.history) == 1:
+                yield '{"type":"mouse_up"}' if kind == "mouse_down" else '{"type":"key","keys":"tab"}'
+            else:
+                yield '{"type":"done"}'
+
+    async def scenario():
+        engine, runtime, store, events, control = make_engine(
+            settings=Settings(provider="mock", ui_settle=False, step_delay_ms=0),
+            runtime=Desktop(), provider=TwoSteps(),
+        )
+
+        async def on_event(event):
+            if event["type"] == "state" and event["data"].get("reason") == "mouse_takeover":
+                await engine.stop()
+
+        control["on_event"] = on_event
+        try:
+            result = await asyncio.wait_for(engine.run_task("Use the pointer and continue"), HANG_S)
+            assert result["status"] == ("stopped" if user_event else "done")
+            actions = [e["data"]["action"]["type"] for e in events if e["type"] == "action"]
+            assert actions == ([kind] if user_event else [kind, "mouse_up" if kind == "mouse_down" else "key", "done"])
+            assert not runtime.held_inputs()[1]
+        finally:
+            await engine.close()
+            store.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("move_after_approval", [False, True])
 def test_approval_click_is_not_takeover_but_subsequent_motion_is(move_after_approval):
     class Keys(Provider):

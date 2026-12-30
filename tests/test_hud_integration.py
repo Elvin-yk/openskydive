@@ -385,6 +385,64 @@ def test_open_socket_without_its_snapshot_cannot_start_input(monkeypatch, reconn
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("delivery", ["socket", "reconnecting", "unavailable"])
+def test_manual_emergency_stop_waits_for_confirmation(delivery):
+    async def scenario():
+        async with hud() as test:
+            page, engine = test.page, test.engine
+            test.model.hold = True
+            session = engine.start_task('Type "late"')
+            await asyncio.wait_for(test.model.inference.wait(), HANG_S)
+            await page.wait_for_function("rig.events.includes('observation')")
+            await page.keyboard.press("Escape")  # Show stop feedback on the compact HUD.
+            origin = await page.evaluate("location.origin")
+            entered, release = asyncio.Event(), asyncio.Event()
+            requests = []
+            stop = engine.stop
+
+            async def delayed_stop(*args, **kwargs):
+                entered.set()
+                await release.wait()
+                return await stop(*args, **kwargs)
+
+            async def fallback(route):
+                requests.append((route.request.method, route.request.url))
+                if delivery == "unavailable":
+                    entered.set()
+                    await release.wait()
+                    await route.abort()
+                else:
+                    await route.fallback()
+
+            await page.route("**/api/sessions/*/stop", fallback)
+            engine.stop = delayed_stop
+            try:
+                await page.evaluate("""async disconnect => {
+                    if (disconnect) await rig.disconnect();
+                    rig.stop({reason: "hotkey"});
+                }""", delivery != "socket")
+                await asyncio.wait_for(entered.wait(), HANG_S)
+                await page.get_by_text("Stop requested…", exact=True).wait_for()
+                assert engine.active
+                assert not await page.get_by_text("Task stopped", exact=True).count()
+            finally:
+                release.set()
+                engine.stop = stop
+            if delivery == "unavailable":
+                await page.get_by_role("alert").filter(has_text="Stop not confirmed. Check the desktop now.").wait_for()
+                await page.wait_for_function("document.querySelector('.pill-input')?.disabled === false")
+                assert engine.active
+                assert not await page.get_by_text("Task stopped", exact=True).count()
+            else:
+                await page.get_by_text("Task stopped", exact=True).wait_for()
+                assert engine.session.status == "stopped"
+                assert engine.stop_reason == ("hotkey" if delivery == "socket" else "user")
+                assert not test.desktop.notes_text
+            expected = [] if delivery == "socket" else [("POST", f"{origin}/api/sessions/{session}/stop")]
+            assert requests == expected
+    asyncio.run(scenario())
+
+
 async def _manual_close(test):
     """Wait for the peer to receive flush with no final or acknowledgement sent yet."""
     await start_speech(test)
@@ -865,7 +923,7 @@ def test_failed_clip_with_actionable_body_cannot_submit_or_fill_a_draft(transpor
 @pytest.mark.parametrize("words", [
     "取消勾选提醒", "Click Cancel", "Select stop.txt without opening it.",
     "不对，点击保存", "输入“我来操作”", "Select 不对.txt without opening it.",
-    "pause video", "暂停视频",
+    "pause video", "暂停视频", "画一个停车场", "悬停在按钮上", "不要停", "draw stop sign",
 ])
 def test_control_names_are_preserved_in_the_unsent_hud_draft(words):
     async def scenario():
@@ -1817,7 +1875,7 @@ def test_strict_whisper_resumed_pause_across_session_change_never_auto_sends():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("ending", ["done", "stop", "error"])
+@pytest.mark.parametrize("ending", ["done", "stop", "error", "disconnect"])
 def test_speech_during_a_drawing_waits_for_it(ending):
     """Changes said early run in order when the drawing is finished. Otherwise they never reach the desktop."""
     async def scenario():
@@ -1853,6 +1911,10 @@ def test_speech_during_a_drawing_waits_for_it(ending):
             if ending == "stop":
                 await test.speech.finish("停")
             else:
+                if ending == "disconnect":
+                    # Only drop the control socket. The HUD must invalidate the still-live speech stream.
+                    await page.evaluate("rig.sockets.find(socket => socket !== rig.audio).close()")
+                    await page.wait_for_function("document.querySelector('.pill-input').disabled")
                 release.set()
             if ending == "done":
                 await page.wait_for_function("rig.events.filter(e => e === 'done').length === 3")
@@ -1860,14 +1922,19 @@ def test_speech_during_a_drawing_waits_for_it(ending):
                 assert item["radius"] > 40 and item["x"] > 300
                 assert await test.draft.input_value() == ""
             else:
-                # What cannot be done any more is kept for the user after a failure, and dropped after "stop".
+                # Preserve a draft only for model failures. A disconnect or explicit stop clears the queue.
                 kept = "大一点, 往右一点" if ending == "error" else ""
                 while engine.state != "idle":
                     await asyncio.sleep(0.01)
+                if ending == "disconnect":
+                    await page.wait_for_function("document.querySelector('.pill-input').disabled === false")
                 await page.wait_for_function("text => (document.querySelector('.pill-input')?.value ?? '') === text", arg=kept)
                 await page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
                 assert await test.draft.input_value() == kept
-                assert engine.session is drawing and drawing.status == ("stopped" if ending == "stop" else "error")
+                expected = {"stop": "stopped", "disconnect": "done", "error": "error"}[ending]
+                assert engine.session is drawing and drawing.status == expected
+                assert await page.evaluate("rig.sent") == ["task"]
             assert len(test.model.tasks) == 1
-            assert await page.evaluate("rig.audio.readyState === WebSocket.OPEN")
+            expected_audio = "CLOSED" if ending == "disconnect" else "OPEN"
+            assert await page.evaluate("state => rig.audio.readyState === WebSocket[state]", expected_audio)
     asyncio.run(scenario())

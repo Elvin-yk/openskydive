@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
-from .scope import _withdrawal_words, _without_hesitation, names_the_desktop, standalone_withdrawal
+from .scope import _LITERAL, _withdrawal_words, _without_hesitation, names_the_desktop, standalone_withdrawal
 
 
 @dataclass(frozen=True)
@@ -362,6 +362,16 @@ _ALTERS = re.compile(
     r"换成|换个|改|变[成得大小]|涂|颜色|擦|去掉|拿掉|删|加上|加[一两几个点]|添|补|画|歪|移|挪|[大小粗细高低]一?点|"
     r"\b(?:make|change|turn|erase|remove|delete|add|recolor|colou?r|paint|move|give|fix|draw|put|bigger|smaller|thicker|thinner)\b", re.I,
 )
+# Without a named drawing, look for a visual change or a request to edit a detail.
+# Generic verbs such as "make", "give" and "change" also begin unrelated tasks.
+_VISUAL_EDIT = re.compile(
+    r"重画|补画|画[上得成]|描边|上色|涂|擦[掉除]|点上|[加添](?:上|个|点|[一两几][只顶根个朵条])|歪|"
+    r"[往向朝][左右上下](?:移|挪|滑)|[换改变调](?:[成为个].{0,5}色|整?颜色)|[变调加][粗细长短]|"
+    r"[大小粗细高低圆长短宽窄深浅亮暗红黄绿蓝]一?[点些]|"
+    r"\b(?:redraw|recolou?r|paint|erase|rounder|bigger|smaller|thicker|thinner|darker|lighter|brighter|"
+    r"(?:give|move) (?:it|them)|(?:remove|delete) its|add (?:an?|one|two|some)|"
+    r"(?:make|turn|change) .{1,32} (?:red|orange|yellow|green|blue|purple|pink|black|white|gr[ae]y|smile|round))\b",
+)
 _ADDS = re.compile(r"加|添|补|多画|再画|\b(?:add|give|draw|put)\b", re.I)
 
 
@@ -402,7 +412,7 @@ def drawing_request(
             unsure = unsure or number
     if not drawings or names_the_desktop(text) or standalone_withdrawal(text) or _QUESTION.search(text):
         return None
-    rest = text.translate(_SIMPLIFIED).lower()
+    rest = _LITERAL.sub("\ufffc", text).translate(_SIMPLIFIED).lower()
     named = 0
     for number, request in reversed(drawings):
         for name in drawing_names(request):
@@ -412,6 +422,6 @@ def drawing_request(
     # A keyboard that was drawn is not the one on the desk.
     if _COMPUTER.search(rest) or _OPERATES.match(rest.strip()):
         return None
-    if recent or unsure:
+    if unsure or (named and _ALTERS.search(rest)) or (recent and _VISUAL_EDIT.search(rest)):
         return DrawingRequest(unsure or named or last)
-    return DrawingRequest(named) if named and _ALTERS.search(rest) else None
+    return None

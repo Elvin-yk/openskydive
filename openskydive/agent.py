@@ -81,8 +81,10 @@ logger = logging.getLogger("openskydive.agent")
 
 Broadcaster = Callable[[dict[str, Any]], Awaitable[None]]
 
+_SPEECH_FINAL_TIMEOUT_S = 12.0
 ACTION_SPEED_PRESETS = {"deliberate": 600, "balanced": 1800, "fast": 5000}
 _SAFE_BURST_ARROW_KEYS = frozenset({"up", "down", "left", "right"})
+_MAX_ADVANCING_CLICKS = 8
 
 # The protocol uses done.text for both answers and completion acknowledgements.
 # Match only whole acknowledgements so even short results such as "4" survive.
@@ -155,6 +157,8 @@ class SessionInfo:
     pending_inspect_crop: tuple[int, int, int, int] | None = None
     consecutive_inspects: int = 0
     last_pointer_xy: tuple[int, int] | None = None
+    # Local only. Never include screen samples in history sent to a model.
+    click_views: list[bytes] = field(default_factory=list, repr=False)
 
     @property
     def drawing_edit(self) -> int | None:
@@ -926,6 +930,7 @@ class AgentEngine:
             session.drawing_request, session.drawing_changed = None, False
             self._drawing_focus_until = 0.0
         # Invalidate the old plan before yielding to any event listener.
+        speech_gen = self._speech_gen
         self._advance_revision(session)
         if self._recorder is not None:
             self._recorder.evidence.corrected(session.revision, "guidance")
@@ -950,7 +955,9 @@ class AgentEngine:
                 await self._continuous.steer_goal(text)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("continuous steer_goal failed: %s", exc)
-        self._speech_waiting.set()
+        # Another onset can arrive while a different client is sending guidance.
+        if self.session is session and self._speech_gen == speech_gen:
+            self._speech_waiting.set()
         if self.settings.memory_enabled:
             m = _MEMORY_RE.match(text)
             if m:
@@ -1063,9 +1070,15 @@ class AgentEngine:
     async def pause_for_speech(self) -> None:
         """Cancel the active continuous turn and await spoken steering without clearing the goal."""
         live = self._continuous
-        if live is None or not live.bound or not self.active or not isinstance(self._gateway_turns, ContinuousTurns):
+        if live is None or not self.active or self._cancel.is_set():
+            return
+        if not live.bound or self._gateway_turns is not live:
+            await self.stop("speech_onset", keep_listening=True)
             return
         self._speech_gen += 1
+        if not self._speech_waiting.is_set():
+            # The local onset and recognizer can both announce the same phrase.
+            return
         self._speech_waiting.clear()
         turn_id = self._active_turn_id
         self._interrupt_turn()
@@ -1082,7 +1095,7 @@ class AgentEngine:
         live.speaking = True
         capture_ms = int(time.monotonic() * 1000)
         if self.active:
-            if not pcm and live.bound and isinstance(self._gateway_turns, ContinuousTurns):
+            if not pcm:
                 await self.pause_for_speech()
             else:
                 await self.stop("speech_onset", keep_listening=True)
@@ -1108,8 +1121,7 @@ class AgentEngine:
             live.speaking = False
             raise GatewayConnectionError("Microphone was closed")
         live.speaking = False
-        if not pcm:
-            self._speech_waiting.set()
+        # Silence ends capture. Only accepted guidance may resume an interrupted goal.
         if pcm:
             self.start_task("", source="voice", spoken=True)
 
@@ -1489,6 +1501,7 @@ class AgentEngine:
             # and local commands that never entered the gateway loop.
             self.discard_pending_audio()
             self._turn = None
+            session.click_views.clear()
             if not await self._release_owned_inputs() or self.stop_reason == "input_release_failed":
                 session.status = "error"
             await self._finish_drawing(session)
@@ -1515,6 +1528,9 @@ class AgentEngine:
                 output_tokens=session.output_tokens,
             )
             if session.status == "stopped":
+                if self._continuous and self._continuous.plan.voice != "native":
+                    # A cancelled correction may never send a speech endpoint.
+                    self._continuous.speaking = False
                 await self._emit("stopped", {"reason": self.stop_reason or "user", "session_id": session.id})
             self.state = "idle"
             await self._emit(
@@ -1614,11 +1630,11 @@ class AgentEngine:
         while not self._cancel.is_set():
             if not self._speech_waiting.is_set():
                 try:
-                    await asyncio.wait_for(self._speech_waiting.wait(), timeout=12.0)
+                    await asyncio.wait_for(self._speech_waiting.wait(), timeout=_SPEECH_FINAL_TIMEOUT_S)
                 except asyncio.TimeoutError:
-                    self._speech_waiting.set()
-                if self._cancel.is_set():
-                    break
+                    if not self._speech_waiting.is_set() and not self._cancel.is_set():
+                        await self.stop("speech_timeout", keep_listening=True)
+                continue
             if session.step >= self.settings.max_steps:
                 await self._emit("error", {
                     "message": f"Reached the maximum of {self.settings.max_steps} steps.",
@@ -1930,6 +1946,8 @@ class AgentEngine:
                         last["screen_changed"] = changed
                         if not self.settings.vision_only:
                             last.setdefault("effect", "changed" if changed else "unchanged")
+                        if last_type == "click" and self.settings.active_loop_guard:
+                            self._observe_click_progress(session, self._prev_frame, frame, changed)
                         if not changed and self._repeat_streak(session) >= 2:
                             last["repeat_warning"] = True
         meta = self._planner_metadata()
@@ -2200,6 +2218,8 @@ class AgentEngine:
                 if self._cancel.is_set():
                     await self._stop_gateway_turn()
                     return "stopped"
+                if not self._speech_waiting.is_set():
+                    return "replan"
                 if session.corrections:
                     return "guidance"
 
@@ -3053,7 +3073,9 @@ class AgentEngine:
         if t in {"key", "key_down", "key_up"}:
             return (t, (action.keys or "").replace(" ", "").lower(), action.hold_ms)
         if t in {"click", "double_click", "right_click", "middle_click"}:
-            return (t, action.x, action.y, action.button, action.click_count)
+            button = {"right_click": "right", "middle_click": "middle"}.get(t, action.button or "left")
+            count = 2 if t == "double_click" else action.click_count or 1
+            return ("click", action.x, action.y, button, count)
         if t == "move":
             return (t, action.x, action.y, action.dx, action.dy, action.speed)
         if t == "drag":
@@ -3107,6 +3129,8 @@ class AgentEngine:
         cur_key = self._action_guard_key(action)
         streak = 1
         for item in reversed(prior):
+            if session.correction_step is not None and item.get("step", 0) <= session.correction_step:
+                break
             if item.get("kind") == "denied" or item.get("ok") is False:
                 continue
             raw = item.get("action")
@@ -3119,7 +3143,9 @@ class AgentEngine:
             prev_key = self._action_guard_key(prev_action)
             if cur_key[0] != prev_key[0]:
                 break
-            if cur_key[0] in {"click", "double_click", "right_click", "move"}:
+            if cur_key[0] in {"click", "move"}:
+                if cur_key[0] == "click" and cur_key[3:] != prev_key[3:]:
+                    break
                 try:
                     same = abs(int(cur_key[1]) - int(prev_key[1])) <= 16 and abs(int(cur_key[2]) - int(prev_key[2])) <= 16
                 except (TypeError, ValueError):
@@ -3131,15 +3157,38 @@ class AgentEngine:
             streak += 1
         return streak
 
-    def _blocked_repeat_after_unchanged(self, session: SessionInfo, action: Action) -> bool:
-        """Stop only after 4 consecutive identical actions (pointer tolerance 16px).
+    def _observe_click_progress(
+        self, session: SessionInfo, before: Image.Image, after: Image.Image, changed: bool,
+    ) -> None:
+        """Keep a short run of visually distinct pages. A toggle returns to a known view."""
+        views = session.click_views
+        streak = self._repeat_streak(session)
+        if streak == 1:
+            views.clear()
+        if not changed or streak >= _MAX_ADVANCING_CLICKS:
+            return
 
-        Exempts scrolling, wait, and navigation/editing keys; does NOT depend on
-        10ms pixel diffs so repeated taskbar-toggle loops are still caught.
-        """
+        def sample(frame: Image.Image) -> bytes:
+            return frame.resize((32, 18), Image.Resampling.BOX).convert("L").tobytes()
+
+        if streak == 1:
+            views.append(sample(before))
+        if len(views) != streak:
+            return
+        current = sample(after)
+        # Require a visible difference over at least 5% of the coarse samples.
+        if all(sum(abs(a - b) >= 36 for a, b in zip(current, old)) * 20 >= len(current) for old in views):
+            views.append(current)
+
+    def _blocked_repeat_after_unchanged(self, session: SessionInfo, action: Action) -> bool:
+        """Keep the usual limit unless each single left click reached a different view."""
         if not self.settings.active_loop_guard:
             return False
-        return self._repeat_streak(session, action) >= 4
+        streak = self._repeat_streak(session, action)
+        if streak < 4:
+            return False
+        return not (action.type == "click" and self._action_guard_key(action)[3:] == ("left", 1)
+                    and streak <= _MAX_ADVANCING_CLICKS and len(session.click_views) == streak)
 
     async def _move_hud(
         self, session: SessionInfo, step: int, x: int, y: int, *, action: Action | None = None,
@@ -3594,7 +3643,7 @@ class AgentEngine:
                         {"reason": "system2_loop_recovery", "step": step_no, "detail": reason},
                     )
                     return "replan"
-            detail = "Blocked repeated identical action (loop guard: 4 consecutive identical actions)."
+            detail = "Blocked a repeated action to prevent a loop."
             session.history.append(
                 {
                     "step": step_no,
@@ -3630,14 +3679,8 @@ class AgentEngine:
                     "message": plan.message,
                 },
             )
-            # A fresh observation cannot help when the model keeps proposing the
-            # same no-op action; stop instead of emitting endless denied actions.
-            message = (
-                "Repeated identical action blocked 4 times in a row. "
-                "Stopped to prevent a loop."
-            )
             self.stop_reason = "loop_guard"
-            await self._emit("error", {"code": "loop_guard", "message": message})
+            await self._emit("error", {"code": "loop_guard", "message": detail})
             return "error"
 
         if action.type == "done":
@@ -4259,15 +4302,14 @@ class AgentEngine:
         if self._recorder is not None and focus_blocked_detail is None and action.type in GUIDE_BLOCKED_INPUTS:
             self._recorder.evidence.receipt(step_no, canonical_action, ok=result.ok, cancelled=result.cancelled)
         is_mouse_takeover = bool(result.cancelled and "takeover" in (result.detail or "").lower())
-        if (
-            not is_mouse_takeover
-            and result.ok
-            and self.settings.active_takeover_guard
-            and self.runtime.mode == "real"
-            and action.type in {"click", "double_click", "right_click", "move", "drag", "scroll"}
-        ):
-            self._cursor_baseline = self._safe_cursor_pos()
-            self._phys_mouse_seq = self._safe_physical_mouse_seq()
+        if result.ok and not result.cancelled and self._guards_mouse():
+            # Some backends leave the cursor in place. Accept the old position
+            # or the requested target, never a third position or a hardware event.
+            if action.type in {"click", "double_click", "right_click", "middle_click", "mouse_down"}:
+                if action.x is not None and action.y is not None and self._safe_cursor_pos() != self._cursor_baseline:
+                    self._cursor_baseline = (action.x, action.y)
+            elif action.type in {"move", "drag", "scroll"}:
+                self._cursor_baseline = self._safe_cursor_pos()
 
         if result.ok and not result.cancelled and action.type in {
             "click", "double_click", "right_click", "middle_click", "move", "drag",

@@ -47,6 +47,7 @@ const VOICE_PROBLEMS = new Set([VOICE_UNAVAILABLE,
   ...["starting", "dependencies", "port", "timeout", "process", "model", ""].map(localAsrError)]);
 const POLICY_LOCKED = t("Stop the task to change permissions");
 const POLICY_FAILED = t("Permissions are unchanged. Check the connection and try again.");
+const STOP_UNCONFIRMED = t("Stop not confirmed. Check the desktop now.");
 const STATUS_TOAST_W = 300;
 const STATUS_TOAST_H = 148;
 // While a task runs, keep Stop on screen in a strip no taller than the orb.
@@ -269,6 +270,8 @@ export function HudApp() {
 
   const handingOff = useRef(false);
   const invalidateCapture = useCallback(() => {
+    waitingSpeech.current = null;
+    setNotedSpeech("");
     inputController.current.abort();
     inputController.current = new AbortController();
     speech.current.clear(true);
@@ -297,12 +300,17 @@ export function HudApp() {
     setNotedSpeech(texts.at(-1)?.slice(0, 30) ?? "");
   }, []);
   const stopAll = useCallback((reason: string) => {
-    waitingSpeech.current = null;
     cancelNarration();
     invalidateCapture();
-    clientRef.current?.stop(reason);
-  }, [invalidateCapture]);
-  const stopByVoice = useCallback((origin?: SpeechOrigin | null) => {
+    if (!clientRef.current?.stopManually(reason)) {
+      setExpanded(true);
+      setDispatchError(STOP_UNCONFIRMED);
+    } else if (statusRef.current?.active || !statusRef.current) {
+      setDispatchError(error => error === STOP_UNCONFIRMED ? "" : error);
+      showBriefToast(t("Stop requested…"));
+    }
+  }, [invalidateCapture, showBriefToast]);
+  const stopByVoice = useCallback((origin?: SpeechOrigin | null, utterance?: string) => {
     waitingSpeech.current = null;
     cancelNarration();
     const keepListening = !closingSpeech.current;
@@ -315,7 +323,7 @@ export function HudApp() {
       cancelClosingSpeech();
     }
     // A queued request can still be stale. The daemon's stopped event confirms success.
-    if (!clientRef.current?.stop("voice_stop", keepListening, origin)) {
+    if (!clientRef.current?.stop("voice_stop", keepListening, origin, utterance)) {
       setExpanded(true);
       setDispatchError(t("Voice stop was not delivered. Press Stop to stop the task manually."));
     }
@@ -497,10 +505,10 @@ export function HudApp() {
         showBriefToast(t("The task changed, so the last transcript was ignored."));
         return;
       }
-      if (isVoiceStopCommand(text, Boolean(origin))) {
+      if (isVoiceStopCommand(text, Boolean(origin || utterance))) {
         const stoppingTask = Boolean(statusRef.current?.active || (origin && origin.state !== "idle"));
         if (stoppingTask) {
-          stopByVoice(origin);
+          stopByVoice(origin, utterance);
         } else {
           cancelNarration();
           speech.current.releaseReview();
@@ -968,9 +976,10 @@ export function HudApp() {
         // A delayed partial belongs to its original task, just like the final.
         // In A, require a real matching origin (never fall back to missing origin or pending.context).
         const origin = continuous ? null : speech.current.pendingOrigin;
-        const allowedStop = continuous || (origin !== null && speechDisposition(origin, statusRef.current) !== "discard");
+        const allowedStop = continuous ? Boolean(utterance) :
+          origin !== null && speechDisposition(origin, statusRef.current) !== "discard";
         if (statusRef.current?.active && isVoiceStopCommand(clean) && allowedStop) {
-          stopByVoice(origin);
+          stopByVoice(origin, utterance);
         }
       },
       onFinal: (text) => {
@@ -1252,6 +1261,12 @@ export function HudApp() {
               setExpanded(true);
               return;
             }
+            if (item.code === "stop_unconfirmed") {
+              setToastText("");
+              setExpanded(true);
+              setDispatchError(item.text);
+              return;
+            }
             if (item.code === "protected_document" || item.code === "protected_screen") {
               const retry = pendingTypedTask.current;
               if (retry) setInput((value) => value || retry);
@@ -1312,7 +1327,6 @@ export function HudApp() {
     });
     const offStop = window.skydiveShell?.onEmergencyStop((d) => {
       stopAll(d?.reason || "hotkey");
-      showBriefToast(t("Task stopped"), 2000);
     });
     const offClearDrawings = window.skydiveShell?.onClearDrawings?.(() => {
       if (!clientRef.current?.clearAnnotations()) {

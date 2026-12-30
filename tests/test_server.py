@@ -5,8 +5,10 @@ from aiohttp import WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
 
 from openskydive.actions import Action
+from openskydive.agent import AgentEngine
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
+from openskydive.providers.base import Provider
 from openskydive.server import create_app
 from openskydive.store import Store
 
@@ -59,6 +61,63 @@ def test_pointer_edits_sync_clients_and_reject_stale_or_malformed_input():
             await ws.close()
             await other.close()
 
+    asyncio.run(main())
+
+
+def test_http_stop_fallback_is_authenticated_idempotent_and_bound_to_the_original_task():
+    class Waiting(Provider):
+        async def stream_raw(self, ctx):
+            ready.set()
+            await asyncio.Event().wait()
+            yield ""
+
+    async def main():
+        settings = Settings(provider="mock")
+        runtime, store = VirtualRuntime(), Store(":memory:")
+        engine = AgentEngine(settings, runtime, store, provider=Waiting())
+        app = create_app(settings, runtime=runtime, store=store, engine=engine, persist_settings=False,
+                         auth_token="local-test")
+        headers = {"Authorization": "Bearer local-test"}
+        async with TestClient(TestServer(app)) as client:
+            sid = engine.start_task("Read the page")
+            await asyncio.wait_for(ready.wait(), HANG_S)
+            path = f"/api/sessions/{sid}/stop"
+            assert (await client.post(path)).status == 401
+            assert engine.active
+            for _ in range(2):
+                response = await client.post(path, headers=headers)
+                assert await response.json() == {"session_id": sid, "stopped": True}
+                assert not engine.active
+            ready.clear()
+            next_id = engine.start_task("Read the next page")
+            await asyncio.wait_for(ready.wait(), HANG_S)
+            assert (await client.post(path, headers=headers)).status == 409
+            assert engine.session.id == next_id and engine.active
+
+            # A second stop can arrive while the runner is still releasing input.
+            releasing, resume = asyncio.Event(), asyncio.Event()
+            release = runtime.release_inputs
+
+            async def delayed_release():
+                if engine.session.status == "stopped":
+                    releasing.set()
+                    await resume.wait()
+                await release()
+
+            runtime.release_inputs = delayed_release
+            stopping = asyncio.create_task(engine.stop())
+            path = f"/api/sessions/{next_id}/stop"
+            try:
+                await asyncio.wait_for(releasing.wait(), HANG_S)
+                response = await client.post(path, headers=headers)
+                assert not (await response.json())["stopped"]
+            finally:
+                resume.set()
+                await stopping
+            response = await client.post(path, headers=headers)
+            assert (await response.json())["stopped"]
+
+    ready = asyncio.Event()
     asyncio.run(main())
 
 

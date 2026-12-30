@@ -164,6 +164,7 @@ class WsClient:
         self.step_listening = False
         self.asr_utterance: str | None = None
         self.asr_speaking = False
+        self.asr_target: tuple[str | None, int, bool] | None = None
 
     @property
     def frames(self) -> bool:
@@ -310,6 +311,11 @@ def create_app(
             await stop_input("media_failed")
             await hub.publish({"type": "error", **event["data"]})
             return
+        if event.get("type") == "stopped" and media_owner is not None and media_owner.asr_utterance is not None:
+            # There may never be an endpoint for this abandoned phrase.
+            media_owner.asr_speaking = False
+            media_owner.asr_utterance = None
+            media_owner.asr_target = None
         await hub.publish({"type": "event", "event": event})
 
     if engine is None:
@@ -378,6 +384,7 @@ def create_app(
             client.step_listening = False
             client.asr_utterance = None
             client.asr_speaking = False
+            client.asr_target = None
         await hub.publish({"type": "voice_state", "data": {"state": "stopped", "client": False}})
         try:
             return await engine.stop(reason)
@@ -610,6 +617,18 @@ def create_app(
         rev = message["revision"]
         return type(rev) is int and rev == connection_revision
 
+    def speech_target() -> tuple[str | None, int, bool]:
+        """Speech belongs either to the interrupted revision or to the same idle desktop."""
+        session = engine.session
+        return (session.id if session else None, session.revision if session else 0,
+                engine.active and engine.state != "idle")
+
+    def matches_utterance(client: WsClient, message: dict[str, Any]) -> bool:
+        return (media_owner is client and client.asr_utterance is not None
+                and message.get("utterance") == client.asr_utterance
+                and client.asr_target == speech_target()
+                and matches_connection_revision(message, required=True))
+
     def matches_speech_control(message: dict[str, Any]) -> bool:
         # Older Step clients can interrupt only the original, uncorrected task.
         session = engine.session
@@ -682,6 +701,17 @@ def create_app(
         return web.json_response({"ok": True})
 
     async def api_task_stop(request: web.Request) -> web.Response:
+        # A late HTTP fallback may only stop the task the user was watching.
+        sid = request.match_info.get("session_id")
+        if sid is not None:
+            current = engine.session
+            if current is None or current.id != sid:
+                return web.json_response({"error": "Task changed."}, status=409)
+            if current.status == "running" and engine.active:
+                await stop_input("user")
+            # The last input release can still fail after the runner sets its status.
+            stopped = current.status == "stopped" and not engine.active
+            return web.json_response({"session_id": sid, "stopped": stopped})
         stopped = await stop_input("user")
         return web.json_response({"ok": True, "stopped": stopped})
 
@@ -1139,6 +1169,8 @@ def create_app(
             if route.continuous and media_owner is client and matches_connection_revision(msg, required=True):
                 if not client.asr_speaking:
                     client.asr_utterance = None
+                    if route.voice != "native":
+                        client.asr_target = speech_target()
                 if route.voice != "native" and engine.active:
                     await engine.pause_for_speech()
                 else:
@@ -1176,6 +1208,12 @@ def create_app(
                         utterance = msg.get("utterance")
                         if not isinstance(utterance, str) or not 1 <= len(utterance) <= 64:
                             raise ValueError("Missing speech identifier")
+                        # Preserve the earlier local onset when recognition lags behind it.
+                        target = speech_target()
+                        if client.asr_utterance is None and client.asr_target not in (None, target):
+                            client.asr_target = None
+                            return
+                        client.asr_target = target
                         client.asr_utterance = utterance
                         client.asr_speaking = True
                     await engine.speech_started(pcm=route.voice == "native")
@@ -1201,21 +1239,19 @@ def create_app(
             if not text:
                 client.enqueue({"type": "error", "message": "Task text is empty"})
                 return
+            # Validate the voice target after any cleanup wait, just before dispatch.
+            await engine.settle()
             if route.continuous and source == "voice":
-                if (media_owner is not client or client.asr_speaking or not client.asr_utterance
-                        or msg.get("utterance") != client.asr_utterance
-                        or not matches_connection_revision(msg, required=True)):
+                if client.asr_speaking or not matches_utterance(client, msg):
                     client.enqueue({"type": "error", "message": "Expired or incomplete voice command."})
                     return
-            if route.continuous and media_owner and not media_owner.asr_speaking:
-                media_owner.asr_utterance = None
-            if route.continuous and source == "voice" and engine.active:
-                ok = await engine.send_message(text, source="voice")
-                if not ok:
-                    client.enqueue({"type": "error", "message": "Could not steer the active task.", "code": "busy"})
-                return
-            # A client may answer the idle state before the last task has put its files away.
-            await engine.settle()
+                client.asr_utterance = None
+                client.asr_target = None
+                if engine.active:
+                    ok = await engine.send_message(text, source="voice")
+                    if not ok:
+                        client.enqueue({"type": "error", "message": "Could not steer the active task.", "code": "busy"})
+                    return
             try:
                 engine.start_task(text, source=source)
             except BusyError as exc:
@@ -1240,9 +1276,15 @@ def create_app(
             return
         if mtype == "stop":
             reason = str(msg.get("reason") or "user")
-            if reason == "voice_stop" and ("session_id" in msg or "reply_revision" in msg or "revision" in msg):
-                # A late recognition event must not cancel a different request.
-                if route.mode != "step" or not matches_speech_control(msg):
+            if reason == "voice_stop" and msg.keys() & {"utterance", "session_id", "reply_revision", "revision"}:
+                # A matching partial can stop the interrupted task before the endpoint.
+                if route.continuous and "utterance" in msg:
+                    current = engine.active and engine.state != "idle" and matches_utterance(client, msg)
+                    if "session_id" in msg or "reply_revision" in msg:
+                        current = current and matches_speech_control(msg)
+                else:
+                    current = route.mode == "step" and matches_speech_control(msg)
+                if not current:
                     client.enqueue({"type": "error", "code": "voice_stop_stale",
                                     "message": "The task changed. Press Stop to stop it manually."})
                     return
@@ -1561,6 +1603,7 @@ def create_app(
     app.router.add_post("/api/session/start", api_task_start)
     app.router.add_post("/api/session/message", api_task_message)
     app.router.add_post("/api/session/stop", api_task_stop)
+    app.router.add_post("/api/sessions/{session_id}/stop", api_task_stop)
     app.router.add_post("/api/session/resume", api_task_resume)
     app.router.add_post("/api/session/confirm", api_confirm)
     app.router.add_post("/api/annotations/clear", api_clear_annotations)

@@ -22,6 +22,7 @@ from openskydive.providers.base import ActionEnvelopeError, PlanContext
 from openskydive.providers.openai_compat import OpenAICompatProvider, _decode_draw
 from openskydive.store import Store
 
+from controller_fixture import Script, desktop as scripted_desktop
 from time_limits import HANG_S
 
 SUN = [(1, "画一个太阳")]
@@ -100,6 +101,18 @@ def test_requests_for_applications_are_left_alone(text):
     assert edits(text, [*SUN, (2, "画一只小猫")], recent=False) is None
 
 
+@pytest.mark.parametrize("spoken", [False, True])
+@pytest.mark.parametrize("text", [
+    "把这段英文译成中文", "比较这两列数据", "提取图片里的文字", "把这段话润色一下", "改写这段文字",
+    "把这句话改成英文", "比较“换成红色”和“换成蓝色”", "Render this English paragraph in Chinese",
+    "Compare these two columns", "Extract the text from the image", "Polish this paragraph",
+    "Make this paragraph more concise", "Give me a list of the differences", 'Discuss "make it red"',
+    "Change it to English", "Make it more concise", "把这两个数加一下", "把这段话修改润色一下",
+])
+def test_a_recent_sketch_does_not_claim_a_new_task(text, spoken):
+    assert edits(text, SUN_AND_CLOUD, spoken=spoken) is None
+
+
 @pytest.mark.parametrize("text", ["大一点", "往右一点", "撤销", "恢复", "删掉", "好看", "太阳真大", "undo", "bigger", "换成红色"])
 def test_later_a_request_must_name_the_drawing(text):
     assert edits(text, recent=False) is None
@@ -121,10 +134,13 @@ def test_names_come_from_the_original_request():
     assert drawing_names("Draw a cat wearing a hat") == ("cat",)
 
 
+@pytest.mark.parametrize("spoken", [False, True])
 @pytest.mark.parametrize("text", ["点上两只眼睛", "按比例重画一下脸", "把嘴巴往上滑一点点吧", "start over with a rounder face",
+                                  "换成蓝色", "再圆一点", "线条加粗", "make the eyes blue", "a bit rounder", "remove its hat",
                                   "擦掉嘴巴", "把嘴巴换成红色", "嘴巴有点歪", "加一顶帽子", "erase the mouth", "make it red", "give it a hat"])
-def test_the_rest_goes_to_the_model_as_a_change(text):
-    assert edits(text) == "model"
+def test_short_visual_edits_belong_to_the_recent_drawing(text, spoken):
+    assert edits(text, spoken=spoken) == "model"
+    assert edits(text, recent=False, spoken=spoken) is None
 
 
 def test_an_unclear_sentence_is_not_half_applied():
@@ -458,6 +474,27 @@ def test_short_requests_belong_to_the_application_after_a_while_or_another_task(
             test.engine.start_task("打开浏览器", source="voice")
             assert test.engine.status()["drawing_focus_ms"] == 0
             await test.engine.stop()
+    run(scenario)
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("source,text", [
+    ("voice", "把这段英文译成中文"), ("text", "比较这两列数据"),
+    ("voice", "Extract the text from the image"), ("text", "Polish this paragraph"),
+])
+def test_an_unrelated_question_can_receive_an_answer_after_a_drawing(transport, source, text):
+    async def scenario():
+        plan = Script([{"type": "done", "text": "A response to the new task."}])
+        async with scripted_desktop(transport, plan, vision_only=True) as (engine, runtime):
+            paint(runtime.drawing_overlay(), "画一个太阳", [disk(200, 200)])
+            group = runtime.overlay_snapshot()["items"][0]["group_id"]
+            assert engine.edit_drawing(group, dx=10) > 0
+            before = runtime.overlay_snapshot()["items"]
+            result = await engine.run_task(text, source=source)
+            assert result["status"] == "done" and any(e["data"].get("answer") for e in result["events"])
+            assert len(plan.requests) == 1 and not plan.requests[0].drawing
+            assert not engine.status()["drawing_focus_ms"] and runtime.overlay_snapshot()["items"] == before
+            runtime.execute.assert_not_awaited()
     run(scenario)
 
 

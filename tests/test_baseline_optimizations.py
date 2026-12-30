@@ -25,7 +25,7 @@ from aiohttp.test_utils import TestServer
 from PIL import Image, ImageDraw
 
 from openskydive.actions import Action
-from openskydive.agent import AgentEngine
+from openskydive.agent import AgentEngine, SessionInfo
 from openskydive.backends.base import ActionResult, Runtime
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
@@ -471,6 +471,53 @@ def test_real_desktop_loop_guard_blocks_after_four_repeated_clicks(tmp_path: Pat
     assert any(e["type"] == "loop_guard" for e in res["events"])
     assert prov.calls == 4
     store.close()
+
+
+@pytest.mark.parametrize(("pages", "count", "allowed"), [
+    ([0, 55, 110, 165, 220], 4, 4),  # Four transitions to different pages.
+    ([0, 180, 0, 180], 4, 3),        # Toggling between two views.
+    ([0, 60, 120, 0], 4, 3),         # A longer cycle.
+    ([0, 60, 60, 180], 4, 3),        # Missing progress after a click.
+    (list(range(10)), 9, 8),         # Progress never exempts an unlimited run.
+])
+def test_click_loop_guard_checks_visual_progress_without_authorizing_an_unbounded_run(pages, count, allowed):
+    images = []
+    for page in pages:
+        img = Image.new("RGB", (640, 400), (page,) * 3)
+        if count == 9:
+            ImageDraw.Draw(img).rectangle((page * 60, 10, page * 60 + 56, 345), fill="white")
+        images.append(img)
+    rt = _RealishRuntime(images=images)
+    click = json.dumps({"action": {"type": "click", "x": 100, "y": 100, "label": "Next page"}})
+    prov = _ScriptedProvider([click] * count + ['{"action":{"type":"done","text":"Last page"}}'])
+    store = Store(":memory:")
+    engine = AgentEngine(Settings(step_delay_ms=0, ui_settle=False), rt, store, provider=prov)
+    try:
+        result = asyncio.run(engine.run_task("Go to the next page until the last page"))
+        assert len(rt.executed) == allowed
+        assert result["status"] == ("done" if count == allowed else "error")
+        assert result["stop_reason"] == (None if count == allowed else "loop_guard")
+    finally:
+        store.close()
+
+
+def test_click_loop_guard_counts_the_effective_button_and_only_the_current_instruction():
+    store = Store(":memory:")
+    engine = AgentEngine(Settings(), VirtualRuntime(), store)
+    try:
+        session = SessionInfo(id="clicks", task="Advance the document", started_at=0)
+        click = Action("click", x=100, y=100)
+        session.history = [{"action": click.to_dict(), "step": step, "ok": True} for step in range(1, 4)]
+        blocked = engine._blocked_repeat_after_unchanged
+        assert blocked(session, Action("click", x=105, y=100, button="left", click_count=1))
+        assert not blocked(session, Action("click", x=105, y=100, button="right"))
+        assert not blocked(session, Action("click", x=105, y=100, click_count=2))
+        session.correction_step = 3
+        assert not blocked(session, click)
+        session.history.extend({"action": click.to_dict(), "step": step, "ok": True} for step in range(4, 7))
+        assert blocked(session, click)
+    finally:
+        store.close()
 
 
 def test_real_desktop_loop_guard_stops_after_four_repeated_keys(tmp_path: Path):

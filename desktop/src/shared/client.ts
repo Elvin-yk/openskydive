@@ -332,6 +332,8 @@ export class DaemonClient {
   private revision?: number;
   private wantFrames = false;
   private kept: OverlaySnapshot | null = null;
+  private activeSession?: string;
+  private pendingStop?: { session: string };
 
   constructor(httpUrl: string, wsUrl: string, handlers: DaemonClientHandlers, token = "") {
     this.httpUrl = httpUrl.replace(/\/$/, "");
@@ -347,6 +349,8 @@ export class DaemonClient {
 
   disconnect(): void {
     this.destroyed = true;
+    this.pendingStop = undefined;
+    this.activeSession = undefined;
     this.ready = false;
     this.revision = undefined;
     if (this.reconnectTimer !== null) {
@@ -373,18 +377,50 @@ export class DaemonClient {
       ...(replyRevision !== undefined && { source: "voice", reply_revision: replyRevision }) });
   }
 
-  stop(reason = "user", keepListening = false, origin?: SpeechOrigin | null): boolean {
+  stop(reason = "user", keepListening = false, origin?: SpeechOrigin | null, utterance?: string): boolean {
     this.clearMarks();
     return this.send({
       type: "stop",
       reason,
       ...(keepListening && { keep_listening: true }),
+      ...(utterance && { utterance, revision: this.revision }),
       ...(origin && {
         session_id: origin.session_id,
         revision: this.revision,
         ...(origin.revision !== undefined && { reply_revision: origin.revision }),
       }),
     });
+  }
+
+  stopManually(reason: string): boolean {
+    const session = this.activeSession;
+    if (!session) return this.stop(reason);
+    if (this.pendingStop?.session === session) return true;
+    const request = { session };
+    this.pendingStop = request;
+    // A queued socket write is not an acknowledgement. Never retry an
+    // unscoped stop after a disconnect or against a different task.
+    const sent = this.ready && this.stop(reason);
+    setTimeout(async () => {
+      if (this.pendingStop !== request) return;
+      let stopped = false;
+      try {
+        const response = await fetch(`${this.httpUrl}/api/sessions/${encodeURIComponent(session)}/stop`, {
+          method: "POST", headers: daemonHeaders(this.token), signal: AbortSignal.timeout(4000),
+        });
+        if (response.ok) {
+          const data = await response.json();
+          stopped = data.session_id === session && data.stopped === true;
+        }
+      } catch { /* The task may still be running. */ }
+      if (this.pendingStop !== request) return;
+      this.pendingStop = undefined;
+      const now = Date.now();
+      this.handlers.onTimeline(stopped
+        ? { id: "stop-" + now, kind: "safety", ts: now, text: t("Task stopped") }
+        : { id: "stop-" + now, kind: "error", ts: now, code: "stop_unconfirmed", text: t("Stop not confirmed. Check the desktop now.") });
+    }, sent ? 1200 : 0);
+    return true;
   }
 
   resume(): void {
@@ -724,6 +760,8 @@ export class DaemonClient {
     if (mtype === "snapshot") {
       const data = msg.data as { status: DaemonStatus; settings: ClientSettings; overlay?: OverlaySnapshot | null };
       if (data?.status && data?.settings) {
+        this.activeSession = data.status.active ? data.status.session_id ?? undefined : undefined;
+        if (this.activeSession && this.pendingStop?.session !== this.activeSession) this.pendingStop = undefined;
         this.revision = data.settings.connection_revision;
         this.handlers.onSnapshot({ ...data.status, drawing_focus_until: focusUntil(data.status) }, data.settings);
         this.handlers.onConfirmRequest(data.status.confirmation || null);
@@ -790,6 +828,11 @@ export class DaemonClient {
         drawing_focus_until: focusUntil(data),
       };
       if (typeof data.session_id === "string") patch.session_id = data.session_id;
+      if (st === "idle") this.activeSession = undefined;
+      else if (patch.session_id) {
+        this.activeSession = patch.session_id;
+        if (this.pendingStop?.session !== this.activeSession) this.pendingStop = undefined;
+      }
       if (typeof data.revision === "number") patch.revision = data.revision;
       if (typeof data.policy === "string") patch.policy = data.policy as DaemonStatus["policy"];
       if (st === "idle") patch.recording_active = false;
@@ -1038,12 +1081,18 @@ export class DaemonClient {
     }
 
     if (etype === "stopped") {
+      const session = data.session_id ?? event.session_id;
+      if (session && this.activeSession && session !== this.activeSession) return;
+      const requested = !!session && session === this.pendingStop?.session;
+      if (requested) this.pendingStop = undefined;
       const reason = data.reason;
       const text = reason === "action_declined" ? t("You denied this step. The task has stopped.")
         : reason === "voice_stop" ? t("Stopped by voice")
+        : reason === "speech_timeout" ? t("No complete voice correction arrived. The task stopped. Repeat the full instruction.")
         : reason === "safety_blocked" ? t("The safety check blocked this step. The task has stopped.")
         : reason === "dictation_declined" ? t("Dictation canceled. No text was entered.")
         : reason === "edit_declined" ? t("Edit canceled.")
+        : requested ? t("Task stopped")
         : "";
       if (text) {
         this.handlers.onTimeline({ id: "stop-" + now, kind: "safety", code: String(reason), text, ts: now });
@@ -1183,7 +1232,7 @@ export class DaemonClient {
       } else if (code === "input_uncertain" || code === "native_input_uncertain") {
         protection = t("Couldn't tell whether the action worked, so it stopped. Check the current window before repeating it.");
       } else if (code === "loop_guard") {
-        protection = t("The same action repeated with no screen change, so it stopped. Check the target window and try again.");
+        protection = t("Stopped to prevent a loop. Check the result before repeating this action.");
       } else if (code === "no_progress" || code === "repeated_click") {
         protection = code === "no_progress" ? t("Two actions in a row changed nothing, so it stopped. Check the target window.") : t("The target area didn't change, so the repeated click was blocked.");
       } else if (code === "control_scope") {
