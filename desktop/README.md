@@ -77,7 +77,9 @@ Open the HUD history to check the selected planner and its first proposed action
 
 Ask for a picture, such as “draw a sun”, to sketch on the screen. When the task finishes, drag a stroke to move the whole drawing. Hover over a stroke and click **×** in the upper right to remove just that drawing. Say or type “undo” within a minute to reverse the move or removal. To clear all drawings, say or type “clear”, or choose **Clear drawings from the screen** in the tray or orb menu. Marks that point at controls still disappear after a few seconds.
 
-On the real desktop, final replies such as translations appear as plain text on a transparent background. Drag the text to move it, scroll to read a long answer, or hover and click **×**. Say or type “close the answer” to dismiss the newest one or “dismiss all answers” to clear them. These commands also work in Chinese. The orb keeps the reply and its verification status in history.
+Ask for a translation, summary or explanation to display the answer as plain text on a transparent background. You can combine this with a desktop action, for example “Open the document and summarize it.” Routine tasks such as opening an app, clicking or pressing a key leave their completion messages in the orb's history.
+
+Drag the text to move it, scroll to read a long answer, or hover and click **×**. Say or type “close the answer” to dismiss the newest one or “dismiss all answers” to clear them. These commands also work in Chinese. The orb keeps the reply and its verification status in history.
 
 Replies move and close independently of drawings. Within a drawing, each standalone text mark also moves separately. Captions attached to a shape follow that shape. Empty space lets clicks through. During tasks, drawings ignore clicks and replies hide until the desktop returns to idle. Quitting removes both. Replies follow the same remote visibility setting as drawings.
 

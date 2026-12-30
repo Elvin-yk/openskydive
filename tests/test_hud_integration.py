@@ -173,6 +173,37 @@ def test_compiled_overlay_gets_the_full_reply_and_spoken_dismissal(transport):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+def test_desktop_action_keeps_previous_translation_without_a_card_or_toast(transport, monkeypatch):
+    from openskydive.agent import AgentEngine
+
+    status = AgentEngine.status
+    monkeypatch.setattr(AgentEngine, "status", lambda self: {**status(self), "runtime": "real"})
+
+    async def scenario():
+        async with hud(transport) as test:
+            page = test.page
+            await page.evaluate("""() => {
+                rig.cards = [];
+                skydiveShell.pushOverlay = msg => {
+                    if (msg.kind === 'answer' || msg.kind === 'answer_clear') rig.cards.push(msg);
+                };
+            }""")
+            test.model.gesture = {"type": "done", "text": "Good morning"}
+            await test.engine.run_task("翻译一下这段文字")
+            await page.wait_for_function("rig.cards.length === 1", timeout=HANG_MS)
+            test.model.gesture = {"type": "done", "text": "The browser is now open."}
+            await test.engine.run_task("打开浏览器", source="voice")
+            await page.wait_for_function("rig.events.filter(e => e === 'session_end').length >= 2", timeout=HANG_MS)
+            await page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            assert [m.get("text") for m in await page.evaluate("rig.cards")] == ["Good morning"]
+            assert not await page.locator(".notice-line.done, .mini-toast-text").count()
+            await page.get_by_title("Show recent activity").click()
+            await page.locator(".hist-item.done .hist-text").filter(has_text="The browser is now open.").wait_for()
+
+    asyncio.run(scenario())
+
+
 async def _interactive_overlay(page):
     """Exercise the built renderer with a local stand-in for Electron's mouse and IPC bridge."""
     await page.wait_for_function("typeof rig.overlay === 'function'")

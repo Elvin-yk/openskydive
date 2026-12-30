@@ -1203,7 +1203,10 @@ export function HudApp() {
         },
         onTimeline: (item) => {
           setHistory((prev) => [...prev.slice(-24), item]);
-          if (item.answer && cfg.runMode === "real" && window.skydiveShell) {
+          // Keep routine completions in history. Requested text has its own
+          // overlay, while previews, drawing controls and warnings stay visible.
+          if (item.kind === "done" && !item.drawn && !item.code &&
+              window.skydiveShell && statusRef.current?.runtime === "real") {
             setLatestNotice(null);
             setToastText("");
             return;

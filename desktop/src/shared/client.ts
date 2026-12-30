@@ -1143,6 +1143,7 @@ export class DaemonClient {
         id,
         kind: "done",
         text,
+        ...(typeof data.reason === "string" && { code: data.reason }),
         ...(data.sketch === true && { drawn: true }),
         ...(answer && { answer: true }),
         ts: now,

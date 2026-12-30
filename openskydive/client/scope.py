@@ -171,6 +171,44 @@ _REPAIR = re.compile(
     re.I,
 )
 
+# Display intent only. This does not grant permission to operate the desktop.
+# Match an instruction at the start of a clause so that a button or app named
+# "Translate" does not turn an ordinary click into a request for a translation.
+_ANSWER_CLAUSE = re.compile(r"[,，。！？!?；;\n]+|\.\s+|[后後]|接着|(?<![要用别別])再|[并並]且?|\b(?:and|then)\b", re.I)
+_ANSWER_PREFIX = re.compile(
+    r"^(?:(?:[请請]|麻[烦煩]|[帮幫][我忙]|[给給]我|我想让你|你能不能|能不能|可以|你能|你|现在|先|只要|直接|顺便|用[中英]文)\s*|"
+    r"(?:please|just|can you|could you|would you|help me)\s+)*", re.I,
+)
+_ANSWER_WORK = re.compile(
+    r"(?:(?:把|[将將]|[这這那][个個段些篇张張份条條页頁]).{1,100}?)?"
+    r"(?:翻[译譯](?!软件|工具|按钮)|[译譯](?:成|[为為])|[转轉]成[中英日法德韩]文|[总總][结結]|概括|[归歸][纳納]|"
+    r"查看|查一下|查[询詢]|[检檢]查|看一?[看下]|[读讀](?:取|一下|出)|[识識][别別]|提取|摘[录錄]|"
+    r"分析|解[释釋]|解[读讀]|比[较較]|[对對]比|[计計]算(?!器)|算一下|[润潤]色|改[写寫]|[简簡]述|描述|"
+    r"告[诉訴]我|我想知道|[说說]明|列出|回答|用文字|[写寫](?:一段|一篇|一首|一封))"
+    r"|\b(?:translate|summari[sz]e|explain|describe|read|inspect|review|extract|transcribe|compare|"
+    r"analy[sz]e|calculate|count|polish|rewrite|list|tell me|give me (?:a |the )?(?:summary|translation)|"
+    r"check (?:if|whether|what|how|(?:the |this )?(?:screen|page|document|window|status))|"
+    r"what|who|where|which|how|why|when|is|are|does|did)\b", re.I,
+)
+_ANSWER_QUESTION = re.compile(r"[什怎][么麼]|多少|[几幾][个個点點]|哪[个個里裡儿兒些]|[谁誰]|是否|有[没沒]有|等于几")
+
+
+def requests_text_answer(text: str) -> bool:
+    """Look for a requested written result, including after a navigation step."""
+    request = _without_hesitation(_LITERAL.sub("\ufffc", text.strip()))
+    for clause in _ANSWER_CLAUSE.split(request):
+        clause = clause.strip()
+        if repair := _REPAIR.match(clause):
+            clause = clause[repair.end():]
+        clause = _ANSWER_PREFIX.sub("", clause)
+        if _ANSWER_WORK.match(clause) or _TEXT_ONLY.match(clause) or _LOCATION_QUESTION.search(clause):
+            return True
+        if (_ANSWER_QUESTION.search(clause) and not _DESKTOP_REQUEST.match(clause)
+                and not re.search(r"[输輸]入|[键鍵]入|^按", clause)):
+            return True
+    return False
+
+
 _LOCATE = re.compile(
     rf"{_MARK}|指出|指给我看|指一下|圈出|圈一下|圈起来|圈住|标出|标注|高亮|\b({_POINT_EN}|annotate|highlight|circle|show me where)\b",
     re.I,

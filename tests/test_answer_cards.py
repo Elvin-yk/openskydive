@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from openskydive.client.scope import answer_dismissal
+from openskydive.client.scope import answer_dismissal, requests_text_answer
 
 from controller_fixture import CLICK, Script, desktop
 from time_limits import HANG_S
@@ -15,6 +15,77 @@ def completion(result):
     assert result["status"] == "done"
     [done] = [event["data"] for event in result["events"] if event["type"] == "done"]
     return done
+
+
+@pytest.mark.parametrize("transport", ["direct", "gateway"])
+@pytest.mark.parametrize("source", ["text", "voice"])
+def test_descriptive_action_receipts_do_not_create_answers(transport, source):
+    async def scenario():
+        cases = [
+            ("帮我打开记事本", {"type": "open_app", "text": "notepad"}, "已打开记事本，可以开始编辑。"),
+            ("点击查看详情", CLICK, "详情页显示了今天的全部订单。"),
+            ("Press Enter", {"type": "key", "keys": "enter"}, "I pressed Enter to confirm."),
+            ("打开翻译软件", None, "翻译软件已经在前台了。"),
+        ]
+        steps = []
+        for _, action, receipt in cases:
+            if action:
+                steps.append([action])
+            steps.append([{"type": "done", "text": receipt}])
+        async with desktop(transport, Script(*steps)) as (engine, runtime):
+            for task, _, receipt in cases:
+                done = completion(await engine.run_task(task, source=source))
+                assert "answer" not in done and done["text"] == receipt
+            assert runtime.execute.await_count == 3
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("task", [
+    "帮我打开计算器", "点击查看", "选择总结按钮", "按一下回车键", "打开翻译软件", "双击工作总结.docx",
+    "输入“帮我翻译这段英文”", "在记事本里输入：总结一下", "你能打开浏览器吗？", "不用总结，只打开文件",
+    "点击翻译按钮", "点一下查看详情", "向下滚动", "画个太阳", "打开窗口", "翻到下一页",
+    "用中文输入这段话", "不要再总结了", "把翻译软件打开", "把计算器打开", "请按几个回车",
+    "在搜索框输入什么是人工智能",
+    "Open the translation app", "Click the Translate button", "Press Enter", 'Type "What is this?"',
+    "Could you open Notes?", "Click on Summary", "Select all and copy", "Open the file without summarizing",
+])
+def test_action_labels_and_literals_are_not_text_requests(task):
+    assert not requests_text_answer(task)
+
+
+@pytest.mark.parametrize("task", [
+    "帮我翻译一下", "把这段英文译成中文", "请查看屏幕上的报错", "帮我看看这个页面", "总结一下",
+    "打开这份文件，然后总结要点", "先点进去再帮我翻译", "打开文档并查看标题", "告诉我这段话的意思",
+    "这是什么意思？", "为什么会报错", "一共有多少条记录", "比较这两列数据", "提取图片里的文字",
+    "請幫我翻譯這段話", "分析这段代码", "帮我把这段话润色一下", "计算一下总价",
+    "Translate this paragraph", "Open Notes and translate the text", "Click the link, then summarize it",
+    "Could you explain this?", "What is on the screen?", "How many lines?", "Read the heading",
+    "Give me a summary of this document", "Compare the two columns", "Polish this paragraph",
+    "帮我看一看这段代码", "用中文回答这个问题", "Check the status of the deployment",
+    "帮忙查看这段报错", "这段话帮我翻译一下", "打开文档后总结一下内容", "帮我把这段话转成英文",
+    "Open the file. Summarize it.",
+])
+def test_information_requests_and_mixed_tasks_want_text(task):
+    assert requests_text_answer(task)
+
+
+@pytest.mark.parametrize("original, correction, answer", [
+    ("打开浏览器", "改成总结这个网页", True),
+    ("总结这个网页", "不对，只打开浏览器", False),
+])
+def test_revised_instruction_controls_whether_text_is_pinned(original, correction, answer):
+    async def scenario():
+        async with desktop("direct", Script([{"type": "done", "text": "This page is open."}])) as (engine, _):
+            async def correct(event):
+                if event["type"] == "task":
+                    assert await engine.send_message(correction)
+
+            engine.broadcaster = correct
+            done = completion(await engine.run_task(original))
+            assert bool(done.get("answer")) == answer
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("transport", ["direct", "gateway"])

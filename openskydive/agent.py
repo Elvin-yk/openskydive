@@ -37,7 +37,7 @@ from .client.continuous import ContinuousTurns
 from .client.drawing_edits import DrawingEdit, DrawingRequest, adds_to_drawing, drawing_request
 from .client.scope import (
     STEP_ABSTENTION, TaskScope, answer_dismissal, clear_annotations_requested, clear_drawing_requested,
-    drawing_followup, drawing_withdrawal, standalone_withdrawal,
+    drawing_followup, drawing_withdrawal, requests_text_answer, standalone_withdrawal,
 )
 from .client.turns import GatewayTurns, Turn, changed_tiles
 from .config import Settings
@@ -140,6 +140,7 @@ class SessionInfo:
     planner: str = ""
     first_proposal: str = ""
     scope: TaskScope = field(default_factory=TaskScope)
+    wants_answer: bool = False
     drawing_overlay: OverlayEngine | None = field(default=None, repr=False)
     drawing_background: Image.Image | None = field(default=None, repr=False)
     drawing_surface: tuple | None = None
@@ -422,7 +423,7 @@ class AgentEngine:
         elif not task:
             raise ValueError("Task text is empty.")
         session = SessionInfo(id=uuid.uuid4().hex[:12], task=task, started_at=time.time(),
-                              source=source, spoken=spoken)
+                              source=source, spoken=spoken, wants_answer=requests_text_answer(task))
         clears_overlay = bool(answer_dismissal(task)) or self._clears_drawing(task)
         session.scope = TaskScope(read_only=self.settings.policy == "guide" or clears_overlay).restrict(task)
         previous = self.session
@@ -935,6 +936,9 @@ class AgentEngine:
         if self._recorder is not None:
             self._recorder.evidence.corrected(session.revision, "guidance")
         session.scope = scope
+        # A reply to a clarification supplies content for the existing request.
+        if self.state != "waiting_user":
+            session.wants_answer = requests_text_answer(text)
         session.latest_guidance = scope.planning_text(text)
         session.corrections.append(session.latest_guidance)
         session.correction_step = session.step
@@ -3766,7 +3770,7 @@ class AgentEngine:
                 result.update(reason="drawing_changed", text="Changed the drawing. Say “undo” to go back.")
             elif session.scope.sketch:
                 result["sketch"] = True
-            elif (turn is not None and session.planner != "l0" and not session.scope.drawing
+            elif (session.wants_answer and turn is not None and session.planner != "l0" and not session.scope.drawing
                   and summary.strip().rstrip(".!。！").strip().casefold() not in _ACKNOWLEDGEMENTS):
                 result["answer"] = True
             return await self._finish_task(session, result)
