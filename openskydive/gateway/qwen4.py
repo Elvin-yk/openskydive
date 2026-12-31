@@ -34,9 +34,7 @@ import concurrent.futures
 import io
 import json
 import math
-import os
 import re
-import sys
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -671,43 +669,6 @@ def build_qwen4_messages(
 
 
 # --------------------------------------------------------------------------- adapter
-def _repair_local_compact_text(text: str) -> str:
-    """Repair small compact_v2 deviations seen from the local Q4 GGUF model.
-
-    The FP8/SGLang model follows strict compact_v2; the local 4-bit GGUF can
-    add a ``label=`` option to annotate lines, spell a shape command without
-    the ``annotate`` prefix, or pass review's duration as a third positional
-    argument.  These are lossless/expected normalizations for local serving.
-    """
-    out: list[str] = []
-    for line in text.splitlines():
-        match = re.match(r"^(\s*)(\S+)(.*)$", line, re.S)
-        if not match:
-            out.append(line)
-            continue
-        indent, head, raw_rest = match.groups()
-        cmd = head.lower().rstrip(":")
-        rest = raw_rest.strip()
-        tokens = rest.split()
-        low = rest.lower()
-        if not cmd or low.startswith("#") or low.startswith("//") or cmd.startswith("think") or cmd.startswith("thought") or head.startswith("```"):
-            out.append(line)
-            continue
-        if cmd == "annotate":
-            tokens = [tok for tok in tokens if not tok.lower().startswith("label=")]
-            if tokens and tokens[0].lower() in {"line", "ellipse", "arc", "polyline", "label", "platter"}:
-                line = indent + tokens[0] + (" " + " ".join(tokens[1:]) if len(tokens) > 1 else "")
-            else:
-                line = indent + head + (" " + " ".join(tokens) if tokens else "")
-        elif cmd == "review" and len(tokens) == 3 and all(re.fullmatch(r"-?\d+", tok) for tok in tokens):
-            line = f"{indent}{head} {tokens[0]} {tokens[1]} duration_ms={tokens[2]}"
-        elif cmd in {"arrow", "rect", "rectangle", "highlight"} and len(tokens) >= 4:
-            shape = "rect" if cmd in {"rect", "rectangle"} else cmd
-            line = f"{indent}annotate {shape} {' '.join(tokens)}"
-        out.append(line)
-    return chr(10).join(out)
-
-
 def _unavailable(detail: str = "Check the local visual inference service and served Qwen4 model.") -> ProtocolError:
     return ProtocolError(MODEL_UNAVAILABLE, detail, retryable=False)
 
@@ -1159,7 +1120,6 @@ class Qwen4Session(AdapterSession):
         frame: FramePacket,
         note: str,
         cache_prompt: bool | None,
-        local_compat: bool,
     ) -> AsyncIterator[AdapterEvent]:
         """Stream compact_v2 drawing output and yield each completed action line live."""
         payload: dict[str, Any] = {
@@ -1193,8 +1153,7 @@ class Qwen4Session(AdapterSession):
             events: list[AdapterEvent] = []
             if terminal_line_seen:
                 return events
-            fixed = _repair_local_compact_text(line_text) if local_compat else line_text
-            stripped = fixed.strip()
+            stripped = line_text.strip()
             if not stripped:
                 return events
             low = stripped.lower()
@@ -1208,7 +1167,7 @@ class Qwen4Session(AdapterSession):
             if low.startswith(("#", "//", "```")):
                 return events
             try:
-                parsed = parse_response_v2(fixed, profile, frame=(frame.width, frame.height))
+                parsed = parse_response_v2(line_text, profile, frame=(frame.width, frame.height))
             except ProtocolError:
                 # Full-response parsing is authoritative; prose lines are
                 # ignored there and real malformed actions fail closed.
@@ -1332,9 +1291,8 @@ class Qwen4Session(AdapterSession):
                 output_tokens = int(usage_obj.get("completion_tokens") or usage_obj.get("output_tokens") or 0)
             except (TypeError, ValueError):
                 input_tokens = output_tokens = 0
-        model_text = _repair_local_compact_text(raw_text) if local_compat else raw_text
         try:
-            parsed = parse_response_v2(model_text, profile, frame=(frame.width, frame.height))
+            parsed = parse_response_v2(raw_text, profile, frame=(frame.width, frame.height))
         except ProtocolError as exc:
             yield AdapterEvent("error", ActionEnvelopeError.drawing_error(exc) if note else exc.to_error_dict())
             return
@@ -1513,7 +1471,6 @@ class Qwen4Session(AdapterSession):
                 frame=frame,
                 note=note,
                 cache_prompt=False if audio_snapshot is not None else None,
-                local_compat=bool(os.environ.get("OPENSKYDIVE_QWEN4_LOCAL_COMPAT")),
             ):
                 yield event
             return
@@ -1530,18 +1487,13 @@ class Qwen4Session(AdapterSession):
             return
         if req.turn_id in self._cancelled_turns or self._closed:
             raise asyncio.CancelledError()
-        model_text = completion.text
-        if profile["format"] == "compact" and os.environ.get("OPENSKYDIVE_QWEN4_LOCAL_COMPAT"):
-            model_text = _repair_local_compact_text(model_text)
         try:
             parsed = parse_response_v2(
-                model_text,
+                completion.text,
                 profile,
                 frame=(frame.width, frame.height),
             )
         except ProtocolError as exc:
-            if os.environ.get("OPENSKYDIVE_QWEN4_DEBUG_RAW"):
-                print(f"[qwen4] raw completion on parse error: {completion.text!r}", file=sys.stderr, flush=True)
             yield AdapterEvent("error", ActionEnvelopeError.drawing_error(exc) if note else exc.to_error_dict())
             return
         except Exception as exc:  # noqa: BLE001

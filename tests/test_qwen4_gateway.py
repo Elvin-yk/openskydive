@@ -844,7 +844,7 @@ def test_qwen4_gateway_supports_local_eight_action_chunks():
                 client = GatewayClient(gw_url)
                 welcome = await client.connect()
                 assert welcome["capabilities"]["max_actions"] == 8
-                created = await client.create_session(task="在桌面上花一朵花", mode="step")
+                created = await client.create_session(task="在屏幕上画一朵花", mode="step")
                 assert created["capabilities"]["max_actions"] == 8
                 image = Image.new("RGB", (1280, 800), "white")
                 obs_seq, _, _ = await client.send_frame(image, screen_size=(1280, 800))
@@ -862,48 +862,6 @@ def test_qwen4_gateway_supports_local_eight_action_chunks():
                 assert events[-1]["type"] == "turn.completed"
                 assert events[-1]["action_count"] == 7
                 await client.close()
-
-    asyncio.run(scenario())
-
-
-def test_qwen4_local_compact_repair_quirks():
-    from openskydive.gateway.qwen4 import _repair_local_compact_text
-
-    raw = chr(10).join([
-        "think: 标出浏览器图标。",
-        "review 60 678 1200",
-        "annotate arrow 200 676 58 676 label=browser",
-        "arrow 100 100 200 200 color=#ff0000",
-    ])
-    fixed = _repair_local_compact_text(raw)
-    profile = build_profile(
-        format="compact", coord_space=COORDINATE_SPACE,
-        supported_action_types=CANONICAL_ACTION_TYPES, confidence=True, max_actions=8,
-    )
-    parsed = parse_response_v2(fixed, profile, frame=(1280, 800))
-    assert [action["type"] for action in parsed.actions] == ["review", "annotate", "annotate"]
-    assert parsed.actions[0]["x"] == 60 and parsed.actions[0]["y"] == 678
-    assert parsed.actions[0]["duration_ms"] == 1200
-    assert parsed.actions[1]["shape"] == "arrow"
-    assert parsed.actions[2]["shape"] == "arrow"
-
-
-def test_qwen4_local_compat_repairs_quirk_response(monkeypatch):
-    monkeypatch.setenv("OPENSKYDIVE_QWEN4_LOCAL_COMPAT", "1")
-    raw = chr(10).join([
-        "think: 标出浏览器图标。",
-        "review 60 678 1200",
-        "annotate arrow 200 676 58 676 label=browser",
-    ])
-
-    async def scenario():
-        async with engine(raw, max_actions=8) as (make, calls, _):
-            adapter = make()
-            events = await _turn(adapter, _frame())
-            actions = [event.data["action"] for event in events if event.kind == "action"]
-            assert [a["type"] for a in actions] == ["review", "annotate"]
-            assert actions[0]["duration_ms"] == 1200
-            assert actions[1]["shape"] == "arrow"
 
     asyncio.run(scenario())
 
@@ -1020,7 +978,7 @@ def test_qwen4_stream_drawing_actions_are_yielded_before_stream_finishes():
         async with TestServer(app) as server:
             base_url = str(server.make_url("/v1"))
             adapter = Qwen4Adapter(base_url, MODEL, stream_drawing=True)
-            cfg = SessionConfig("s", mode="step", task="在桌面上花一朵花")
+            cfg = SessionConfig("s", mode="step", task="在屏幕上画一朵花")
             session = await adapter.open(cfg)
             try:
                 req = TurnRequest(
@@ -1094,7 +1052,7 @@ def test_qwen4_stream_deferred_done_is_not_emitted_when_full_parse_fails():
         app.router.add_post("/v1/chat/completions", chat)
         async with TestServer(app) as server:
             adapter = Qwen4Adapter(str(server.make_url("/v1")), MODEL, stream_drawing=True)
-            cfg = SessionConfig("s", mode="step", task="在桌面上花一朵花")
+            cfg = SessionConfig("s", mode="step", task="在屏幕上画一朵花")
             session = await adapter.open(cfg)
             try:
                 req = TurnRequest(
@@ -1146,7 +1104,7 @@ def test_qwen4_stream_standalone_done_is_not_a_streaming_group():
         app.router.add_post("/v1/chat/completions", chat)
         async with TestServer(app) as server:
             adapter = Qwen4Adapter(str(server.make_url("/v1")), MODEL, stream_drawing=True)
-            cfg = SessionConfig("s", mode="step", task="在桌面上花一朵花")
+            cfg = SessionConfig("s", mode="step", task="在屏幕上画一朵花")
             session = await adapter.open(cfg)
             try:
                 req = TurnRequest(
@@ -1197,7 +1155,7 @@ def test_qwen4_fewshot_system_prompt_messages_match_training_format(tmp_path):
     ]) + chr(10) + "Coordinates in the compact commands are normalized 0-1000, not raw pixels: x = round(px / (width - 1) * 1000), y = round(py / (height - 1) * 1000). Examples use this convention."
     messages = build_qwen4_messages(
         "data:image/jpeg;base64,AA==",
-        task="在屏幕上花一朵花",
+        task="在屏幕上画一朵花",
         screen_size=(1920, 1080),
         os_platform="win32",
         fewshot_system_prompt=system_text,
