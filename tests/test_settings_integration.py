@@ -405,7 +405,10 @@ def test_rejected_invalid_and_stale_saves_preserve_route_and_recover(tmp_path, m
 
             await page.reload()
             await save_btn.wait_for()
-            assert await permissions.get_by_role("button", name="Go ahead", exact=True).get_attribute("aria-pressed") == "true"
+            # "balanced" is an advanced policy: none of the everyday permissions is pressed.
+            pressed = [await button.get_attribute("aria-pressed") for button in await permissions.get_by_role("button").all()]
+            assert pressed == ["false", "false", "false"]
+            assert await safeguards.input_value() == ""
             await permissions.get_by_role("button", name="Ask every step", exact=True).click()
             await save_btn.click()
             await saved_notice.wait_for()

@@ -74,7 +74,9 @@ def test_terminal_request_requires_live_receipts_and_a_fresh_observation(case):
         runtime.execute = AsyncMock(side_effect=dispatch)
         runtime.capture = AsyncMock(side_effect=capture)
         try:
-            result = await asyncio.wait_for(engine.run_task("Draw two marks"), HANG_S)
+            # A free sketch is screen-bound; control marks are pinned to the foreground window.
+            task = "请圈出Notes和Files图标" if case == "window_changed" else "Draw two marks"
+            result = await asyncio.wait_for(engine.run_task(task), HANG_S)
             assert model.calls == (2 if separate else 1)
             assert [a.args[0].type for a in runtime.execute.await_args_list] == ["annotate", "ink"]
             accepted = [e for e in result["events"] if e["type"] == "done"]
@@ -85,6 +87,9 @@ def test_terminal_request_requires_live_receipts_and_a_fresh_observation(case):
                 assert any(e["type"] == "drawing_checked" for e in result["events"])
             else:
                 assert result["status"] != "done" and not accepted
+                if case == "window_changed":
+                    error, = [e["data"] for e in result["events"] if e["type"] == "error"]
+                    assert (error.get("code"), error.get("cause")) == ("control_changed", "foreground_changed")
         finally:
             await engine.close()
             runtime.close()

@@ -127,9 +127,12 @@ def test_gateway_only_receives_images_and_delivered_inputs():
                 result = await asyncio.wait_for(engine.run_task("Open Notes"), HANG_S)
                 assert result["status"] == "done" and len(seen) == 2
                 assert rt.desktop.active_app == "notes" and not rt.desktop.notes_text
+                from openskydive.protocol.client_v2 import MAX_ACTIONS_LIMIT, default_client_capabilities
+
                 for ctx in seen:
                     assert {k: v for k, v in ctx.metadata.items() if k != "client_platform"} == {
                         "mode": "virtual", "vision_only": True,
+                        "client_capabilities": default_client_capabilities(max_actions=MAX_ACTIONS_LIMIT),
                     }
                 assert len(seen[-1].history) == 1
                 assert "detail" not in seen[-1].history[0]

@@ -33,6 +33,7 @@ from openskydive.gateway.stt import GatewaySTT
 from openskydive.providers.base import Provider
 from openskydive.server import create_app
 from openskydive.store import Store
+from tests.time_limits import HANG_MS
 
 DESKTOP = Path(__file__).parents[1] / "desktop"
 
@@ -125,8 +126,10 @@ async def isolated_renderer(app, name="hud", width=421, height=540, *, device_sc
         options = {"channel": "msedge"} if sys.platform == "win32" else {}
         browser = await driver.chromium.launch(headless=True, chromium_sandbox=True, **options)
         stack.push_async_callback(browser.close)
+        # The tests assert the built pages' English source strings; keep the browser
+        # locale fixed so a developer's system language cannot change the UI language.
         context = await browser.new_context(viewport={"width": width, "height": height}, permissions=[],
-                                            device_scale_factor=device_scale_factor,
+                                            device_scale_factor=device_scale_factor, locale="en-US",
                                             accept_downloads=False, service_workers="block")
         stack.push_async_callback(context.close)
         errors = []
@@ -140,7 +143,8 @@ async def isolated_renderer(app, name="hud", width=421, height=540, *, device_sc
 
         await context.route("**/*", isolate)
         page = await context.new_page()
-        page.set_default_timeout(6500)
+        # Playwright waits only stop a hang; GitHub's machines can pause for several seconds.
+        page.set_default_timeout(HANG_MS)
         page.on("pageerror", lambda error: errors.append(str(error)))
         await page.add_init_script(path=DESKTOP / "tests" / "hud-fixture.js")
         await page.goto(origin + f"/test-hud/{name}.html")
