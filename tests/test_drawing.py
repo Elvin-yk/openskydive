@@ -1688,3 +1688,46 @@ def test_drawing_refuses_app_launch_and_empty_completion(kind, expected):
             runtime.close()
 
     asyncio.run(run())
+
+
+def test_runtime_without_overlay_does_not_hijack_draw_task_into_overlay_mode():
+    class NoOverlayRuntime(VirtualRuntime):
+        def drawing_overlay(self):
+            return None
+
+    class Script(Provider):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        async def stream_raw(self, ctx):
+            self.calls += 1
+            if self.calls == 1:
+                yield json.dumps({"action": {"type": "click", "x": 120, "y": 120, "label": "canvas"}})
+            else:
+                yield json.dumps({"action": {"type": "done", "text": "finished"}})
+
+    async def run():
+        settings = Settings(monitor="off", policy="off", local_fast_commands=False,
+                            step_delay_ms=0, ui_settle=False, max_steps=5)
+        runtime, store = NoOverlayRuntime(), Store(":memory:")
+        runtime.execute = AsyncMock(wraps=runtime.execute)
+        engine = AgentEngine(settings, runtime, store, provider=Script())
+        try:
+            res = await asyncio.wait_for(
+                engine.run_task("Draw Mona Lisa on the left blank canvas"), HANG_S,
+            )
+            assert res["status"] == "done"
+            assert not engine.session.scope.drawing
+            assert not engine.session.scope.read_only
+            assert runtime.execute.await_count >= 1
+
+            # Explicit read-only instructions still stay read-only even without a drawing overlay.
+            scope = TaskScope().restrict("Don't click, circle the Save button", allow_drawing=False)
+            assert scope.read_only and not scope.drawing
+        finally:
+            await engine.close()
+            store.close()
+            runtime.close()
+
+    asyncio.run(run())

@@ -1219,3 +1219,156 @@ def test_qwen4_fewshot_system_prompt_messages_match_training_format(tmp_path):
     assert content[2]["text"].startswith(
         "You see two screenshots in order: the previous observation, then the current observation.\nTask: Click Apply"
     )
+
+
+def test_qwen4_gateway_action_error_feeds_back_repair_prompt_and_recovers():
+    from unittest.mock import AsyncMock
+    from openskydive.agent import AgentEngine
+    from openskydive.backends.base import ActionResult
+    from openskydive.backends.virtual import VirtualRuntime
+    from openskydive.config import Settings
+    from openskydive.store import Store
+
+    async def scenario():
+        async with engine(
+            "click on the save button secret-raw-token",
+            "click 500 500 Save",
+            "done Saved",
+        ) as (make, calls, _):
+            adapter = make()
+            registry = AdapterRegistry()
+            registry.register(adapter)
+            app = create_gateway_app(registry=registry)
+            async with TestServer(app) as server:
+                gw_url = str(server.make_url("/gateway/v1/ws")).replace("http://", "ws://")
+                cfg = Settings(
+                    gateway_url=gw_url,
+                    gateway_profile="qwen4",
+                    policy="off",
+                    vision_only=True,
+                    local_fast_commands=False,
+                    takeover_guard=False,
+                    focus_guard=False,
+                    loop_guard=False,
+                    monitor="off",
+                    max_steps=6,
+                    step_delay_ms=0,
+                    ui_settle=False,
+                )
+                runtime, store = VirtualRuntime(), Store(":memory:")
+                runtime.execute = AsyncMock(return_value=ActionResult(True, "ok"))
+                agent = AgentEngine(cfg, runtime, store)
+                try:
+                    result = await asyncio.wait_for(agent.run_task("Click Save"), HANG_S)
+                finally:
+                    await agent.close()
+                    runtime.close()
+                    store.close()
+
+            assert result["status"] == "done"
+            # Preload warmup + 3 model turns (1 malformed + 1 retry + 1 done).
+            turn_calls = [c for c in calls if c.get("max_tokens", 0) > 1]
+            assert len(turn_calls) == 3
+            assert "Previous response could not be parsed." not in repr(turn_calls[0]["messages"])
+            assert "Previous response could not be parsed." in repr(turn_calls[1]["messages"][-1])
+            assert "secret-raw-token" not in repr(turn_calls[1]["messages"])
+            assert "Previous response could not be parsed." not in repr(turn_calls[2]["messages"])
+            runtime.execute.assert_awaited_once()
+            assert runtime.execute.await_args.args[0].type == "click"
+
+    asyncio.run(scenario())
+
+
+def test_qwen4_gateway_action_error_stops_after_one_failed_retry():
+    from openskydive.agent import AgentEngine
+    from openskydive.backends.virtual import VirtualRuntime
+    from openskydive.config import Settings
+    from openskydive.store import Store
+
+    async def scenario():
+        async with engine("key up w", "key up w") as (make, calls, _):
+            adapter = make()
+            registry = AdapterRegistry()
+            registry.register(adapter)
+            app = create_gateway_app(registry=registry)
+            async with TestServer(app) as server:
+                gw_url = str(server.make_url("/gateway/v1/ws")).replace("http://", "ws://")
+                cfg = Settings(
+                    gateway_url=gw_url,
+                    gateway_profile="qwen4",
+                    policy="off",
+                    vision_only=True,
+                    local_fast_commands=False,
+                    takeover_guard=False,
+                    focus_guard=False,
+                    loop_guard=False,
+                    monitor="off",
+                    max_steps=6,
+                    step_delay_ms=0,
+                    ui_settle=False,
+                )
+                runtime, store = VirtualRuntime(), Store(":memory:")
+                agent = AgentEngine(cfg, runtime, store)
+                try:
+                    result = await asyncio.wait_for(agent.run_task("Release W"), HANG_S)
+                finally:
+                    await agent.close()
+                    runtime.close()
+                    store.close()
+
+            assert result["status"] == "error"
+            turn_calls = [c for c in calls if c.get("max_tokens", 0) > 1]
+            assert len(turn_calls) == 2
+            assert "Previous response could not be parsed." in repr(turn_calls[1]["messages"][-1])
+            error_msgs = [e["data"]["message"] for e in result["events"] if e["type"] == "error"]
+            assert any("main key" in msg for msg in error_msgs)
+
+    asyncio.run(scenario())
+
+
+def test_qwen4_gateway_truncation_feeds_back_token_limit_repair():
+    from openskydive.agent import AgentEngine
+    from openskydive.backends.virtual import VirtualRuntime
+    from openskydive.config import Settings
+    from openskydive.store import Store
+
+    async def scenario():
+        async with engine(
+            _completion("type very long story...", reason="length"),
+            "done Short",
+        ) as (make, calls, _):
+            adapter = make()
+            registry = AdapterRegistry()
+            registry.register(adapter)
+            app = create_gateway_app(registry=registry)
+            async with TestServer(app) as server:
+                gw_url = str(server.make_url("/gateway/v1/ws")).replace("http://", "ws://")
+                cfg = Settings(
+                    gateway_url=gw_url,
+                    gateway_profile="qwen4",
+                    policy="off",
+                    vision_only=True,
+                    local_fast_commands=False,
+                    takeover_guard=False,
+                    focus_guard=False,
+                    loop_guard=False,
+                    monitor="off",
+                    max_steps=6,
+                    step_delay_ms=0,
+                    ui_settle=False,
+                )
+                runtime, store = VirtualRuntime(), Store(":memory:")
+                agent = AgentEngine(cfg, runtime, store)
+                try:
+                    result = await asyncio.wait_for(agent.run_task("Write a story"), HANG_S)
+                finally:
+                    await agent.close()
+                    runtime.close()
+                    store.close()
+
+            assert result["status"] == "done"
+            turn_calls = [c for c in calls if c.get("max_tokens", 0) > 1]
+            assert len(turn_calls) == 2
+            assert "hit the token limit" in repr(turn_calls[1]["messages"][-1])
+
+    asyncio.run(scenario())

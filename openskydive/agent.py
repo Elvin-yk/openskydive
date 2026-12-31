@@ -52,6 +52,12 @@ from .json_stream import JsonObjectStream
 from .local_commands import LocalCommandRouter
 from .protocol.actions_v3 import PEN_TOOLS
 from .protocol.client_v2 import DEFAULT_MAX_ACTIONS
+from .protocol.errors import (
+    COORDINATE_OUT_OF_RANGE,
+    MALFORMED_OUTPUT,
+    TOO_MANY_ACTIONS,
+    UNSUPPORTED_ACTION,
+)
 from .protocol import (
     INVALID_ACTION,
     MODEL_UNAVAILABLE,
@@ -489,7 +495,10 @@ class AgentEngine:
         session = SessionInfo(id=uuid.uuid4().hex[:12], task=task, started_at=time.time(),
                               source=source, spoken=spoken, wants_answer=requests_text_answer(task))
         clears_overlay = bool(answer_dismissal(task)) or self._clears_drawing(task)
-        session.scope = TaskScope(read_only=self.settings.policy == "guide" or clears_overlay).restrict(task)
+        allow_drawing = self.runtime.drawing_overlay() is not None
+        session.scope = TaskScope(read_only=self.settings.policy == "guide" or clears_overlay).restrict(
+            task, allow_drawing=allow_drawing,
+        )
         previous = self.session
         surface = (previous.drawing_surface if previous and previous.status == "done" and previous.scope.drawing
                    else None)
@@ -986,7 +995,7 @@ class AgentEngine:
             self._phys_mouse_seq = self._safe_physical_mouse_seq()
             self._cursor_baseline = self._safe_cursor_pos() or self._cursor_baseline
         session = self.session
-        scope = session.scope.restrict(text)
+        scope = session.scope.restrict(text, allow_drawing=self.runtime.drawing_overlay() is not None)
         switching_view = scope.drawing != session.scope.drawing
         if switching_view and session.scope.drawing:
             # Movement during the drawing was free. Watch from here on.
@@ -1818,7 +1827,7 @@ class AgentEngine:
                     turn.context.metadata["retry_truncated"] = True
                 elif turn.context.drawing and rejection in DRAWING_REPAIRS:
                     turn.context.metadata["drawing_rejection"] = rejection
-                elif link is None and not turn.context.drawing and (
+                elif not turn.context.drawing and (
                     rejection in ActionEnvelopeError.diagnostics or rejection == "read_only"
                 ):
                     turn.context.metadata["action_rejection"] = rejection
@@ -2526,17 +2535,39 @@ class AgentEngine:
                         str(err.get("message") or "Model service unavailable."),
                         retryable=True, code=MODEL_UNAVAILABLE,
                     )
-                if err.get("code") == INVALID_ACTION and session.step == first_step:
-                    detail = err.get("message", "")
-                    rejected = ActionEnvelopeError.from_message(detail) or ReadOnlyViolation.from_message(detail)
+                err_code = err.get("code")
+                gateway_rejections = {
+                    INVALID_ACTION: "invalid_step",
+                    MALFORMED_OUTPUT: "syntax",
+                    COORDINATE_OUT_OF_RANGE: "drawing_bounds",
+                    TOO_MANY_ACTIONS: "drawing_limit",
+                    UNSUPPORTED_ACTION: "invalid_step",
+                }
+                if (
+                    err_code in gateway_rejections
+                    and not executed_action_ids
+                    and session.step == first_step
+                ):
+                    detail = str(err.get("message") or "")
+                    rejected = (
+                        ActionEnvelopeError.from_message(detail) or ReadOnlyViolation.from_message(detail)
+                    ) if err_code == INVALID_ACTION else None
                     if rejected:
                         if self._turn is not None:
                             self._turn.context.metadata["rejection"] = rejected.reason
+                        self._last_format_error = detail
                         await self._emit("model_format", {"reason": rejected.reason, "step": first_step + 1})
                         return rejected.outcome
-                    if err.get("retryable") is True:
+                    if err_code == INVALID_ACTION and err.get("retryable") is True:
+                        self._last_format_error = detail
                         await self._emit("model_format", {"reason": "invalid_action", "step": first_step + 1})
                         return "invalid_envelope"
+                    reason = gateway_rejections[err_code]
+                    if self._turn is not None:
+                        self._turn.context.metadata["rejection"] = reason
+                    self._last_format_error = detail
+                    await self._emit("model_format", {"reason": reason, "step": first_step + 1})
+                    return "invalid_envelope"
                 if err.get("code") == "stale_observation":
                     return "stale_observation"
                 await self._emit(

@@ -318,7 +318,7 @@ class TaskScope:
         """A free drawing, as opposed to marks on the controls of an application."""
         return self.drawing and not self.multi_location
 
-    def restrict(self, user_text: str) -> TaskScope:
+    def restrict(self, user_text: str, *, allow_drawing: bool = True) -> TaskScope:
         instruction, start = _instruction(user_text)
         if self.read_only and _CANCEL_MARK.search(instruction):
             return TaskScope(read_only=True, single_location=False)
@@ -326,17 +326,17 @@ class TaskScope:
         if self.drawing:
             head, *rest = re.split(r"[,，。.!！；;]+", request, maxsplit=1)
             if rest and drawing_withdrawal(head):
-                return TaskScope(read_only=True).restrict(rest[0])
-        if _drawing_request(request) or (self.drawing and drawing_followup(request)):
+                return TaskScope(read_only=True).restrict(rest[0], allow_drawing=allow_drawing)
+        if allow_drawing and (_drawing_request(request) or (self.drawing and drawing_followup(request))):
             return TaskScope(read_only=True, drawing=True)
         if _DRAW_MARK.search(request) and not _DRAW_IN_APP.search(request):
-            group = bool(_GROUP_TARGETS.search(request))
+            group = allow_drawing and bool(_GROUP_TARGETS.search(request))
             return TaskScope(read_only=True, drawing=group, multi_location=group)
         if _READ_ONLY.search(request):
             if _TEXT_ONLY.search(request):
                 return TaskScope(read_only=True, single_location=False)
             single = not _MULTIPLE.search(request)
-            if _GROUP_TARGETS.search(request) and _LOCATE.search(request) and not _CANCEL_MARK.search(request):
+            if allow_drawing and _GROUP_TARGETS.search(request) and _LOCATE.search(request) and not _CANCEL_MARK.search(request):
                 return TaskScope(read_only=True, drawing=True, multi_location=True)
             marker = single and bool(_LOCATE.search(request))
             question = single and not marker and bool(_LOCATION_QUESTION.search(request))

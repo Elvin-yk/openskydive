@@ -435,6 +435,40 @@ def _fewshot_history_lines(history: list[dict[str, Any]], *, max_items: int = 10
             lines.append(desc)
     return lines
 
+def _qwen4_action_repair(metadata: dict[str, Any] | None, *, fmt: str = DEFAULT_FORMAT) -> str:
+    """Transient protocol-level retry note for a rejected non-drawing turn.
+
+    Uses fixed descriptions only; never echoes untrusted model output or exception strings.
+    """
+    meta = metadata or {}
+    if meta.get("retry_envelope") is not True or meta.get("drawing") is True:
+        return ""
+    if meta.get("retry_truncated") is True:
+        return (
+            "Previous response hit the token limit. "
+            "Keep the next action shorter and complete in one valid command."
+            if fmt == "compact"
+            else "Previous response hit the token limit. Keep the next action shorter and complete."
+        )
+    reason = meta.get("action_rejection")
+    hints = {
+        "drawing_bounds": "Previous action was rejected: coordinates must be integers in 0..1000.",
+        "drawing_limit": "Previous response exceeded the action limit. Reply with one valid action only.",
+        "syntax": "Previous response could not be parsed. Reply with one valid action in the exact format.",
+        "invalid_step": (
+            "Previous action was invalid. Check the action name, arguments, key syntax, "
+            "and 0..1000 integer coordinates."
+        ),
+        "extra_fields": "Previous action included unsupported extra fields. Use only valid fields for the action.",
+        "read_only": "Previous action was rejected: this task is read-only.",
+        "premature_done": "Previous done was rejected: the task is not complete yet.",
+    }
+    return hints.get(
+        reason if isinstance(reason, str) else "",
+        "Previous response was rejected before execution. Reply with one valid action in the exact format.",
+    )
+
+
 def build_qwen4_user_text(
     *,
     task: str,
@@ -446,6 +480,7 @@ def build_qwen4_user_text(
     fmt: str = DEFAULT_FORMAT,
     accept_confidence: bool = True,
     max_actions: int = DEFAULT_MAX_ACTIONS,
+    retry_note: str = "",
 ) -> str:
     """Build the user text paired with the screenshot (Qwen4 image-first order)."""
     task_text = str(task or "").strip() or "Continue the task from the screenshot."
@@ -467,6 +502,8 @@ def build_qwen4_user_text(
     if clean_corrections:
         lines.append("Latest instructions:")
         lines.extend(f"- {item}" for item in clean_corrections[-6:])
+    if str(retry_note or "").strip():
+        lines.append(str(retry_note).strip())
     if fmt == "compact":
         lines.append(
             f"Next action(s): reply with 1 to {max_actions} compact_v2 command lines in execution order "
@@ -519,6 +556,7 @@ def build_qwen4_fewshot_user_text(
     has_prev_image: bool = False,
     drawing_history_mode: bool = False,
     include_coord_line: bool = False,
+    retry_note: str = "",
 ) -> str:
     """Build the user text matching the Qwen4 few-shot system-prompt training format."""
     task_text = str(task or "").strip() or "Continue the task from the screenshot."
@@ -546,6 +584,8 @@ def build_qwen4_fewshot_user_text(
     if clean_corrections:
         lines.append("Latest instructions:")
         lines.extend(f"- {item}" for item in clean_corrections[-6:])
+    if str(retry_note or "").strip():
+        lines.append(str(retry_note).strip())
     count = max(1, int(next_actions or 1))
     lines.append(f"Next {count} action(s)." if count > 1 else "Next action.")
     lines.append("Reply with compact command lines: one action per line, newline-separated.")
@@ -563,6 +603,7 @@ def build_qwen4_audio_messages(
     history: list[str] | None = None,
     os_platform: Any = None,
     fmt: str = DEFAULT_FORMAT,
+    retry_note: str = "",
 ) -> list[dict[str, Any]]:
     """Match the S3 CrossLink training student prompt (single user turn, image first)."""
     width, height = int(screen_size[0]), int(screen_size[1])
@@ -575,6 +616,8 @@ def build_qwen4_audio_messages(
     if hist:
         lines.append("Previous steps:")
         lines.extend(f"- {line}" for line in hist[-10:])
+    if str(retry_note or "").strip():
+        lines.append(str(retry_note).strip())
     lines.append("Next action.")
     if fmt == "compact":
         lines.append("Reply with compact command lines: one action per line, newline-separated.")
@@ -612,6 +655,7 @@ def build_qwen4_messages(
     next_actions: int = 1,
     prev_image_url: str | None = None,
     drawing_note_text: str = "",
+    retry_note: str = "",
 ) -> list[dict[str, Any]]:
     """Build OpenSkydive chat messages with the image(s) before the text prompt."""
     image_blocks: list[dict[str, Any]] = []
@@ -650,6 +694,7 @@ def build_qwen4_messages(
             has_prev_image=bool(prev_image_url),
             drawing_history_mode=drawing,
             include_coord_line=not has_coord_rule,
+            retry_note=retry_note,
         )
         return [
             {"role": "system", "content": fewshot_system_prompt},
@@ -688,6 +733,7 @@ def build_qwen4_messages(
                         fmt=fmt,
                         accept_confidence=accept_confidence,
                         max_actions=max_actions,
+                        retry_note=retry_note,
                     ),
                 },
             ],
@@ -1482,6 +1528,7 @@ class Qwen4Session(AdapterSession):
         instructions = self.cfg.instructions
         compact = profile["format"] == "compact"
         note = drawing_note(req.metadata)
+        retry_note = _qwen4_action_repair(req.metadata, fmt=profile["format"])
         if note:
             instructions = drawing_instructions(instructions, compact=compact) + "\n" + note
         if audio_snapshot is not None:
@@ -1492,6 +1539,7 @@ class Qwen4Session(AdapterSession):
                 history=history,
                 os_platform=os_platform,
                 fmt=profile["format"],
+                retry_note=retry_note,
             )
         else:
             messages = build_qwen4_messages(
@@ -1512,6 +1560,7 @@ class Qwen4Session(AdapterSession):
                 next_actions=1,
                 prev_image_url=prev_image_url,
                 drawing_note_text=note,
+                retry_note=retry_note,
             )
         limit = drawing_budget(req.metadata, self.owner.max_tokens, compact=compact)
         if (self.owner.stream_drawing and req.metadata.get("drawing") is True
@@ -1530,8 +1579,7 @@ class Qwen4Session(AdapterSession):
         try:
             completion = await self._complete(messages, max_tokens=limit, cache_prompt=False if audio_snapshot is not None else None)
         except ActionEnvelopeError as exc:
-            detail = str(exc) if note else "Qwen4 returned an incomplete or empty proposal."
-            yield AdapterEvent("error", ProtocolError(INVALID_ACTION, detail, retryable=False).to_error_dict())
+            yield AdapterEvent("error", ProtocolError(INVALID_ACTION, str(exc), retryable=False).to_error_dict())
             return
         except asyncio.CancelledError:
             raise

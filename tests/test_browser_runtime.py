@@ -316,3 +316,43 @@ def test_form_permission_is_explicit_per_browser_launch_and_incompatible_with_vi
                  [*url, *opted, "--gateway-url", "localhost:1", "--realtime"]]:
         with pytest.raises(ValueError, match="browser-form-checks"):
             runtime(args)
+
+
+def test_execute_takes_compositor_snapshot_after_paint_despite_stale_screencast():
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        rt = BrowserRuntime("https://example.org/", (400, 500))
+        stale = encode_jpeg(Image.new("RGB", rt.size, "black"))
+        fresh = encode_jpeg(Image.new("RGB", rt.size, "white"))
+        rt._session = SimpleNamespace(send=AsyncMock())
+        order: list[str] = []
+
+        async def click(*args, **kwargs):
+            order.append("click")
+            # Simulate an animated page continuously pushing pre-click screencast frames.
+            rt._frame({"sessionId": 1, "data": base64.b64encode(stale).decode()})
+
+        async def evaluate(_expr):
+            order.append("raf")
+            rt._frame({"sessionId": 2, "data": base64.b64encode(stale).decode()})
+
+        async def screenshot(**_kwargs):
+            order.append("screenshot")
+            return fresh
+
+        rt._page = SimpleNamespace(
+            is_closed=lambda: False,
+            url="https://example.org/grid",
+            mouse=SimpleNamespace(click=click),
+            evaluate=evaluate,
+            screenshot=screenshot,
+        )
+        rt.frames.put(stale)
+        result = await rt.execute(Action(type="click", x=100, y=100))
+        assert result.ok
+        assert order == ["click", "raf", "screenshot"]
+        assert (await rt.capture()).getpixel((10, 10)) == (255, 255, 255)
+        await close_runtime(rt)
+
+    asyncio.run(scenario())

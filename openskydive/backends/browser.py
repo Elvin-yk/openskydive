@@ -263,10 +263,10 @@ class BrowserRuntime(Runtime):
         with contextlib.suppress(Exception):
             await self._session.send("Page.screencastFrameAck", {"sessionId": session_id})
 
-    async def _refresh(self, after: int) -> VideoFrame:
+    async def _refresh(self, after: int, *, force: bool = False) -> VideoFrame:
         async with self._snapshot_lock:
             self._check()
-            if self.frames.current and self.frames.count > after:
+            if not force and self.frames.current and self.frames.count > after:
                 return self.frames.current
             page = self._page
             navigation = self._navigation_id
@@ -281,7 +281,7 @@ class BrowserRuntime(Runtime):
                 raise PageChanged()
             self._needs_still = False
             self.stills += 1
-            if self.frames.current and self.frames.count > after:
+            if not force and self.frames.current and self.frames.count > after:
                 return self.frames.current
             return self.frames.put(data, "snapshot")
 
@@ -452,10 +452,17 @@ class BrowserRuntime(Runtime):
             return result
         # Feedback can take longer than a gesture. Never delay cleanup behind it.
         after = self.frames.count
-        try:
-            frame = await self.frames.next(after, .14)
-        except asyncio.TimeoutError:
-            frame = await self._refresh(after)
+        if callable(getattr(page, "evaluate", None)) and callable(getattr(page, "screenshot", None)):
+            with contextlib.suppress(Exception):
+                await page.evaluate(
+                    "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                )
+            frame = await self._refresh(after, force=True)
+        else:
+            try:
+                frame = await self.frames.next(after, .14)
+            except asyncio.TimeoutError:
+                frame = await self._refresh(after)
         self._check()
         self.last_feedback_ms = round((frame.received - started) * 1000, 2)
         return ActionResult(True, f"Sent {action.type} to the page. Observed frame {frame.seq}.")
