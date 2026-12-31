@@ -1798,8 +1798,7 @@ class RealRuntime(Runtime):
             "火狐": ("火狐", "firefox", "mozilla firefox"),
             "chrome": ("google chrome", "chrome"),
             "google chrome": ("google chrome", "chrome"),
-            "browser": ("google chrome", "chrome", "mozilla firefox", "microsoft edge", "edge"),
-            "浏览器": ("google chrome", "chrome", "microsoft edge", "edge", "浏览器"),
+            "browser": ("google chrome", "mozilla firefox", "microsoft edge"),
             "edge": ("microsoft edge", "edge"),
             "vscode": ("visual studio code", "vscode"),
             "vs code": ("visual studio code", "vscode"),
@@ -1838,7 +1837,6 @@ class RealRuntime(Runtime):
             "chrome": ["chrome.exe"],
             "google chrome": ["chrome.exe"],
             "browser": ["chrome.exe", "msedge.exe"],
-            "浏览器": ["chrome.exe", "msedge.exe", "firefox.exe"],
             "edge": ["msedge.exe"],
             "firefox": ["firefox.exe"],
             "vscode": ["code.cmd", "code.exe", "code"],
@@ -1864,13 +1862,6 @@ class RealRuntime(Runtime):
             Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
             Path(os.environ.get("LOCALAPPDATA", str(home / "AppData" / "Local"))),
         ]
-        def wait_for_focus(timeout_s: float = 3.0) -> None:
-            deadline = time.monotonic() + timeout_s
-            while time.monotonic() < deadline:
-                _input_delay(0.1, dispatch_guard)
-                if self._focus_window_win(query_variants, dispatch_guard=dispatch_guard):
-                    return
-
         for cand in candidates:
             if cand.endswith(":"):
                 _check_dispatch(dispatch_guard)
@@ -1881,14 +1872,20 @@ class RealRuntime(Runtime):
             if found:
                 _check_dispatch(dispatch_guard)
                 subprocess.Popen([found], close_fds=True)
-                wait_for_focus()
+                for _ in range(8):
+                    _input_delay(0.06, dispatch_guard)
+                    if self._focus_window_win(query_variants, dispatch_guard=dispatch_guard):
+                        break
                 return ActionResult(True, f"Launched {raw} ({Path(found).name}).")
             # Try os.startfile for Windows App Paths registry entries (e.g. chrome.exe, notepad.exe, winword.exe)
             if cand.lower().endswith(".exe"):
                 try:
                     _check_dispatch(dispatch_guard)
                     os.startfile(cand)
-                    wait_for_focus()
+                    for _ in range(8):
+                        _input_delay(0.06, dispatch_guard)
+                        if self._focus_window_win(query_variants, dispatch_guard=dispatch_guard):
+                            break
                     return ActionResult(True, f"Launched {raw} ({cand}).")
                 except OSError:
                     pass
