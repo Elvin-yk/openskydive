@@ -1164,3 +1164,47 @@ def test_qwen4_stream_standalone_done_is_not_a_streaming_group():
                 await session.close()
 
     asyncio.run(scenario())
+
+
+def test_qwen4_fewshot_system_prompt_messages_match_training_format(tmp_path):
+    from openskydive.gateway.qwen4 import build_qwen4_fewshot_user_text, load_qwen4_fewshot_system_prompt
+
+    prompt_path = tmp_path / "sys.txt"
+    prompt_path.write_text("SYSTEM EXAMPLES\n", encoding="utf-8")
+    system_text = load_qwen4_fewshot_system_prompt(str(prompt_path))
+    assert system_text == "SYSTEM EXAMPLES"
+    assert load_qwen4_fewshot_system_prompt("") is None
+    with pytest.raises(ValueError, match="could not be read"):
+        load_qwen4_fewshot_system_prompt(str(tmp_path / "missing.txt"))
+
+    text = build_qwen4_fewshot_user_text(
+        task="Open the browser",
+        screen_size=(1920, 1080),
+        history=["click 500 500 Browser"],
+        os_platform="win32",
+        next_actions=1,
+    )
+    assert text == "\n".join([
+        "Task: Open the browser",
+        "OS: Windows.",
+        "Screen size: 1920x1080 pixels.",
+        "Previous steps:",
+        "- click 500 500 Browser",
+        "Next action.",
+        "Reply with compact command lines: one action per line, newline-separated.",
+        "You may start with one concise think: line for state reflection before the command line(s).",
+        "Do not include conf=.",
+    ]) + chr(10) + "Coordinates in the compact commands are normalized 0-1000, not raw pixels: x = round(px / (width - 1) * 1000), y = round(py / (height - 1) * 1000). Examples use this convention."
+    messages = build_qwen4_messages(
+        "data:image/jpeg;base64,AA==",
+        task="在屏幕上花一朵花",
+        screen_size=(1920, 1080),
+        os_platform="win32",
+        fewshot_system_prompt=system_text,
+        next_actions=4,
+    )
+    assert messages[0] == {"role": "system", "content": "SYSTEM EXAMPLES"}
+    assert messages[1]["content"][0]["type"] == "image_url"
+    assert "Next 4 action(s)." in messages[1]["content"][1]["text"]
+    assert "Do not include conf=." in messages[1]["content"][1]["text"]
+    assert "User preferences:" not in messages[1]["content"][1]["text"]

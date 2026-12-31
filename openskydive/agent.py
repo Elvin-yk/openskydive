@@ -4634,7 +4634,7 @@ class AgentEngine:
 
         if self._cancel.is_set():
             return "stopped"
-        if turn and turn.sent_input and not result.ok and not result.cancelled:
+        if turn and turn.sent_input and not result.ok and not result.cancelled and action.type != "open_app":
             # Even a negative receipt can arrive after the application has
             # consumed the input. Do not turn that into a request to retry.
             await self._emit("error", {

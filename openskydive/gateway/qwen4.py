@@ -403,6 +403,49 @@ def _history_lines(history: list[dict[str, Any]], screen_size: tuple[int, int], 
     return lines
 
 
+def _fewshot_history_lines(history: list[dict[str, Any]], *, max_items: int = 10) -> list[str]:
+    """Render recent actions in the descriptive ``-> ok/failed`` style of few-shot training."""
+    lines: list[str] = []
+    for item in list(history or [])[-max_items:]:
+        if not isinstance(item, dict):
+            continue
+        if item.get("kind") == "denied":
+            lines.append(f"[safety] {item.get('detail') or 'action denied'}")
+            continue
+        action = item.get("action") if isinstance(item.get("action"), dict) else {}
+        atype = str(action.get("type") or "")
+        desc = ""
+        if atype in {"click", "double_click", "right_click", "middle_click"}:
+            label = str(action.get("label") or "").strip()
+            desc = f"{atype.replace('_', ' ')} {label}" if label else str(item.get("describe") or "").strip()
+        elif atype == "type" and action.get("text") is not None:
+            text = str(action.get("text") or "").replace(chr(10), " ")[:80]
+            desc = f"type {text}"
+        elif atype == "key" and action.get("keys") is not None:
+            desc = f"key {action.get('keys')}"
+        elif atype == "wait" and action.get("duration_ms") is not None:
+            desc = f"wait {action.get('duration_ms')} ms"
+        elif atype == "open_app" and action.get("text"):
+            desc = f"launched {action.get('text')}"
+        if not desc:
+            desc = str(item.get("describe") or "").strip()
+        if not desc:
+            try:
+                fields = {k: v for k, v in action.items() if k in Action.__dataclass_fields__}
+                desc = Action(**fields).describe() if fields else ""
+            except Exception:  # noqa: BLE001
+                desc = ""
+        if not desc:
+            continue
+        ok = item.get("ok")
+        if ok is True:
+            lines.append(f"{desc} -> ok")
+        elif ok is False:
+            lines.append(f"{desc} -> failed")
+        else:
+            lines.append(desc)
+    return lines
+
 def build_qwen4_user_text(
     *,
     task: str,
@@ -451,6 +494,56 @@ def build_qwen4_user_text(
             f"Next action(s): reply with <|chunk_bos|> ... <|chunk_eos|> action tokens for 1 to {max_actions} actions."
         )
     return "\n".join(lines)
+
+
+FEWSHOT_SYSTEM_PROMPT_ENV = "OPENSKYDIVE_FEWSHOT_SYSTEM_PROMPT_FILE"
+FEWSHOT_COORD_LINE = (
+    chr(10) + "Coordinates in the compact commands are normalized 0-1000, not raw pixels: "
+    "x = round(px / (width - 1) * 1000), y = round(py / (height - 1) * 1000). Examples use this convention."
+)
+
+
+def load_qwen4_fewshot_system_prompt(path: str) -> str | None:
+    """Load an optional text prompt used by few-shot system-prompt trained Qwen4 models."""
+    path = str(path or "").strip()
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read().strip()
+    except OSError as exc:
+        raise ValueError(f"Qwen4 few-shot system prompt file could not be read: {path}") from exc
+    if not text:
+        raise ValueError(f"Qwen4 few-shot system prompt file is empty: {path}")
+    return text
+
+
+def build_qwen4_fewshot_user_text(
+    *,
+    task: str,
+    screen_size: tuple[int, int],
+    history: list[str] | None = None,
+    os_platform: Any = None,
+    next_actions: int = 1,
+) -> str:
+    """Build the user text matching the Qwen4 few-shot system-prompt training format."""
+    task_text = str(task or "").strip() or "Continue the task from the screenshot."
+    width, height = int(screen_size[0]), int(screen_size[1])
+    lines = [f"Task: {task_text}"]
+    os_label = _normalize_os(os_platform)
+    if os_label:
+        lines.append(f"OS: {os_label}.")
+    lines.append(f"Screen size: {width}x{height} pixels.")
+    history = [str(line) for line in (history or []) if str(line).strip()]
+    if history:
+        lines.append("Previous steps:")
+        lines.extend(f"- {line}" for line in history[-10:])
+    count = max(1, int(next_actions or 1))
+    lines.append(f"Next {count} action(s)." if count > 1 else "Next action.")
+    lines.append("Reply with compact command lines: one action per line, newline-separated.")
+    lines.append("You may start with one concise think: line for state reflection before the command line(s).")
+    lines.append("Do not include conf=.")
+    return "\n".join(lines) + FEWSHOT_COORD_LINE
 
 
 def build_qwen4_audio_messages(
@@ -506,8 +599,43 @@ def build_qwen4_messages(
     accept_confidence: bool = True,
     max_actions: int = DEFAULT_MAX_ACTIONS,
     allowed_actions: Any = None,
+    fewshot_system_prompt: str | None = None,
+    next_actions: int = 1,
 ) -> list[dict[str, Any]]:
     """Build OpenSkydive chat messages with the image before the text prompt."""
+    if fewshot_system_prompt:
+        drawing = DRAWING_GUIDE in instructions
+        user_text = (
+            build_qwen4_user_text(
+                task=task,
+                screen_size=screen_size,
+                history=history,
+                instructions=instructions,
+                corrections=corrections,
+                os_platform=os_platform,
+                fmt=fmt,
+                accept_confidence=False,
+                max_actions=max_actions,
+            )
+            if drawing
+            else build_qwen4_fewshot_user_text(
+                task=task,
+                screen_size=screen_size,
+                history=history,
+                os_platform=os_platform,
+                next_actions=next_actions,
+            )
+        )
+        return [
+            {"role": "system", "content": fewshot_system_prompt},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": image_url}},
+                    {"type": "text", "text": user_text},
+                ],
+            },
+        ]
     return [
         {
             "role": "system",
@@ -636,6 +764,7 @@ class Qwen4Adapter(InferenceAdapter):
         max_fps: int = 4,
         crosslink_audio: bool = False,
         stream_drawing: bool = False,
+        fewshot_system_prompt_file: str = "",
     ) -> None:
         self.url = _validate_loopback_url(base_url, model)
         self.model = str(model).strip()
@@ -677,6 +806,7 @@ class Qwen4Adapter(InferenceAdapter):
         self.max_fps = max(1, min(30, int(max_fps or 4)))
         self.crosslink_audio = crosslink_audio is True
         self.stream_drawing = stream_drawing is True
+        self.fewshot_system_prompt = load_qwen4_fewshot_system_prompt(fewshot_system_prompt_file)
         self._crosslink = None
         if self.crosslink_audio:
             from .qwen4_crosslink import LocalCrosslink
@@ -1335,7 +1465,11 @@ class Qwen4Session(AdapterSession):
             history = drawing_history(req.history, (screen_w, screen_h), None)
             profile = {**profile, "max_actions": req.limit_drawing(profile["max_actions"])}
         else:
-            history = _history_lines(req.history, (screen_w, screen_h))
+            history = (
+                _fewshot_history_lines(req.history)
+                if self.owner.fewshot_system_prompt
+                else _history_lines(req.history, (screen_w, screen_h))
+            )
         instructions = self.cfg.instructions
         compact = profile["format"] == "compact"
         note = drawing_note(req.metadata)
@@ -1363,6 +1497,10 @@ class Qwen4Session(AdapterSession):
                 accept_confidence=bool(profile.get("accept_confidence")),
                 max_actions=int(profile["max_actions"]),
                 allowed_actions=profile["supported_action_types"],
+                fewshot_system_prompt=(
+                    self.owner.fewshot_system_prompt if profile["format"] == "compact" else None
+                ),
+                next_actions=1,
             )
         limit = drawing_budget(req.metadata, self.owner.max_tokens, compact=compact)
         if (self.owner.stream_drawing and req.metadata.get("drawing") is True
@@ -1470,10 +1608,14 @@ __all__ = [
     "REPOSITORY",
     "VERIFIED_ENGINE",
     "build_qwen4_audio_messages",
+    "build_qwen4_fewshot_user_text",
     "build_qwen4_messages",
     "build_qwen4_system_prompt",
     "build_qwen4_user_text",
+    "FEWSHOT_COORD_LINE",
+    "FEWSHOT_SYSTEM_PROMPT_ENV",
     "estimate_visual_tokens",
+    "load_qwen4_fewshot_system_prompt",
     "qwen4_model_identity",
     "prepare_qwen4_image",
 ]
