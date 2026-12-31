@@ -893,6 +893,7 @@ def build_default_registry(
                     os.environ.get("OPENSKYDIVE_QWEN4_REASONING_EFFORT", "off").strip().lower() or "off"
                 ),
                 max_fps=max(1, min(30, int(settings.fps or 4))),
+                temporal_frames=_env_int("OPENSKYDIVE_QWEN4_TEMPORAL_FRAMES", 1),
                 crosslink_audio=_env_flag("OPENSKYDIVE_QWEN4_CROSSLINK", False),
                 stream_drawing=_env_flag("OPENSKYDIVE_QWEN4_STREAM_DRAWING", False),
                 fewshot_system_prompt_file=os.environ.get("OPENSKYDIVE_FEWSHOT_SYSTEM_PROMPT_FILE", ""),

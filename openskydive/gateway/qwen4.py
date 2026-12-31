@@ -148,6 +148,7 @@ def qwen4_model_identity(
     chat_template_kwargs: bool = True,
     enable_thinking: bool = False,
     reasoning_effort: str = DEFAULT_REASONING_EFFORT,
+    temporal_frames: int = 1,
 ) -> dict[str, Any]:
     """Return a JSON-serializable identity/config description for the adapter."""
     return {
@@ -198,7 +199,7 @@ def qwen4_model_identity(
             "vision": True,
             "live_vision": True,
             "streaming_actions": False,
-            "temporal_frames": 1,
+            "temporal_frames": int(temporal_frames),
             "audio": bool(crosslink_audio),
             "incremental_audio": bool(crosslink_audio),
             "audio_crosslink": bool(crosslink_audio),
@@ -511,27 +512,47 @@ def build_qwen4_fewshot_user_text(
     task: str,
     screen_size: tuple[int, int],
     history: list[str] | None = None,
+    instructions: str = "",
+    corrections: list[str] | None = None,
     os_platform: Any = None,
     next_actions: int = 1,
+    has_prev_image: bool = False,
+    drawing_history_mode: bool = False,
+    include_coord_line: bool = False,
 ) -> str:
     """Build the user text matching the Qwen4 few-shot system-prompt training format."""
     task_text = str(task or "").strip() or "Continue the task from the screenshot."
     width, height = int(screen_size[0]), int(screen_size[1])
-    lines = [f"Task: {task_text}"]
+    lines: list[str] = []
+    if has_prev_image:
+        lines.append(
+            "You see two screenshots in order: the previous observation, then the current observation."
+        )
+    lines.append(f"Task: {task_text}")
     os_label = _normalize_os(os_platform)
     if os_label:
         lines.append(f"OS: {os_label}.")
     lines.append(f"Screen size: {width}x{height} pixels.")
     history = [str(line) for line in (history or []) if str(line).strip()]
-    if history:
+    if history and drawing_history_mode:
+        lines.extend(["Delivered overlay marks (Compact):", *history[-10:]])
+    elif history:
         lines.append("Previous steps:")
         lines.extend(f"- {line}" for line in history[-10:])
+    clean_instructions = str(instructions or "").strip()
+    if clean_instructions:
+        lines.append("User preferences: " + clean_instructions)
+    clean_corrections = [str(item).strip() for item in (corrections or []) if str(item).strip()]
+    if clean_corrections:
+        lines.append("Latest instructions:")
+        lines.extend(f"- {item}" for item in clean_corrections[-6:])
     count = max(1, int(next_actions or 1))
     lines.append(f"Next {count} action(s)." if count > 1 else "Next action.")
     lines.append("Reply with compact command lines: one action per line, newline-separated.")
     lines.append("You may start with one concise think: line for state reflection before the command line(s).")
     lines.append("Do not include conf=.")
-    return "\n".join(lines) + FEWSHOT_COORD_LINE
+    text = "\n".join(lines)
+    return text + FEWSHOT_COORD_LINE if include_coord_line else text
 
 
 def build_qwen4_audio_messages(
@@ -589,37 +610,53 @@ def build_qwen4_messages(
     allowed_actions: Any = None,
     fewshot_system_prompt: str | None = None,
     next_actions: int = 1,
+    prev_image_url: str | None = None,
+    drawing_note_text: str = "",
 ) -> list[dict[str, Any]]:
-    """Build OpenSkydive chat messages with the image before the text prompt."""
+    """Build OpenSkydive chat messages with the image(s) before the text prompt."""
+    image_blocks: list[dict[str, Any]] = []
+    if prev_image_url:
+        image_blocks.append({"type": "image_url", "image_url": {"url": prev_image_url}})
+    image_blocks.append({"type": "image_url", "image_url": {"url": image_url}})
     if fewshot_system_prompt:
-        drawing = DRAWING_GUIDE in instructions
-        user_text = (
-            build_qwen4_user_text(
-                task=task,
-                screen_size=screen_size,
-                history=history,
-                instructions=instructions,
-                corrections=corrections,
-                os_platform=os_platform,
-                fmt=fmt,
-                accept_confidence=False,
-                max_actions=max_actions,
-            )
-            if drawing
-            else build_qwen4_fewshot_user_text(
-                task=task,
-                screen_size=screen_size,
-                history=history,
-                os_platform=os_platform,
-                next_actions=next_actions,
-            )
+        drawing = DRAWING_GUIDE in instructions or bool(drawing_note_text)
+        # Strip legacy DRAWING_GUIDE block when using a trained few-shot system prompt
+        # so old overlay examples do not conflict with the v6 system rules.
+        if drawing:
+            raw_parts = [
+                part.strip()
+                for part in (instructions.replace(DRAWING_GUIDE, "").strip(), drawing_note_text.strip())
+                if part and part.strip()
+            ]
+            # Deduplicate if drawing_note_text was already appended to instructions.
+            deduped: list[str] = []
+            for part in raw_parts:
+                if part not in deduped and not any(part in existing for existing in deduped):
+                    deduped.append(part)
+            effective_instructions = "\n".join(deduped)
+            effective_next_actions = max(1, int(max_actions if next_actions <= 1 else next_actions))
+        else:
+            effective_instructions = str(instructions or "").strip()
+            effective_next_actions = max(1, int(next_actions or 1))
+        has_coord_rule = "0-1000" in fewshot_system_prompt
+        user_text = build_qwen4_fewshot_user_text(
+            task=task,
+            screen_size=screen_size,
+            history=history,
+            instructions=effective_instructions,
+            corrections=corrections,
+            os_platform=os_platform,
+            next_actions=effective_next_actions,
+            has_prev_image=bool(prev_image_url),
+            drawing_history_mode=drawing,
+            include_coord_line=not has_coord_rule,
         )
         return [
             {"role": "system", "content": fewshot_system_prompt},
             {
                 "role": "user",
                 "content": [
-                    {"type": "image_url", "image_url": {"url": image_url}},
+                    *image_blocks,
                     {"type": "text", "text": user_text},
                 ],
             },
@@ -638,7 +675,7 @@ def build_qwen4_messages(
         {
             "role": "user",
             "content": [
-                {"type": "image_url", "image_url": {"url": image_url}},
+                *image_blocks,
                 {
                     "type": "text",
                     "text": build_qwen4_user_text(
@@ -713,6 +750,7 @@ class Qwen4Adapter(InferenceAdapter):
         enable_thinking: bool = False,
         reasoning_effort: str = DEFAULT_REASONING_EFFORT,
         max_fps: int = 4,
+        temporal_frames: int = 1,
         crosslink_audio: bool = False,
         stream_drawing: bool = False,
         fewshot_system_prompt_file: str = "",
@@ -755,6 +793,9 @@ class Qwen4Adapter(InferenceAdapter):
             )
         self.reasoning_effort = effort
         self.max_fps = max(1, min(30, int(max_fps or 4)))
+        if type(temporal_frames) is not int or temporal_frames not in (1, 2):
+            raise ValueError("Qwen4 temporal_frames must be 1 or 2")
+        self.temporal_frames = temporal_frames
         self.crosslink_audio = crosslink_audio is True
         self.stream_drawing = stream_drawing is True
         self.fewshot_system_prompt = load_qwen4_fewshot_system_prompt(fewshot_system_prompt_file)
@@ -770,7 +811,7 @@ class Qwen4Adapter(InferenceAdapter):
         self._caps = AdapterCapabilities(
             vision=True,
             streaming_actions=False,
-            temporal_frames=1,
+            temporal_frames=self.temporal_frames,
             audio=self.crosslink_audio,
             coordinate_space=COORDINATE_SPACE,
             max_fps=self.max_fps,
@@ -794,6 +835,7 @@ class Qwen4Adapter(InferenceAdapter):
                 chat_template_kwargs=self.chat_template_kwargs,
                 enable_thinking=self.enable_thinking,
                 reasoning_effort=self.reasoning_effort,
+                temporal_frames=self.temporal_frames,
             ),
             actions=CANONICAL_ACTION_TYPES,
         )
@@ -822,6 +864,7 @@ class Qwen4Adapter(InferenceAdapter):
                 chat_template_kwargs=self.chat_template_kwargs,
                 enable_thinking=self.enable_thinking,
                 reasoning_effort=self.reasoning_effort,
+                temporal_frames=self.temporal_frames,
             ),
             "readiness": {
                 "state": self._readiness_state,
@@ -839,7 +882,7 @@ class Qwen4Adapter(InferenceAdapter):
                 "incremental_audio": self.crosslink_audio,
                 "live_vision": True,
                 "streaming_actions": False,
-                "temporal_frames": 1,
+                "temporal_frames": self.temporal_frames,
                 "max_fps": self.max_fps,
                 "max_frame_width": self.max_width,
                 "enable_thinking": self.enable_thinking,
@@ -1035,11 +1078,13 @@ class Qwen4Session(AdapterSession):
             payload["cache_prompt"] = bool(cache_prompt)
         if self.owner.chat_template_kwargs:
             # Qwen4 thinks by default. Production turns thinking off through the
-            # Qwen4 chat template and also sends reasoning_effort="off"; the
-            # server-side --reasoning-parser qwen4 remains a deployment setting.
+            # Qwen4 chat template and also sends reasoning_effort="off" and
+            # preserve_thinking=False to match training/eval; the server-side
+            # --reasoning-parser qwen4 remains a deployment setting.
             payload["chat_template_kwargs"] = {
                 "enable_thinking": self.owner.enable_thinking,
                 "reasoning_effort": self.owner.reasoning_effort,
+                "preserve_thinking": self.owner.enable_thinking,
             }
         try:
             async with self.http.post(
@@ -1126,6 +1171,7 @@ class Qwen4Session(AdapterSession):
             payload["chat_template_kwargs"] = {
                 "enable_thinking": self.owner.enable_thinking,
                 "reasoning_effort": self.owner.reasoning_effort,
+                "preserve_thinking": self.owner.enable_thinking,
             }
         nl = chr(10)
         raw_text = ""
@@ -1351,6 +1397,7 @@ class Qwen4Session(AdapterSession):
         frame = req.frame
         screen_w = int(getattr(frame, "screen_width", 0) or frame.width)
         screen_h = int(getattr(frame, "screen_height", 0) or frame.height)
+        prev_image_url: str | None = None
         try:
             image = await asyncio.to_thread(frame.to_pil)
             image_url, _ = await asyncio.to_thread(
@@ -1360,6 +1407,20 @@ class Qwen4Session(AdapterSession):
                 max_width=self.owner.max_width,
                 quality=self.owner.image_quality,
             )
+            if (
+                self.owner.temporal_frames >= 2
+                and req.include_prev
+                and req.prev_frame is not None
+                and req.metadata.get("drawing") is not True
+            ):
+                prev_img = await asyncio.to_thread(req.prev_frame.to_pil)
+                prev_image_url, _ = await asyncio.to_thread(
+                    prepare_qwen4_image,
+                    prev_img,
+                    max_pixels=self.owner.max_pixels,
+                    max_width=self.owner.max_width,
+                    quality=self.owner.image_quality,
+                )
         except Exception as exc:  # noqa: BLE001
             yield AdapterEvent("error", {
                 "code": MODEL_UNAVAILABLE,
@@ -1449,6 +1510,8 @@ class Qwen4Session(AdapterSession):
                     self.owner.fewshot_system_prompt if profile["format"] == "compact" else None
                 ),
                 next_actions=1,
+                prev_image_url=prev_image_url,
+                drawing_note_text=note,
             )
         limit = drawing_budget(req.metadata, self.owner.max_tokens, compact=compact)
         if (self.owner.stream_drawing and req.metadata.get("drawing") is True

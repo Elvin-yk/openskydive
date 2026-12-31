@@ -430,7 +430,7 @@ def test_qwen4_compact_chunk_thought_confidence_and_key_canonicalization():
             assert payload["model"] == MODEL and payload["stream"] is False
             assert payload["temperature"] == 0.0
             assert payload["chat_template_kwargs"] == {
-                "enable_thinking": False, "reasoning_effort": "off",
+                "enable_thinking": False, "reasoning_effort": "off", "preserve_thinking": False,
             }
             system, user = payload["messages"]
             assert system["role"] == "system" and "norm1000" in system["content"]
@@ -458,11 +458,11 @@ def test_qwen4_chat_template_kwargs_defaults_and_explicit_overrides():
         async with engine("click 1 2 A", "click 1 2 B") as (make, calls, _):
             await _turn(make(), _frame())
             assert calls[0]["chat_template_kwargs"] == {
-                "enable_thinking": False, "reasoning_effort": "off",
+                "enable_thinking": False, "reasoning_effort": "off", "preserve_thinking": False,
             }
             await _turn(make(enable_thinking=True, reasoning_effort="high"), _frame(2))
             assert calls[1]["chat_template_kwargs"] == {
-                "enable_thinking": True, "reasoning_effort": "high",
+                "enable_thinking": True, "reasoning_effort": "high", "preserve_thinking": True,
             }
         async with engine("click 1 2 A") as (make, calls, _):
             await _turn(make(chat_template_kwargs=False), _frame())
@@ -1152,8 +1152,10 @@ def test_qwen4_fewshot_system_prompt_messages_match_training_format(tmp_path):
         "Reply with compact command lines: one action per line, newline-separated.",
         "You may start with one concise think: line for state reflection before the command line(s).",
         "Do not include conf=.",
-    ]) + chr(10) + "Coordinates in the compact commands are normalized 0-1000, not raw pixels: x = round(px / (width - 1) * 1000), y = round(py / (height - 1) * 1000). Examples use this convention."
-    messages = build_qwen4_messages(
+    ])
+    # Legacy few-shot system prompts without 0-1000 coordinate rules get FEWSHOT_COORD_LINE appended;
+    # v6 prompts that already state 0-1000 coordinates match training verbatim without duplication.
+    messages_legacy = build_qwen4_messages(
         "data:image/jpeg;base64,AA==",
         task="在屏幕上画一朵花",
         screen_size=(1920, 1080),
@@ -1161,8 +1163,59 @@ def test_qwen4_fewshot_system_prompt_messages_match_training_format(tmp_path):
         fewshot_system_prompt=system_text,
         next_actions=4,
     )
-    assert messages[0] == {"role": "system", "content": "SYSTEM EXAMPLES"}
-    assert messages[1]["content"][0]["type"] == "image_url"
-    assert "Next 4 action(s)." in messages[1]["content"][1]["text"]
-    assert "Do not include conf=." in messages[1]["content"][1]["text"]
-    assert "User preferences:" not in messages[1]["content"][1]["text"]
+    assert messages_legacy[0] == {"role": "system", "content": "SYSTEM EXAMPLES"}
+    assert messages_legacy[1]["content"][0]["type"] == "image_url"
+    assert "Next 4 action(s)." in messages_legacy[1]["content"][1]["text"]
+    assert "Do not include conf=." in messages_legacy[1]["content"][1]["text"]
+    assert "normalized 0-1000" in messages_legacy[1]["content"][1]["text"]
+    assert "User preferences:" not in messages_legacy[1]["content"][1]["text"]
+
+    v6_sys = "Coordinates in compact commands are normalized to 0-1000, not raw pixels."
+    messages_v6 = build_qwen4_messages(
+        "data:image/jpeg;base64,AA==",
+        task="Click Save",
+        screen_size=(1920, 1080),
+        os_platform="win32",
+        instructions="Prefer keyboard shortcuts.",
+        corrections=["Actually click Cancel."],
+        fewshot_system_prompt=v6_sys,
+        next_actions=1,
+    )
+    v6_user_text = messages_v6[1]["content"][1]["text"]
+    assert "normalized 0-1000" not in v6_user_text
+    assert "User preferences: Prefer keyboard shortcuts." in v6_user_text
+    assert "Latest instructions:\n- Actually click Cancel." in v6_user_text
+
+    # Drawing mode with few-shot v6 prompt strips legacy DRAWING_GUIDE conflicts and preserves delivered marks.
+    from openskydive.drawing import DRAWING_GUIDE
+    messages_draw = build_qwen4_messages(
+        "data:image/jpeg;base64,AA==",
+        task="画一朵花",
+        screen_size=(1920, 1080),
+        history=["pen color=#ff0000 width=4 500,500 520,520"],
+        instructions=f"{DRAWING_GUIDE}\nKeep marks centered.",
+        fewshot_system_prompt=v6_sys,
+        max_actions=8,
+        drawing_note_text="Use up to 8 marks.",
+    )
+    draw_user_text = messages_draw[1]["content"][1]["text"]
+    assert DRAWING_GUIDE not in draw_user_text
+    assert "Delivered overlay marks (Compact):\npen color=#ff0000 width=4 500,500 520,520" in draw_user_text
+    assert "Next 8 action(s)." in draw_user_text
+    assert "Do not include conf=." in draw_user_text
+
+    # Dual-frame temporal mode sends previous observation before current observation matching train_omni_v2.
+    messages_dual = build_qwen4_messages(
+        "data:image/jpeg;base64,CUR==",
+        prev_image_url="data:image/jpeg;base64,PREV==",
+        task="Click Apply",
+        screen_size=(1280, 800),
+        fewshot_system_prompt=v6_sys,
+    )
+    content = messages_dual[1]["content"]
+    assert [b["type"] for b in content] == ["image_url", "image_url", "text"]
+    assert content[0]["image_url"]["url"].endswith("PREV==")
+    assert content[1]["image_url"]["url"].endswith("CUR==")
+    assert content[2]["text"].startswith(
+        "You see two screenshots in order: the previous observation, then the current observation.\nTask: Click Apply"
+    )
