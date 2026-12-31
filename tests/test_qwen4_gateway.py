@@ -222,8 +222,8 @@ def test_qwen4_rejects_unimplemented_or_invalid_options():
     assert configured.enable_thinking is True and configured.reasoning_effort == "high"
 
 
-def test_qwen4_accepts_eight_action_limit_for_local_multi_stroke_responses():
-    """Local Q4 GGUF emits valid multi-stroke pen chunks up to the protocol limit 8."""
+def test_qwen4_accepts_protocol_action_limit_for_multi_stroke_responses():
+    """The protocol max_actions limit 8 accepts valid multi-stroke pen chunks."""
     base = "http://127.0.0.1:8000/v1"
     adapter = Qwen4Adapter(base, MODEL, max_actions=8)
     assert adapter.max_actions == 8
@@ -827,8 +827,8 @@ def test_qwen4_cli_is_gateway_only_and_keeps_legacy_holo_options(monkeypatch):
         os.environ.pop("OPENSKYDIVE_QWEN4_MAX_PIXELS", None)
 
 
-def test_qwen4_gateway_supports_local_eight_action_chunks():
-    """Local Q4 GGUF emits up to 8 valid pen strokes; negotiated max_actions must match."""
+def test_qwen4_gateway_supports_eight_action_chunks():
+    """Up to 8 valid pen strokes in one response; negotiated max_actions must match."""
     async def scenario():
         text = chr(10).join(
             ["think: 用笔在画布上画一朵花。"]

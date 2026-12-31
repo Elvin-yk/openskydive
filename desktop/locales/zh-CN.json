@@ -675,7 +675,6 @@
   "Permissions: {name}": "权限：{name}",
   "Change permissions": "更改权限",
   "Change permissions in the input box": "在输入框中更改权限",
-  "S6 export: {repo} · {bundle}": "S6 导出：{repo} · {bundle}",
   "It acts directly on the desktop with no confirmations, blocking, pauses, focus protection or loop protection.": "直接在桌面上执行，不做确认、不拦截、不在鼠标移动时暂停，也没有焦点窗口保护和循环防护。",
   "Ask before sensitive steps": "敏感步骤前询问"
 }

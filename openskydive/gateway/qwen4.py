@@ -217,16 +217,6 @@ def qwen4_model_identity(
             "mtp3": "Three-layer MTP speculative decoding is not attached or advertised.",
             "confidence_head": "Calibrated response-level confidence head is not attached; the base checkpoint omits calibrated conf=",
         },
-        "s6_export": {
-            "repo": "rui232/openskydive-qwen4-35b-a3b-s6",
-            "adapter": "s2a step1000 LoRA r32/alpha64 (38.34M trainable)",
-            "mtp1": "s2b tuned Qwen4 HC-stream MTP1 (served via SGLang NEXTN overlay)",
-            "confidence": "s4 ResponseConfidenceHead 2048->512->1 + n=1 joint isotonic calibrator",
-            "calibration_n_actions": [1],
-            "audio_crosslink": "experimental parked (raw-slot turn-taking gate standalone .98-.99 eval; audio action grounding unresolved)",
-            "rl": "skipped (S5 static GRPO v1-v5 negative result)",
-            "status": "internal evaluation only; public release requires formal manifest/data legal review and frozen blind eval",
-        },
     }
 
 
