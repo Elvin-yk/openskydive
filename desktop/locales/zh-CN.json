@@ -161,6 +161,7 @@
   "Isolated page": "隔离网页",
   "It asks before each click, key press and text entry.": "每次点击、按键和输入文字前都先问你。",
   "It circles the spot and you click. Good for a first try.": "在屏幕上圈出位置，由你自己点。适合第一次试用。",
+  "It keeps working and stops to ask before sensitive steps.": "连续执行，遇到敏感步骤先停下来问你。",
   "Compact fast-action": "Compact 紧凑指令",
   "Prefer tool calls": "优先工具调用",
   "Split tools (Flash)": "分动作工具（Flash）",
@@ -302,6 +303,7 @@
   "Planning the drawing…": "正在构思…",
   "Listening. Say “bigger”, “move it right” or “undo”.": "正在听。可以说“大一点”“往右一点”或“撤销”。",
   "Runs a scripted demo on the virtual desktop only. No key needed.": "仅在虚拟桌面运行脚本演示，无需密钥。",
+  "Safeguards off": "安全防护已关闭",
   "Same vision API": "同一视觉 API",
   "Save and apply": "保存并生效",
   "Save and continue": "保存并继续",
@@ -674,7 +676,5 @@
   "Permissions are unchanged. Check the connection and try again.": "权限未更改。请检查连接后重试。",
   "Permissions: {name}": "权限：{name}",
   "Change permissions": "更改权限",
-  "Change permissions in the input box": "在输入框中更改权限",
-  "It acts directly on the desktop with no confirmations, blocking, pauses, focus protection or loop protection.": "直接在桌面上执行，不做确认、不拦截、不在鼠标移动时暂停，也没有焦点窗口保护和循环防护。",
-  "Ask before sensitive steps": "敏感步骤前询问"
+  "Change permissions in the input box": "在输入框中更改权限"
 }
