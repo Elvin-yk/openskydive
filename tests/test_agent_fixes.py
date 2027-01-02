@@ -7,7 +7,7 @@ from openskydive.agent import AgentEngine
 from openskydive.backends.base import ActionResult
 from openskydive.backends.virtual import VirtualRuntime
 from openskydive.config import Settings
-from openskydive.providers.base import PlanContext, Provider, Usage
+from openskydive.providers.base import ActionEnvelopeError, PlanContext, Provider, ReadOnlyViolation, Usage
 from openskydive.providers.mock import MockProvider
 from openskydive.store import Store
 
@@ -1162,6 +1162,44 @@ def test_gateway_retryable_invalid_action_gets_one_retry():
             assert outcome == "invalid_envelope"
             assert any(e["type"] == "model_format" and e["data"]["reason"] == "invalid_action" for e in events)
         finally:
+            store.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("ran, code, message, outcome", [
+    # A mark or question has run, but the gateway explained what to repair.
+    (True, "invalid_action", ActionEnvelopeError.diagnostics["syntax"], "invalid_envelope"),
+    (True, "invalid_action", ReadOnlyViolation.diagnostic, "read_only"),
+    # Without an explanation, a turn is only tried again if nothing has run.
+    (True, "invalid_action", "Unexplained", "error"),
+    (True, "coordinate_out_of_range", "Unexplained", "error"),
+    (False, "invalid_action", "Unexplained", "invalid_envelope"),
+    (False, "coordinate_out_of_range", "Unexplained", "invalid_envelope"),
+])
+def test_gateway_rejection_after_an_action_needs_an_explanation_to_be_repaired(ran, code, message, outcome):
+    from types import SimpleNamespace
+    from openskydive.agent import SessionInfo
+
+    async def scenario():
+        engine, _, store, events, _ = make_engine(
+            settings=Settings(provider="mock", monitor="off", takeover_guard=False),
+        )
+        queue: asyncio.Queue = asyncio.Queue()
+        queue.put_nowait({
+            "type": "turn.failed", "session_id": "gw-1", "turn_id": "t-1",
+            "error": {"code": code, "message": message},
+        })
+        fake_gw = SimpleNamespace(
+            session_id="gw-1", session_capabilities={}, route="step", next_event=queue.get,
+            cancel_turn=lambda *a, **kw: asyncio.sleep(0),
+        )
+        session = SessionInfo(id="s-gw", task="draw", started_at=0.0)
+        try:
+            assert await engine._consume_gateway_turn(session, fake_gw, "t-1", {"a-1"} if ran else set()) == outcome
+            assert [e["type"] for e in events] == ["error" if outcome == "error" else "model_format"]
+        finally:
+            await engine.close()
             store.close()
 
     asyncio.run(scenario())

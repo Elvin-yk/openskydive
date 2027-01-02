@@ -2543,11 +2543,7 @@ class AgentEngine:
                     TOO_MANY_ACTIONS: "drawing_limit",
                     UNSUPPORTED_ACTION: "invalid_step",
                 }
-                if (
-                    err_code in gateway_rejections
-                    and not executed_action_ids
-                    and session.step == first_step
-                ):
+                if err_code in gateway_rejections and session.step == first_step:
                     detail = str(err.get("message") or "")
                     rejected = (
                         ActionEnvelopeError.from_message(detail) or ReadOnlyViolation.from_message(detail)
@@ -2562,12 +2558,15 @@ class AgentEngine:
                         self._last_format_error = detail
                         await self._emit("model_format", {"reason": "invalid_action", "step": first_step + 1})
                         return "invalid_envelope"
-                    reason = gateway_rejections[err_code]
-                    if self._turn is not None:
-                        self._turn.context.metadata["rejection"] = reason
-                    self._last_format_error = detail
-                    await self._emit("model_format", {"reason": reason, "step": first_step + 1})
-                    return "invalid_envelope"
+                    # Marks and questions count as executed but send no input, so the rejections
+                    # above stay repairable after them. Infer a reason only if nothing has run.
+                    if not executed_action_ids:
+                        reason = gateway_rejections[err_code]
+                        if self._turn is not None:
+                            self._turn.context.metadata["rejection"] = reason
+                        self._last_format_error = detail
+                        await self._emit("model_format", {"reason": reason, "step": first_step + 1})
+                        return "invalid_envelope"
                 if err.get("code") == "stale_observation":
                     return "stale_observation"
                 await self._emit(
