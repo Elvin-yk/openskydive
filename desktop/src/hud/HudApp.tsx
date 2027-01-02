@@ -1612,6 +1612,7 @@ export function HudApp() {
   const unusual = [
     connected && status?.recording_active && t("Recording"),
     shareHud && t("Visible when sharing"),
+    connected && status?.policy === "off" && t("Safeguards off"),
     connected && status && status.runtime !== "real" && surface,
     useCodex && settings?.codex_fast && t("Fast requested"),
   ].filter(Boolean);
